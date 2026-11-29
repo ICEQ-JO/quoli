@@ -162,6 +162,10 @@ export function ProjectsPage() {
       <PageHead title="Projects">
         Repositories Quoli has recorded. Projects appear here on their first session.
       </PageHead>
+      <p className="faint status-vocab">
+        <strong>Status:</strong> Receiving = hooks sending events · Waiting for events = installed,
+        no events yet · Not connected = no hooks · Not recording = you stopped recording.
+      </p>
       <EveryRepository onChange={refresh} />
       <details
         className="connect-one"

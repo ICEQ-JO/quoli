@@ -271,6 +271,11 @@
   color: var(--muted);
 }
 
+.status-vocab {
+  margin: -4px 0 0;
+  font-size: var(--fs-xs);
+}
+
 /* ---------- Panels: a hairline frame, a sentence-case heading, rows inside ---------- */
 
 .panel,
