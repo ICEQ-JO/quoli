@@ -219,9 +219,13 @@ reference. It is excluded from production build inputs, reads no evidence and st
 Human comprehension testing and the separate recording readiness fixes remain outstanding.
 
 Phase 1 #32 makes analysis headers reflow before controls squeeze their descriptions.
-Project tables scroll inside a named keyboard-accessible region; repository paths
-stay within their cards. Compact/coarse-pointer controls have 44px targets. Checked
-with synthetic data at 320–1920px in both themes, including enlarged root text.
+Project and analysis tables scroll inside named keyboard-accessible regions; repository
+paths stay within their cards. The page grid can shrink below its children's intrinsic
+width, repository connection controls wrap, and buttons grow with their text.
+Compact/coarse-pointer controls have 44px targets. Synthetic Chromium validation covered
+Usage, Insights and Projects at 320, 390, 760, 780, 1000, 1280, 1440 and 1920px in
+both themes, with normal and doubled computed text sizes and expanded tables/forms.
+Real mobile hardware and other browser engines remain unchecked.
 
 Phase 1 #33 shares the stepped Q geometry between marketing, first-run and the
 local app. The navigation identifies this computer, reads summary-sync status and

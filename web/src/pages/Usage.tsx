@@ -148,30 +148,37 @@ export function UsagePage() {
             <SpendChart days={report.days} budget={budgets?.budgetDailyUsd} height={160} />
             <details>
               <summary>Daily spend and tokens</summary>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th className="num">USD estimate</th>
-                    <th className="num">Tokens</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.days.map((d) => (
-                    <tr key={d.date}>
-                      <td>{d.date}</td>
-                      <td className="num">
-                        {d.usd === null
-                          ? tokenSum(d.tokens)
-                            ? "Unpriced"
-                            : "no usage"
-                          : usd(d.usd)}
-                      </td>
-                      <td className="num">{tokenSum(d.tokens).toLocaleString()}</td>
+              <section
+                className="table-scroll analysis-table-scroll"
+                aria-label="Daily spend and tokens"
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll this region.
+                tabIndex={0}
+              >
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th className="num">USD estimate</th>
+                      <th className="num">Tokens</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {report.days.map((d) => (
+                      <tr key={d.date}>
+                        <td>{d.date}</td>
+                        <td className="num">
+                          {d.usd === null
+                            ? tokenSum(d.tokens)
+                              ? "Unpriced"
+                              : "no usage"
+                            : usd(d.usd)}
+                        </td>
+                        <td className="num">{tokenSum(d.tokens).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
             </details>
             {report.total.cost.unpriced.length > 0 && (
               <p className="panel-note">
@@ -218,39 +225,46 @@ export function UsagePage() {
                   <div className="sec-head">
                     <h2 id="u-top">Most expensive sessions</h2>
                   </div>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Session</th>
-                        <th scope="col" className="num">
-                          Tokens
-                        </th>
-                        <th scope="col" className="num">
-                          Cost
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.topSessions.map((s) => (
-                        <tr key={s.id}>
-                          <td className="t-title">
-                            <Link to={paths.board(s.projectId, s.id)} title={s.title}>
-                              <SessionName session={s} />
-                            </Link>
-                            <span className="faint">{s.startedAt ? ago(s.startedAt) : ""}</span>
-                          </td>
-                          <td className="num mono">{compact(tokenSum(s.tokens))}</td>
-                          <td className="num mono">
-                            {s.usd === null
-                              ? tokenSum(s.tokens)
-                                ? "Unpriced"
-                                : "No usage"
-                              : usd(s.usd)}
-                          </td>
+                  <section
+                    className="table-scroll analysis-table-scroll"
+                    aria-label="Most expensive sessions table"
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll this region.
+                    tabIndex={0}
+                  >
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Session</th>
+                          <th scope="col" className="num">
+                            Tokens
+                          </th>
+                          <th scope="col" className="num">
+                            Cost
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {report.topSessions.map((s) => (
+                          <tr key={s.id}>
+                            <td className="t-title">
+                              <Link to={paths.board(s.projectId, s.id)} title={s.title}>
+                                <SessionName session={s} />
+                              </Link>
+                              <span className="faint">{s.startedAt ? ago(s.startedAt) : ""}</span>
+                            </td>
+                            <td className="num mono">{compact(tokenSum(s.tokens))}</td>
+                            <td className="num mono">
+                              {s.usd === null
+                                ? tokenSum(s.tokens)
+                                  ? "Unpriced"
+                                  : "No usage"
+                                : usd(s.usd)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
                 </section>
               </div>
             </div>

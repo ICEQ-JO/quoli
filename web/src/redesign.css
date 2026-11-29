@@ -928,7 +928,8 @@ ul.reasons li {
 }
 
 .segmented button {
-  height: 26px;
+  min-height: 26px;
+  height: auto;
   padding: 0 10px;
   border-radius: 4px;
   color: var(--muted);
@@ -2081,8 +2082,15 @@ ul.reasons li {
   color: var(--warn);
 }
 
+.page .btn {
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+}
+
 /* Reflow the page header before filters can squeeze its description. */
 .page {
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   min-width: 0;
 }
@@ -2124,10 +2132,15 @@ ul.reasons li {
 }
 .table-note {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 8px 0;
+}
+
+.table-note .btn {
+  white-space: normal;
 }
 
 .table-scroll {
@@ -2325,4 +2338,12 @@ ul.reasons li {
   position: static;
   margin-top: 8px;
   box-shadow: none;
+}
+
+/* Analysis tables size to their columns and scroll without widening the page. */
+.analysis-table-scroll > .table {
+  min-width: 100%;
+}
+.connect .field-row {
+  flex-wrap: wrap;
 }
