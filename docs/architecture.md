@@ -135,7 +135,7 @@ Claude Code ──hook (stdin JSON)──▶ server/hook.mjs ──POST /ingest�
 - Hook payload fields were taken from Claude Code's documented hook contract and exercised with realistic synthetic payloads; verify against your installed version.
 - Subagent ↔ spawning `Task` call is matched by launch order (drawn dashed), because hooks do not link them by id.
 - Claude Code records some non-human turns as prompts. The Agents lens shows background-task notifications (`<task-notification>`) and slash commands (`<command-name>`) as one-line notices; other injected text still shows as a prompt.
-- Map: calls come from the code graph (TS/JS, Python, Go); other languages show files without functions. A changed function is found by locating the recorded edit text in the current file, so edits made through Bash, Codex `apply_patch`, Write (whole file) or text changed again later are not marked at function level; the file still is. "Changed by this session" comes from recorded Edit/MultiEdit/Write calls; Git diff in the reader shows the rest.
+- Map: calls come from the code graph (TS/JS, Python, Go); other languages show files without functions. An edit-text match is derived by locating successful recorded replacement text uniquely in the current file (at most 24 edited files), so ambiguous text, pure deletions, edits made through Bash, Codex `apply_patch`, Write (whole file) or text changed again later are not marked at function level; recorded file activity remains visible. "Changed by this session" comes from recorded Edit/MultiEdit/Write calls; Git diff in the reader shows the rest.
 - Infra is what config files declare, plus what the user adds by hand. Live status comes only from containers running in local Docker. Hosted providers (Vercel, AWS, Azure, Supabase and others) are listed when a file mentions them or the user adds a service there by hand, never as connected. A deploy command in a workflow (for example `gcloud run deploy`) adds an inferred deploy target when no file declares the host. Services added by hand are only what the user typed: Quoli never checks them and never fetches their dashboard links. Provider connections with live status and metrics are roadmap phase 4. What a pipeline deploys is inferred from its workflow steps, not from runs.
 - Large repos: the code map lists up to 50,000 paths and reads line counts/imports for up to 5,000 files (≤ 512 KB); the Map explorer opens at package level. Git history pages 200 commits at a time (max 2,000 per request).
 - Session lists show the newest 200 sessions per project (board sidebar) and 500 overall (Sessions, Home), and say so when older ones exist. Older sessions are kept, and the Git lens still attributes their commits.
@@ -294,3 +294,21 @@ Remaining #3 scope: replacing Lanes with a time chart and showing schema-change 
 uncommitted-code flags on Infra services are not delivered by this increment.
 Service source mappings alone cannot establish that a database schema changed or
 that the currently deployed code differs from the working tree.
+
+Phase 2 [#1](https://github.com/ICEQ-JO/quoli/issues/1) adds a shared derived
+session-reach panel to Review and Map. It follows resolved incoming calls and
+route-handler edges for a selected 1–5 hops (default 2), attaching literal SQL
+query tables at one additional hop from each visited symbol. Tables do not fan
+out to other readers. Possible calls and imports are excluded. The summary counts
+function callers, declared routes, detected components, query tables and distinct
+test files with a reached caller (including top-level module calls). Components
+are not claimed to be navigable screens; tests are not claimed to have run.
+Inspect links retain each shortest path and source relationship; Map can start a
+fresh reach exploration with changed matches in the center, callers to the left
+and query tables to the right (up to 120 nodes). Reach cards use a neutral dashed
+border, while orange identifies edit-text matches. Review uses all session calls;
+Map uses the replay cursor against current source, not historical source. Unmatched
+files, skipped source and index bounds remain explicit. No evidence persistence,
+cloud sharing, ingestion or dependency changes were added. Details and limitations:
+[code-journey.md](code-journey.md#session-reach-phase-2-1).
+

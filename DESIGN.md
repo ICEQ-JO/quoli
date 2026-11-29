@@ -88,3 +88,15 @@ Evidence labels distinguish **File edited · recorded** and **File read · recor
 come from current source. Related tests are labelled as imports, not evidence of a test
 run. Preserve these distinctions beside the graph and source, rather than relying on
 colour alone.
+
+
+## Derived session reach
+
+Review and Code share a compact, scrollable reach region with a native hop select,
+a factual derived summary and disclosure of source paths. Matched edit text keeps
+the orange edit meaning; reached nodes use neutral dashed card borders and an
+explicit derived label. The legend distinguishes dashed cards from possible-call
+edges. Components retain their engine name rather than implying navigable screens.
+The panel reflows and is keyboard-scrollable; its region is bounded to preserve
+room for code and review. Code can start a fresh bounded reach map, with callers
+left, matched symbols centered and query tables right, then use normal exploration.

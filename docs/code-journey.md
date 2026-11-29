@@ -85,6 +85,56 @@ With a person unfamiliar with the repository, ask them to find where an order en
 
 ## Validation
 
+Engine and map regression tests cover route-to-data paths, aliases/mounts, negative SQL cases, cache privacy, nested calls, repository symlink boundaries, stable positions, cycles and cross-links. Local full suite: 232/233 pass; the disconnect-status assertion at `tests/app.test.ts:82` fails here and on unchanged main (`receiving` instead of `not_connected`). Typecheck, lint, production build and browser results are recorded in the pull request. Browser checks use only the local synthetic demo. No real private sessions were uploaded or replayed.
+
+
+## Session reach (Phase 2, #1)
+
+Open a recorded session in **Review** or **Code** to see **What this session
+reaches**. Choose one to five hops; the default is two. Expand the path list to
+inspect the matched symbols and each reached caller, declared route, detected
+component, literal SQL table or test file. Every reached node retains a shortest
+path through its `via` node and the original graph edge/source location. In Code,
+**Show reach on Map** starts a fresh exploration (up to 120 nodes); callers sit to
+the left of matched symbols, tables to the right. Existing source navigation and
+expansion then work as usual. Lists show up to 120 matched and 120 reached nodes;
+summary counts include the full bounded traversal. Leaving the lens resets the
+hop choice to two; the hop choice and expanded map are not saved in the URL.
+
+Reach is **derived from current source**. Successful recorded replacements seed
+it only when the new text has a unique match inside an indexed symbol. At most
+24 files with replacement text are read locally. The match is not exclusive
+session authorship: replacement context may include unchanged lines. Whole-file
+writes, pure deletions, ambiguous/replaced text, unavailable source and unsupported
+edit formats cannot reliably seed symbols. File activity still comes from recorded
+calls. Review uses the full session; Code filters the seed edits by the replay
+cursor while the code graph and source remain current. Source-read failures leave
+files unmatched; they do not imply no impact.
+
+Each hop follows a resolved incoming call or route-handler edge. Query tables
+attach from a matched/reached symbol if that query fits inside the same hop limit;
+no other readers of the table are included. Cycles and multiple paths count each
+node once. Possible method-name matches, imports and outgoing calls are excluded.
+The graph can miss dynamic or unsupported relationships, so zero means no resolved
+path was found, not no impact. Skipped/truncated or rebuilding indexes are labelled
+partial. Changing a standalone source file outside captured calls does not create
+a new recorded seed.
+
+Components reflect the engine kind, not verified screens or frontend routes.
+Test-file counts use conventional TS/JS/Python/Go names/directories and require a
+reached calling symbol (including a top-level module); imports alone do not count.
+Component and test counts can overlap function callers. Tables are declarations
+and query relationships, not live database effects. No count proves a feature
+works, a code path ran or a test passed. All data stays local and no source or
+recorded commands are executed.
+
+Validation for this increment includes a real synthetic source index connecting
+an edit to Hono, a React component, SQL and a node:test callback; unit coverage for
+bounds, cycles, multi-seed shortest paths, uncertain edges and ambiguous/unfinished
+edits; and Chromium checks of Review/Code controls on the isolated synthetic demo.
+Full required-check outcomes are recorded in the draft PR. Human screen-reader
+and real-session evaluation remain outstanding.
+
 Engine/Map regression tests cover recognized frameworks/ORMs, route-to-data paths,
 aliases/mounts, negative cases, composite SQL keys, schema cache privacy, mapped-name
 changes, repository symlink boundaries, stable positions, cycles and cross-links.
@@ -95,3 +145,4 @@ the synthetic demo cover route selection/source, declared ER edges and desktop/m
 layouts; the PR records exact results and remaining limits. No real private sessions
 were uploaded or replayed. Framework execution, screen readers and other browser
 engines remain unchecked.
+

@@ -86,12 +86,15 @@ export function BoardPage({
   const [cursor, setCursor] = useState<number | null>(null);
   const [replayOpen, setReplayOpen] = useState(false);
   const [palette, setPalette] = useState(false);
-  // The code graph is parsed on the server only once someone looks at the Map or searches.
+  // The code graph is parsed on the server only once someone looks at the Map, Review or searches.
   const [wantGraph, setWantGraph] = useState(false);
   useEffect(() => {
-    if (lens === "map" || palette) setWantGraph(true);
+    if (lens === "map" || lens === "review" || palette) setWantGraph(true);
   }, [lens, palette]);
-  const codeGraph = useCodeGraph(projectId, wantGraph || lens === "map" || palette);
+  const codeGraph = useCodeGraph(
+    projectId,
+    wantGraph || lens === "map" || lens === "review" || palette,
+  );
   const refreshGraph = useRef(codeGraph.retry);
   refreshGraph.current = codeGraph.retry;
   // The sessions list is open when you arrive at a project and folds away once a session is open.

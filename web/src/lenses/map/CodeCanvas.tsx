@@ -8,6 +8,7 @@ import { type IconKind, KindIcon } from "./KindIcon.tsx";
 
 export interface NodeFlags {
   edited: boolean;
+  reached?: boolean;
   fileEdited: boolean;
   read: boolean;
 }
@@ -107,8 +108,8 @@ export function CodeCanvas({
       legend={
         <>
           <span>Static source relationships</span>
-          <span className="lg edit">file edited</span>
-          <span>Dashed: possible</span>
+          <span className="lg edit">edit text matched</span>
+          <span>Dashed edges: possible · dashed cards: reached</span>
         </>
       }
     />
@@ -117,7 +118,7 @@ export function CodeCanvas({
 function CodeCard({ data, selected }: NodeProps<Node<CardData>>) {
   return (
     <div
-      className={`cx-node ${selected ? "is-selected" : ""} ${data.flags.fileEdited ? "is-edited" : ""}`}
+      className={`cx-node ${selected ? "is-selected" : ""} ${data.flags.edited ? "is-edited" : data.flags.reached ? "is-reached" : data.flags.fileEdited ? "is-edited" : ""}`}
       style={{ borderStyle: data.inferred ? "dashed" : "solid", height: data.inferred ? 100 : 82 }}
     >
       <Handle type="target" position={Position.Left} />
@@ -129,6 +130,8 @@ function CodeCard({ data, selected }: NodeProps<Node<CardData>>) {
       {data.inferred && <span className="cx-basis">Path inferred · file convention</span>}
       {data.flags.edited ? (
         <span>Edit text matched here · derived</span>
+      ) : data.flags.reached ? (
+        <span>Reached in source · derived</span>
       ) : data.flags.fileEdited ? (
         <span>File edited · recorded</span>
       ) : data.flags.read ? (

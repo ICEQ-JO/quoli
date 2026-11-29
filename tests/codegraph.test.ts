@@ -18,6 +18,9 @@ import { type BuildOptions, buildCodeGraph } from "../server/codegraph/build.ts"
 import { codeGraphFor, codeGraphIdle, scopeGraph } from "../server/codegraph/index.ts";
 import { sqlReferences } from "../server/codegraph/sql.ts";
 import type { CodeGraph, CodeTable } from "../shared/model.ts";
+import { editedSymbols } from "../web/src/lenses/map/edits.ts";
+import { indexGraph } from "../web/src/lenses/map/graph.ts";
+import { sessionReach } from "../web/src/lenses/map/reach.ts";
 
 const modules = join(import.meta.dirname, "..", "node_modules");
 const wasm = {
@@ -74,6 +77,38 @@ const imports = (g: CodeGraph) =>
     .filter((e) => e.kind === "import")
     .map((e) => `${e.from} -> ${e.to}`)
     .sort();
+
+test("session reach connects a matched edit to real indexed route, component, SQL and test callers", async () => {
+  const source = `export function save() { db.query("INSERT INTO orders (id) VALUES (1)"); return 42; }`;
+  const g = await graphOf({
+    "save.ts": source,
+    "api.ts": `import { Hono } from "hono";
+import { save } from "./save";
+const app = new Hono();
+function handler(c) { return c.json(save()); }
+app.post("/orders", handler);`,
+    "Page.tsx": `import { save } from "./save";
+export function Page() { return <div>{save()}</div>; }`,
+    "save.test.ts": `import { test } from "node:test";
+import { save } from "./save";
+test("save", () => { save(); });`,
+    "schema.sql": "CREATE TABLE orders (id integer PRIMARY KEY);",
+  });
+  const changed = editedSymbols(
+    source,
+    g.symbols.filter((s) => s.file === "save.ts"),
+    ["return 42;"],
+  );
+  assert.deepEqual([...changed], ["save.ts#save"]);
+  const reach = sessionReach(indexGraph(g), changed, 2);
+  assert.equal(reach.routes, 1);
+  assert.equal(reach.components, 1);
+  assert.equal(reach.tables, 1);
+  assert.equal(reach.tests, 1, "test callbacks can be attributed to their module");
+  for (const step of reach.nodes.values()) {
+    assert.ok(step.edge.file && step.edge.line, "reach steps retain source evidence");
+  }
+});
 
 test("Fastify declarations, Next route exports and Django URL patterns keep source evidence", async () => {
   const g = await graphOf({
