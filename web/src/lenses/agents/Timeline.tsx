@@ -412,6 +412,12 @@ const CallRow = memo(function CallRow({
           <Chevron open={open} />
         </span>
       </button>
+      {!open && call.status === "failed" && (
+        <p className="ag-error-preview">
+          Error:{" "}
+          {(readableOutput(call.output)?.text.trim() || "No error output recorded.").slice(0, 600)}
+        </p>
+      )}
       {open && <CallDetail call={call} select={select} />}
     </div>
   );

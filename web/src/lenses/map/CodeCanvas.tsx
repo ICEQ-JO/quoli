@@ -17,6 +17,7 @@ interface CardData extends Record<string, unknown> {
   file: string;
   icon: IconKind;
   flags: NodeFlags;
+  inferred: boolean;
 }
 export function describeNode(idx: GraphIndex, id: string) {
   const n = nodeOf(idx, id);
@@ -57,6 +58,7 @@ export function CodeCanvas({
       const d = describeNode(idx, p.id);
       if (!d) return [];
       const flags = flagsOf(p.id, d.file);
+      const inferred = idx.routes.get(p.id)?.basis === "inferred";
       return [
         {
           id: p.id,
@@ -68,8 +70,9 @@ export function CodeCanvas({
             file: `${d.file}:${d.line}`,
             icon: d.icon,
             flags,
+            inferred,
           } satisfies CardData,
-          style: { width: 240, height: 82 },
+          style: { width: 240, height: inferred ? 100 : 82 },
           ...nodeA11y(
             `${d.name}, ${d.file}:${d.line}${flags.fileEdited ? ", file edited in this session" : ""}`,
             i === 0,
@@ -115,7 +118,8 @@ export function CodeCanvas({
 function CodeCard({ data, selected }: NodeProps<Node<CardData>>) {
   return (
     <div
-      className={`cx-node ${selected ? "is-selected" : ""} ${data.flags.edited ? "is-edited" : data.flags.reached ? "is-reached" : ""}`}
+      className={`cx-node ${selected ? "is-selected" : ""} ${data.flags.edited ? "is-edited" : data.flags.reached ? "is-reached" : data.flags.fileEdited ? "is-edited" : ""}`}
+      style={{ borderStyle: data.inferred ? "dashed" : "solid", height: data.inferred ? 100 : 82 }}
     >
       <Handle type="target" position={Position.Left} />
       <div>
@@ -123,6 +127,7 @@ function CodeCard({ data, selected }: NodeProps<Node<CardData>>) {
         <strong title={data.name}>{data.name}</strong>
       </div>
       <small title={data.file}>{data.file}</small>
+      {data.inferred && <span className="cx-basis">Path inferred · file convention</span>}
       {data.flags.edited ? (
         <span>Edit text matched here · derived</span>
       ) : data.flags.reached ? (

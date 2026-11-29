@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionDetail, ToolCall } from "../shared/model.ts";
 import {
   callText,
@@ -8,7 +10,7 @@ import {
   readPrompt,
   took,
 } from "../web/src/lenses/agents/helpers.ts";
-import { buildSections } from "../web/src/lenses/agents/Timeline.tsx";
+import { buildSections, Timeline } from "../web/src/lenses/agents/Timeline.tsx";
 
 let n = 0;
 const call = (over: Partial<ToolCall> = {}): ToolCall => ({
@@ -24,6 +26,36 @@ const call = (over: Partial<ToolCall> = {}): ToolCall => ({
   input: null,
   output: null,
   ...over,
+});
+
+test("collapsed failed steps show bounded, escaped error text without hiding the call", () => {
+  const render = (tool: ToolCall) =>
+    renderToStaticMarkup(
+      createElement(Timeline, {
+        session: {
+          agents: [{ id: "main", kind: "main" }],
+          turns: [],
+          toolCalls: [tool],
+          report: { loops: [] },
+        } as unknown as SessionDetail,
+        visible: new Set([tool.id]),
+        selection: null,
+        cursorId: null,
+        select() {},
+        filter: "all",
+      }),
+    );
+  const error = "<script>unsafe</script> missing module";
+  const html = render(call({ status: "failed", output: JSON.stringify([{ text: error }]) }));
+  assert.match(html, /aria-expanded="false"/);
+  assert.match(html, /Error: &lt;script&gt;unsafe&lt;\/script&gt; missing module/);
+  assert.doesNotMatch(html, /<script>|ag-detail/);
+  assert.match(render(call({ status: "failed" })), /No error output recorded/);
+  assert.match(render(call({ status: "failed", output: "  " })), /No error output recorded/);
+  assert.doesNotMatch(render(call({ output: error })), /ag-error-preview|missing module/);
+  const long = render(call({ status: "failed", output: `${"x".repeat(600)}hidden-tail` }));
+  assert.match(long, /x{600}/);
+  assert.doesNotMatch(long, /hidden-tail/);
 });
 
 test("buildSections puts each prompt over the calls it led to and threads subagents", () => {

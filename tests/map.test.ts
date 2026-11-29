@@ -12,7 +12,53 @@ import {
 } from "../web/src/lenses/map/exploration.ts";
 import { focusOf, indexGraph } from "../web/src/lenses/map/graph.ts";
 import { sessionReach } from "../web/src/lenses/map/reach.ts";
+import { schemaRelations } from "../web/src/lenses/map/schema.ts";
 import { searchGraph } from "../web/src/lenses/map/search.ts";
+
+test("ER relationships require an unambiguous target column and preserve unresolved declarations", () => {
+  const tables = [
+    {
+      id: "users",
+      name: "users",
+      source: "SQL",
+      file: "schema.sql",
+      line: 1,
+      columns: [{ name: "id", type: "int", pk: true, references: null }],
+    },
+    {
+      id: "posts",
+      name: "posts",
+      source: "SQL",
+      file: "schema.sql",
+      line: 2,
+      columns: [
+        { name: "author_id", type: "int", pk: false, references: { table: "users", column: "id" } },
+        {
+          name: "deleted_id",
+          type: "int",
+          pk: false,
+          references: { table: "missing", column: "id" },
+        },
+        {
+          name: "bad_id",
+          type: "int",
+          pk: false,
+          references: { table: "users", column: "missing" },
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(
+    schemaRelations(tables).map((r) => [r.column.name, r.target?.id ?? null]),
+    [
+      ["author_id", "users"],
+      ["deleted_id", null],
+      ["bad_id", null],
+    ],
+  );
+  assert.equal(schemaRelations([...tables, { ...tables[0], id: "duplicate" }])[0].target, null);
+  assert.equal(schemaRelations([]).length, 0);
+});
 
 const sym = (file: string, name: string, startLine: number, endLine: number): CodeSymbol => ({
   id: `${file}#${name}`,

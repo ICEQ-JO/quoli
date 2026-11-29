@@ -14,6 +14,7 @@ import { Language, Parser } from "web-tree-sitter";
 import type { CodeGraph, CodeGraphFile } from "../../shared/model.ts";
 import { extract, type FileFacts, type Lang, moduleId } from "./extract.ts";
 import { type PathConfig, resolveGraph } from "./resolve.ts";
+import { prismaTables, resolveSchema } from "./schema.ts";
 import { queryEdges, sqlTables } from "./sql.ts";
 import { detectStack } from "./stack.ts";
 
@@ -31,7 +32,7 @@ export interface BuildOptions {
 /** Same ideas as the file map in code.ts: bounded file count and file size. */
 export const MAX_SCANNED = 5_000;
 const MAX_BYTES = 512 * 1024;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const KEEP_CACHES = 3;
 
 const BY_EXT: Record<string, { lang: Lang; name: string }> = {
@@ -281,18 +282,24 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
     goModules,
   });
 
-  const sqlCandidates = listed.filter((p) => p.endsWith(".sql") && !IGNORED_DIR.test(p));
+  const sqlCandidates = listed.filter((p) => /\.(sql|prisma)$/.test(p) && !IGNORED_DIR.test(p));
   const sqlFiles = sqlCandidates.slice(0, MAX_SCANNED);
-  const tables = facts.flatMap((f) => f.tables);
+  // Resolution must not replace model identifiers in cached declaration facts.
+  const tables = structuredClone(facts.flatMap((f) => f.tables));
   for (const path of sqlFiles) {
     const text = readText(o.root, path);
     if (text === null) {
       skipped++;
       continue;
     }
-    tables.push(...sqlTables(text, path));
-    files.push({ path, language: "SQL", lines: text.split("\n").length });
+    tables.push(...(path.endsWith(".prisma") ? prismaTables(text, path) : sqlTables(text, path)));
+    files.push({
+      path,
+      language: path.endsWith(".prisma") ? "Prisma" : "SQL",
+      lines: text.split("\n").length,
+    });
   }
+  resolveSchema(tables);
   edges.push(
     ...queryEdges(
       facts.map((f) => ({ file: f.path, queries: f.queries })),

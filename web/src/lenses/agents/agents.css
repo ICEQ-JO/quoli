@@ -407,6 +407,18 @@
   color: var(--fail-text);
 }
 
+.ag-error-preview {
+  margin: 0 8px 8px 40px;
+  color: var(--fail-text);
+  font: var(--fs-xs) / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 /* Expanded detail */
 
 .ag-detail {
