@@ -2021,6 +2021,10 @@ ul.reasons li {
   width: 100%;
   min-width: 0;
 }
+
+.page :where(p, li, dd, dt, td, th) {
+  overflow-wrap: break-word;
+}
 .page-head {
   flex-wrap: wrap;
   align-items: flex-start;
