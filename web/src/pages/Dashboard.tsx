@@ -70,66 +70,19 @@ export function DashboardPage() {
       <PageHead title="Dashboard">{headline(overview)}</PageHead>
       {error && <ErrorState title="Showing the last data we had" message={error} retry={refresh} />}
 
-      <section className="panel spend spend-compact" aria-labelledby="d-spend">
-        <div className="sec-head">
-          <h2 id="d-spend">Spend · USD</h2>
-          <span className="faint">estimated at list prices</span>
-          <Link to={paths.usage()} className="panel-link">
-            Usage details
-          </Link>
-        </div>
-        <div className="spend-body">
-          <dl className="spend-stats">
-            <Stat
-              label="Today"
-              value={money(overview.cost.today, overview.tokens.today)}
-              detail={`${compact(tokenSum(overview.tokens.today))} tokens`}
-              spent={usage?.spend.today ?? overview.cost.today.usd}
-              budget={budgets?.budgetDailyUsd ?? null}
-              budgetLabel="daily budget"
-            />
-            <Stat
-              label="Last 7 days"
-              value={money(overview.cost.week, overview.tokens.week)}
-              detail={`${compact(tokenSum(overview.tokens.week))} tokens`}
-            />
-            <Stat
-              label="This month"
-              value={usage ? usd(usage.spend.month) : "…"}
-              spent={usage?.spend.month ?? null}
-              budget={budgets?.budgetMonthlyUsd ?? null}
-              budgetLabel="monthly budget"
-            />
-          </dl>
-        </div>
-        {(overview.cost.week.unpriced.length > 0 ||
-          overview.cost.weekSessions.noUsage > 0 ||
-          overview.cost.weekSessions.unpriced > 0) && (
-          <p className="panel-note">
-            {overview.cost.week.unpriced.length > 0 && (
-              <>
-                No price for {overview.cost.week.unpriced.join(", ")}; their tokens are not in these
-                amounts. <Link to={paths.settings("prices")}>Edit prices</Link>
-              </>
-            )}
-            {overview.cost.week.unpriced.length > 0 &&
-              (overview.cost.weekSessions.noUsage > 0 ||
-                overview.cost.weekSessions.unpriced > 0) && <br />}
-            {(overview.cost.weekSessions.noUsage > 0 ||
-              overview.cost.weekSessions.unpriced > 0) && (
-              <>
-                Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
-                {overview.cost.weekSessions.unpriced} unpriced, {overview.cost.weekSessions.noUsage}{" "}
-                with no usage reported.
-              </>
-            )}
-          </p>
-        )}
-      </section>
-
       <div className="dash-grid">
         <div className="dash-col">
-          {live.length > 0 && (
+          {live.length === 0 ? (
+            <section className="panel" aria-labelledby="d-live">
+              <div className="sec-head">
+                <h2 id="d-live">No live agent work</h2>
+              </div>
+              <p className="panel-note">
+                No sessions are reporting live activity. Open a recent session or start your coding
+                agent in a recorded project.
+              </p>
+            </section>
+          ) : (
             <section className="panel" aria-labelledby="d-live">
               <div className="sec-head">
                 <h2 id="d-live">Live now</h2>
@@ -181,6 +134,62 @@ export function DashboardPage() {
         </div>
 
         <div className="dash-col">
+          <section className="panel spend spend-compact" aria-labelledby="d-spend">
+            <div className="sec-head">
+              <h2 id="d-spend">Spend · USD</h2>
+              <span className="faint">estimated at list prices</span>
+              <Link to={paths.usage()} className="panel-link">
+                Usage details
+              </Link>
+            </div>
+            <div className="spend-body">
+              <dl className="spend-stats">
+                <Stat
+                  label="Today"
+                  value={money(overview.cost.today, overview.tokens.today)}
+                  detail={`${compact(tokenSum(overview.tokens.today))} tokens`}
+                  spent={usage?.spend.today ?? overview.cost.today.usd}
+                  budget={budgets?.budgetDailyUsd ?? null}
+                  budgetLabel="daily budget"
+                />
+                <Stat
+                  label="Last 7 days"
+                  value={money(overview.cost.week, overview.tokens.week)}
+                  detail={`${compact(tokenSum(overview.tokens.week))} tokens`}
+                />
+                <Stat
+                  label="This month"
+                  value={usage ? usd(usage.spend.month) : "…"}
+                  spent={usage?.spend.month ?? null}
+                  budget={budgets?.budgetMonthlyUsd ?? null}
+                  budgetLabel="monthly budget"
+                />
+              </dl>
+            </div>
+            {(overview.cost.week.unpriced.length > 0 ||
+              overview.cost.weekSessions.noUsage > 0 ||
+              overview.cost.weekSessions.unpriced > 0) && (
+              <p className="panel-note">
+                {overview.cost.week.unpriced.length > 0 && (
+                  <>
+                    No price for {overview.cost.week.unpriced.join(", ")}; their tokens are not in
+                    these amounts. <Link to={paths.settings("prices")}>Edit prices</Link>
+                  </>
+                )}
+                {overview.cost.week.unpriced.length > 0 &&
+                  (overview.cost.weekSessions.noUsage > 0 ||
+                    overview.cost.weekSessions.unpriced > 0) && <br />}
+                {(overview.cost.weekSessions.noUsage > 0 ||
+                  overview.cost.weekSessions.unpriced > 0) && (
+                  <>
+                    Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
+                    {overview.cost.weekSessions.unpriced} unpriced,{" "}
+                    {overview.cost.weekSessions.noUsage} with no usage reported.
+                  </>
+                )}
+              </p>
+            )}
+          </section>
           <section className="panel" aria-labelledby="d-recent">
             <div className="sec-head">
               <h2 id="d-recent">Other recent sessions</h2>

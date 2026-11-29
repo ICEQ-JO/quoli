@@ -85,6 +85,7 @@ export function LiveStrip({ live }: { live: LiveSession[] }) {
             </span>
           </span>
           <span className="ls-now">
+            <AgentTag session={s} />
             {s.step ? (
               <>
                 <i style={{ background: CATEGORY[s.step.category].color }} aria-hidden />
