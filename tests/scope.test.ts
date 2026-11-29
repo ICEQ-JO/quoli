@@ -27,4 +27,11 @@ test("local scope labels distinguish loading, unlinked, paused, pending and fail
     "Sharing summaries with team",
   );
   assert.equal(sharingLabel({ ...status, available: false }), "Team sharing unavailable");
+  assert.equal(
+    sharingLabel({
+      ...status,
+      linking: { pair: "synthetic-pair", url: "https://example.test", error: null },
+    }),
+    "Finish team connection",
+  );
 });

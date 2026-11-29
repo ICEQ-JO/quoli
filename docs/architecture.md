@@ -226,12 +226,17 @@ with synthetic data at 320–1920px in both themes, including enlarged root text
 Phase 1 #33 shares the stepped Q geometry between marketing, first-run and the
 local app. The navigation identifies this computer, reads summary-sync status and
 links to sync settings and the existing account page. Navigation never enables
-sharing. Claude Code now has the same explicit recorder label as other agents.
+sharing. A persistent note says detailed evidence stays on this computer. Claude
+Code has the same explicit recorder label as other agents, including in the
+sidebar's compact live list.
 
 Phase 1 #34 replaces Dashboard's large spend chart with a compact USD estimate
-strip and a Usage link. Live work, file overlaps and review reasons retain their
-evidence semantics; the other-recent queue excludes sessions already in live or
-review queues. A session may still be live and need review, because both matter.
+strip and a Usage link in the supporting column. Live work (or an explicit quiet
+state), file overlaps and the derived review queue lead the page and its reading
+order. Review reasons retain their evidence semantics and cover ended sessions;
+the other-recent queue excludes sessions already in live or review queues.
+Overlap panels link the two participating sessions rather than counting them as
+additional review incidents.
 
 Phase 1 #36 connects Spend & tokens and Session trends with URL-backed range,
 agent, project and model context. Usage filters token rows by project/model; trends

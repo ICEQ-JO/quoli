@@ -77,6 +77,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
         </Link>
         <div className="nav-scope">
           <strong>This computer</strong>
+          <span>Detailed evidence stays here.</span>
           <Link to={paths.settings("sync")}>{sharingLabel(sync, !!syncError)}</Link>
           <a href="https://iceq.best/app/" target="_blank" rel="noreferrer">
             Account &amp; team ↗
