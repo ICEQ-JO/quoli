@@ -5,7 +5,6 @@ import { navigate, paths } from "../router.ts";
 import type { LensContext, Selection } from "../state.ts";
 import { CodeCanvas, describeNode, type NodeFlags } from "./map/CodeCanvas.tsx";
 import { Database } from "./map/Database.tsx";
-import { editedSymbols, editOf } from "./map/edits.ts";
 import {
   EXPANSION_BATCH,
   EXPLORATION_LIMIT,

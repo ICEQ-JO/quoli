@@ -324,7 +324,6 @@ const posts = pgTable('posts', { author: integer('author').references(() => user
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(cache, { recursive: true, force: true });
-
   }
 });
 
