@@ -399,8 +399,8 @@ const CallRow = memo(function CallRow({
         </span>
         <span className="ag-end">
           {loop && (
-            <span className="ag-badge loop" title={`Possible loop (inferred): ${loop}`}>
-              Loop
+            <span className="ag-badge loop" title={`Possible loop: ${loop}`}>
+              Loop (inferred)
             </span>
           )}
           {call.status === "failed" ? (
