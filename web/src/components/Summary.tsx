@@ -91,6 +91,10 @@ export function Summary({
   return (
     <div className="summary">
       <div className="sum-inner">
+        <p className="sum-note lead">
+          Recorded summary of this session: prompts, changes, commands, cost, and context. Derived
+          review cues are labeled.
+        </p>
         <Sec id="sum-asked" title="What you asked" aside={session.turns.length}>
           {session.turns.length === 0 ? (
             <p className="faint">No prompts were recorded for this session.</p>
