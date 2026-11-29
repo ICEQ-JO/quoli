@@ -16,6 +16,7 @@ import { extract, type FileFacts, type Lang, moduleId } from "./extract.ts";
 import { type PathConfig, resolveGraph } from "./resolve.ts";
 import { queryEdges, sqlTables } from "./sql.ts";
 import { detectStack } from "./stack.ts";
+import { typescriptCalls } from "./typescript.ts";
 
 export interface BuildOptions {
   root: string;
@@ -31,7 +32,7 @@ export interface BuildOptions {
 /** Same ideas as the file map in code.ts: bounded file count and file size. */
 export const MAX_SCANNED = 5_000;
 const MAX_BYTES = 512 * 1024;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const KEEP_CACHES = 3;
 
 const BY_EXT: Record<string, { lang: Lang; name: string }> = {
@@ -45,6 +46,19 @@ const BY_EXT: Record<string, { lang: Lang; name: string }> = {
   ".cjs": { lang: "javascript", name: "JavaScript" },
   ".py": { lang: "python", name: "Python" },
   ".go": { lang: "go", name: "Go" },
+  ".rs": { lang: "rust", name: "Rust" },
+  ".java": { lang: "java", name: "Java" },
+  ".cs": { lang: "c-sharp", name: "C#" },
+  ".rb": { lang: "ruby", name: "Ruby" },
+  ".php": { lang: "php", name: "PHP" },
+  ".c": { lang: "cpp", name: "C" },
+  ".h": { lang: "cpp", name: "C" },
+  ".cpp": { lang: "cpp", name: "C++" },
+  ".cc": { lang: "cpp", name: "C++" },
+  ".cxx": { lang: "cpp", name: "C++" },
+  ".hpp": { lang: "cpp", name: "C++" },
+  ".sh": { lang: "bash", name: "Shell" },
+  ".bash": { lang: "bash", name: "Shell" },
 };
 const IGNORED_DIR =
   /(^|\/)(node_modules|dist|build|vendor|\.git|\.next|\.nuxt|out|target|coverage|__pycache__|\.venv|venv|site-packages)\//;
@@ -276,10 +290,24 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
       return module ? [{ dir: posix.dirname(p) === "." ? "" : posix.dirname(p), module }] : [];
     });
   const { edges, modules, routes } = resolveGraph({
-    files: facts,
+    files: facts.map((f) =>
+      f.lang === "typescript" || f.lang === "tsx"
+        ? { ...f, calls: f.calls.filter((c) => c.kind === "route" || c.kind === "jsx") }
+        : f,
+    ),
     pathConfigs: pathConfigs(o.root, listed),
     goModules,
   });
+  edges.push(
+    ...typescriptCalls(
+      o.root,
+      facts,
+      (p) => readText(o.root, p),
+      listed
+        .filter((p) => /(^|\/)tsconfig[^/]*\.json$/.test(p) && !IGNORED_DIR.test(p))
+        .slice(0, 100),
+    ),
+  );
 
   const sqlCandidates = listed.filter((p) => p.endsWith(".sql") && !IGNORED_DIR.test(p));
   const sqlFiles = sqlCandidates.slice(0, MAX_SCANNED);

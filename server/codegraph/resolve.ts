@@ -131,6 +131,21 @@ export function resolveGraph(ctx: ResolveContext): {
   /** Files a spec points at, from `from`. */
   function files(from: FileFacts, spec: string): string[] {
     if (from.lang === "go") return goPackage(spec);
+    if (!["typescript", "tsx", "javascript", "python"].includes(from.lang)) {
+      if (from.lang === "java") {
+        const suffix = `${spec.replaceAll(".", "/")}.java`;
+        const matches = ctx.files.filter(
+          (f) => f.lang === from.lang && (f.path === suffix || f.path.endsWith(`/${suffix}`)),
+        );
+        return matches.length === 1 ? [matches[0].path] : [];
+      }
+      const base = posix.normalize(posix.join(posix.dirname(from.path), spec));
+      const hit = firstKnown(
+        [base],
+        from.lang === "rust" ? [".rs", "/mod.rs"] : from.lang === "ruby" ? ["", ".rb"] : [""],
+      );
+      return hit && hit !== from.path && byPath.get(hit)?.lang === from.lang ? [hit] : [];
+    }
     const hit = from.lang === "python" ? pyModule(from.path, spec) : jsFile(from.path, spec);
     return hit && hit !== from.path ? [hit] : [];
   }
@@ -182,8 +197,15 @@ export function resolveGraph(ctx: ResolveContext): {
       edges.set(key, { from, to, kind, certainty, ...(file ? { file, line } : {}) });
   };
 
-  const possibleByName = (owner: string, name: string) => {
-    const named = (methodsByName.get(name) ?? []).filter((s) => s.id !== owner);
+  const possibleByName = (owner: string, name: string, lang: string) => {
+    const js = ["javascript", "typescript", "tsx"].includes(lang);
+    const named = (methodsByName.get(name) ?? []).filter(
+      (s) =>
+        s.id !== owner &&
+        (js
+          ? ["javascript", "typescript", "tsx"].includes(byPath.get(s.file)?.lang ?? "")
+          : byPath.get(s.file)?.lang === lang),
+    );
     if (named.length >= 1 && named.length <= MAX_POSSIBLE)
       for (const s of named) add(owner, s.id, "call", "possible");
   };
@@ -246,7 +268,8 @@ export function resolveGraph(ctx: ResolveContext): {
         const b = scope.get(c.name);
         if (!target && b) target = member(b.files, b.name ?? "default", f.lang);
       } else if (c.object === null) {
-        possibleByName(c.owner, c.name);
+        if (["javascript", "typescript", "tsx", "python", "go"].includes(f.lang))
+          possibleByName(c.owner, c.name, f.lang);
         continue;
       } else {
         const recv = f.receivers[c.owner];
@@ -271,7 +294,8 @@ export function resolveGraph(ctx: ResolveContext): {
             if (cls?.kind === "class") target = methodOf(cls, c.name);
             else if (!cls) {
               // A parameter or local variable: only the method name is known.
-              possibleByName(c.owner, c.name);
+              if (["javascript", "typescript", "tsx", "python", "go"].includes(f.lang))
+                possibleByName(c.owner, c.name, f.lang);
               continue;
             }
           }

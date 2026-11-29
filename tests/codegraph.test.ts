@@ -75,6 +75,102 @@ const imports = (g: CodeGraph) =>
     .map((e) => `${e.from} -> ${e.to}`)
     .sort();
 
+test("additional tree-sitter grammars match language fixtures without cross-language guesses", async () => {
+  const fixtureDir = join(import.meta.dirname, "fixtures", "languages");
+  const fixtures = Object.fromEntries(
+    readdirSync(fixtureDir).map((p) => [p, readFileSync(join(fixtureDir, p), "utf8")]),
+  );
+  const g = await graphOf(fixtures);
+  const expected: string[] = [];
+  const expectedSymbols: string[] = [];
+  for (const path of Object.keys(fixtures)) {
+    const plain = path.endsWith(".c") || path.endsWith(".sh");
+    const prefix = plain ? "" : "Shop.";
+    expectedSymbols.push(
+      `${plain ? "function" : "method"} ${path}#${prefix}run`,
+      `${plain ? "function" : "method"} ${path}#${prefix}save`,
+    );
+    if (!plain) expectedSymbols.push(`class ${path}#Shop`);
+    expected.push(`${path}#${prefix}run -> ${path}#${prefix}save resolved`);
+    assert.ok(g.symbols.some((s) => s.id === `${path}#${prefix}save`));
+  }
+  expected.push(
+    "shop.rs#main -> shop.rs#helper resolved",
+    "shop.sh#<module> -> shop.sh#run resolved",
+  );
+  expectedSymbols.push(
+    "function shop.rs#helper",
+    "function shop.rs#main",
+    "module shop.sh#<module>",
+  );
+  assert.deepEqual(symbols(g), expectedSymbols.sort());
+  assert.deepEqual(calls(g), expected.sort());
+  assert.equal(g.files.length, 8);
+  assert.ok(g.symbols.every((s) => s.startLine > 0 && s.endLine >= s.startLine));
+});
+
+test("TypeScript uses nearest tsconfig and bounded local config inheritance", async () => {
+  const g = await graphOf({
+    "tsconfig.base.json": '{"compilerOptions":{"baseUrl":".","paths":{"@lib":["lib.ts"]}}}',
+    "tsconfig.json": '{"extends":"./tsconfig.base.json"}',
+    "lib.ts": "export function save() {}",
+    "app.ts": 'import { save } from "@lib"; export function run() { save(); }',
+    "nested/tsconfig.json": '{"compilerOptions":{"baseUrl":".","paths":{"@lib":["local.ts"]}}}',
+    "nested/local.ts": "export function save() {}",
+    "nested/app.ts": 'import { save } from "@lib"; export function run() { save(); }',
+  });
+  assert.deepEqual(calls(g), [
+    "app.ts#run -> lib.ts#save resolved",
+    "nested/app.ts#run -> nested/local.ts#save resolved",
+  ]);
+});
+
+test("TypeScript compiler resolves inherited methods, aliases and shadowing without callback or any guesses", async () => {
+  const g = await graphOf({
+    "base.ts": `export class Base { save() {} }\nexport class Other { save() {} }`,
+    "barrel.ts": `export { Base as Parent } from './base.js';`,
+    "app.ts": `import { Parent } from './barrel.js';
+class Child extends Parent {}
+function run(value: Child, callback: () => void, unknown: any) {
+  value.save(); callback(); unknown.save();
+}
+function save() {}
+function shadow(save: () => void) { save(); }
+const alias = run;
+function start() { alias(new Child(), () => {}, {}); }`,
+  });
+  assert.deepEqual(calls(g), [
+    "app.ts#run -> base.ts#Base.save resolved",
+    "app.ts#start -> app.ts#Child resolved",
+    "app.ts#start -> app.ts#run resolved",
+  ]);
+});
+
+test("additional language literal imports resolve only admitted files", async () => {
+  const g = await graphOf({
+    "app.cpp": '#include "shop.h"\nvoid run() {}',
+    "shop.h": "void save() {}",
+    "app.rb": 'require_relative "shop"',
+    "shop.rb": "def save\nend",
+    "app.php": '<?php require_once "shop.php";',
+    "shop.php": "<?php function save() {}",
+    "app.sh": 'source ./shop.sh\nsource "$dynamic"',
+    "shop.sh": "save() { echo ok; }",
+    "main.rs": "mod shop; fn main() {}",
+    "shop.rs": "pub fn save() {}",
+    "Main.java": "import app.Shop; class Main {}",
+    "app/Shop.java": "package app; class Shop {}",
+  });
+  assert.deepEqual(imports(g), [
+    "Main.java -> app/Shop.java",
+    "app.cpp -> shop.h",
+    "app.php -> shop.php",
+    "app.rb -> shop.rb",
+    "app.sh -> shop.sh",
+    "main.rs -> shop.rs",
+  ]);
+});
+
 test("TypeScript: class methods, imports, a React component, aliases and no edge to libraries", async () => {
   const g = await graphOf({
     "tsconfig.json": `{ // comment
@@ -134,8 +230,8 @@ console.log(makeSlug("top"));
       "src/orders.ts#OrderService.create -> src/util.ts#slug resolved",
       "src/ui/Button.tsx#<module> -> src/util.ts#slug resolved",
       "src/ui/Button.tsx#Button -> src/util.ts#slug resolved",
-      "src/ui/Button.tsx#Page -> src/orders.ts#OrderService.create possible",
-      "src/ui/Button.tsx#Page -> src/orders.ts#OrderService.save possible",
+      "src/ui/Button.tsx#Page -> src/orders.ts#OrderService.create resolved",
+      "src/ui/Button.tsx#Page -> src/orders.ts#OrderService.save resolved",
       "src/ui/Button.tsx#Page -> src/ui/Button.tsx#Button resolved",
       "src/ui/Button.tsx#Page -> src/orders.ts#OrderService resolved",
     ].sort(),

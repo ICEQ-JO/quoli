@@ -55,7 +55,7 @@ await build({
     "process.env.QUOLI_VERSION": JSON.stringify(pkg.version),
   },
   banner: {
-    js: 'import { createRequire as __quoliRequire } from "node:module";\nconst require = __quoliRequire(import.meta.url);',
+    js: 'import { createRequire as __quoliRequire } from "node:module";\nimport { fileURLToPath as __quoliFilePath } from "node:url";\nimport { dirname as __quoliDirname } from "node:path";\nconst require = __quoliRequire(import.meta.url);\nconst __filename = __quoliFilePath(import.meta.url);\nconst __dirname = __quoliDirname(__filename);',
   },
   legalComments: "none",
   logLevel: "warning",
@@ -67,10 +67,23 @@ for (const f of ["hook.mjs", "opencode-plugin.js", "pi-extension.ts"]) {
 }
 
 // 3b. WASM for the code graph, read at runtime from server/grammars (server/codegraph/index.ts):
-// the web-tree-sitter runtime and the five grammars (TypeScript, TSX, JavaScript, Python, Go).
+// The web-tree-sitter runtime and every grammar used by the code graph.
 mkdirSync(join(out, "server", "grammars"), { recursive: true });
 const grammarSource = join(root, "node_modules", "@vscode", "tree-sitter-wasm", "wasm");
-for (const g of ["typescript", "tsx", "javascript", "python", "go"]) {
+for (const g of [
+  "typescript",
+  "tsx",
+  "javascript",
+  "python",
+  "go",
+  "rust",
+  "java",
+  "c-sharp",
+  "ruby",
+  "php",
+  "cpp",
+  "bash",
+]) {
   cpSync(
     join(grammarSource, `tree-sitter-${g}.wasm`),
     join(out, "server", "grammars", `tree-sitter-${g}.wasm`),

@@ -1,10 +1,22 @@
 import type { Node } from "web-tree-sitter";
 import type { CodeSymbol, CodeTable, SymbolKind } from "../../shared/model.ts";
-
+import { extractAdditional } from "./languages.ts";
 import { literal, type MountFact, type RouteFact, type RouterFact, routeFacts } from "./routes.ts";
 import { type QueryFact, sqlReferences, sqlTables } from "./sql.ts";
 
-export type Lang = "typescript" | "tsx" | "javascript" | "python" | "go";
+export type Lang =
+  | "typescript"
+  | "tsx"
+  | "javascript"
+  | "python"
+  | "go"
+  | "rust"
+  | "java"
+  | "c-sharp"
+  | "ruby"
+  | "php"
+  | "cpp"
+  | "bash";
 
 /** A name an import brings into a file. `name` is the imported name, "default", or null for the module itself. */
 export interface Binding {
@@ -24,6 +36,8 @@ export interface RawCall {
   /** undefined: a bare `name()`. string: dotted receiver (`this`, `ns.sub`). null: a receiver that is not a plain name. */
   object: string | null | undefined;
   line: number;
+  /** Source offset for compiler-backed resolution; never contains source text. */
+  offset?: number;
   kind: "call" | "new" | "jsx" | "route";
 }
 
@@ -110,6 +124,10 @@ export function extract(lang: Lang, path: string, text: string, root: Node): Fil
     tables: [],
     queries: [],
   };
+  if (!["typescript", "tsx", "javascript", "python", "go"].includes(lang)) {
+    extractAdditional(facts, root);
+    return facts;
+  }
   const declarations = routeFacts(root, path, lang === "python");
   facts.routers = declarations.routers;
   facts.mounts = declarations.mounts;
@@ -160,7 +178,15 @@ export function extract(lang: Lang, path: string, text: string, root: Node): Fil
     name: string,
     object: string | null | undefined,
     kind: RawCall["kind"],
-  ) => facts.calls.push({ owner: it.owner, name, object, line: n.startPosition.row + 1, kind });
+  ) =>
+    facts.calls.push({
+      owner: it.owner,
+      name,
+      object,
+      line: n.startPosition.row + 1,
+      offset: n.startIndex,
+      kind,
+    });
   const isComponent = (name: string, n: Node) =>
     /^[A-Z]/.test(name) &&
     n.descendantsOfType(["jsx_element", "jsx_self_closing_element", "jsx_fragment"]).length > 0;
