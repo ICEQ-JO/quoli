@@ -84,6 +84,7 @@ export function BoardPage({
   );
 
   const [cursor, setCursor] = useState<number | null>(null);
+  const [replayOpen, setReplayOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   // The code graph is parsed on the server only once someone looks at the Map or searches.
   const [wantGraph, setWantGraph] = useState(false);
@@ -128,7 +129,10 @@ export function BoardPage({
   const openSession = (sid: string | null) => navigate(sessionHref(sid));
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the replay when the session changes
-  useEffect(() => setCursor(null), [sessionId]);
+  useEffect(() => {
+    setCursor(null);
+    setReplayOpen(false);
+  }, [sessionId]);
 
   const wantGraphRef = useRef(wantGraph);
   wantGraphRef.current = wantGraph;
@@ -244,7 +248,7 @@ export function BoardPage({
     <div
       className={`app ${wide ? "is-summary" : ""} ${listOpen ? "" : "no-list"} ${
         panelOpen ? "" : "no-details"
-      } ${sessionId && session && !wide ? "" : "no-replay"}`}
+      } ${sessionId && session && !wide && replayOpen ? "" : "no-replay"}`}
     >
       <header className="topbar">
         <button
@@ -323,6 +327,21 @@ export function BoardPage({
           {Icon.search}
           <span className="sr-only">Search this board</span>
         </button>
+        {sessionId && session && !wide && (
+          <button
+            type="button"
+            className={`icon-btn ${replayOpen ? "on" : ""}`}
+            aria-expanded={replayOpen}
+            aria-label="Replay controls"
+            title={replayOpen ? "Hide replay and show the whole session" : "Show replay controls"}
+            onClick={() => {
+              setCursor(null);
+              setReplayOpen(!replayOpen);
+            }}
+          >
+            {Icon.play}
+          </button>
+        )}
         {!wide && lens !== "map" && (
           <button
             type="button"
@@ -430,7 +449,7 @@ export function BoardPage({
         />
       )}
 
-      {sessionId && session && !wide && (
+      {sessionId && session && !wide && replayOpen && (
         <Timeline
           session={session}
           calls={ordered}
