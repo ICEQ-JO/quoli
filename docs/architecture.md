@@ -249,6 +249,10 @@ They do not follow users to other browsers. Sessions filters round-trip through
 URLs; typed query changes replace the current history entry, discrete filters push
 one. Search identifies its scope and separates recorded-search loading/failure from
 successful zero matches, while keeping available local results usable.
+The Sessions status column spells out Live/Ended alongside its indicator; branch
+and timing text is secondary to the task, agent and project. Project search also
+explains its two-character recorded-evidence minimum before a query is eligible,
+so a shorter query cannot imply that recorded evidence returned zero matches.
 
 The Sessions table uses the same keyboard-scroll containment as Projects so its
 task column cannot collapse underneath agent and timing columns on narrow screens.
