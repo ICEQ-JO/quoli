@@ -510,44 +510,51 @@ function Groups({
         <h2 id={id}>{title}</h2>
         <span className="faint">failed share of calls; median cost and length</span>
       </div>
-      <table className="table ins-table">
-        <thead>
-          <tr>
-            <th scope="col">{mono ? "Model" : "Agent"}</th>
-            <th scope="col" className="num">
-              Sessions
-            </th>
-            <th scope="col" className="num">
-              Failed
-            </th>
-            <th scope="col" className="num">
-              Cost
-            </th>
-            <th scope="col" className="num">
-              Length
-            </th>
-            <th scope="col" className="num">
-              Loops
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((g) => (
-            <tr key={g.key}>
-              <td className={mono && g.key ? "mono ins-name" : "ins-name"} title={g.label}>
-                {g.label}
-              </td>
-              <td className="num mono">{g.sessions}</td>
-              <td className="num mono" title={`${g.failures} of ${g.calls} calls`}>
-                {pct(g.failures, g.calls)}
-              </td>
-              <td className="num mono">{g.medianUsd === null ? "Unpriced" : usd(g.medianUsd)}</td>
-              <td className="num mono">{g.medianMs === null ? "—" : span(g.medianMs)}</td>
-              <td className="num mono">{g.loops}</td>
+      <section
+        className="table-scroll analysis-table-scroll"
+        aria-label={`${title} table`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll this region.
+        tabIndex={0}
+      >
+        <table className="table ins-table">
+          <thead>
+            <tr>
+              <th scope="col">{mono ? "Model" : "Agent"}</th>
+              <th scope="col" className="num">
+                Sessions
+              </th>
+              <th scope="col" className="num">
+                Failed
+              </th>
+              <th scope="col" className="num">
+                Cost
+              </th>
+              <th scope="col" className="num">
+                Length
+              </th>
+              <th scope="col" className="num">
+                Loops
+              </th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((g) => (
+              <tr key={g.key}>
+                <td className={mono && g.key ? "mono ins-name" : "ins-name"} title={g.label}>
+                  {g.label}
+                </td>
+                <td className="num mono">{g.sessions}</td>
+                <td className="num mono" title={`${g.failures} of ${g.calls} calls`}>
+                  {pct(g.failures, g.calls)}
+                </td>
+                <td className="num mono">{g.medianUsd === null ? "Unpriced" : usd(g.medianUsd)}</td>
+                <td className="num mono">{g.medianMs === null ? "—" : span(g.medianMs)}</td>
+                <td className="num mono">{g.loops}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
     </section>
   );
 }
@@ -568,40 +575,47 @@ function Extensions({ rows }: { rows: InsightsReport["extensions"] }) {
           skills and subagent types for Claude Code.
         </p>
       ) : (
-        <table className="table ins-table">
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Kind</th>
-              <th scope="col" className="num">
-                Sessions
-              </th>
-              <th scope="col" className="num">
-                Calls
-              </th>
-              <th scope="col" className="num">
-                Failed
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((x) => (
-              <tr key={`${x.kind}:${x.plugin}:${x.name}`}>
-                <td
-                  className="mono ins-name"
-                  title={x.plugin ? `${x.name} (plugin ${x.plugin})` : x.name}
-                >
-                  {x.name}
-                  {x.plugin && <span className="faint"> · {x.plugin}</span>}
-                </td>
-                <td className="faint">{EXT_KIND[x.kind]}</td>
-                <td className="num mono">{x.sessions}</td>
-                <td className="num mono">{x.calls}</td>
-                <td className="num mono">{pct(x.failures, x.calls)}</td>
+        <section
+          className="table-scroll analysis-table-scroll"
+          aria-label="MCP servers, skills and subagents table"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll this region.
+          tabIndex={0}
+        >
+          <table className="table ins-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Kind</th>
+                <th scope="col" className="num">
+                  Sessions
+                </th>
+                <th scope="col" className="num">
+                  Calls
+                </th>
+                <th scope="col" className="num">
+                  Failed
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((x) => (
+                <tr key={`${x.kind}:${x.plugin}:${x.name}`}>
+                  <td
+                    className="mono ins-name"
+                    title={x.plugin ? `${x.name} (plugin ${x.plugin})` : x.name}
+                  >
+                    {x.name}
+                    {x.plugin && <span className="faint"> · {x.plugin}</span>}
+                  </td>
+                  <td className="faint">{EXT_KIND[x.kind]}</td>
+                  <td className="num mono">{x.sessions}</td>
+                  <td className="num mono">{x.calls}</td>
+                  <td className="num mono">{pct(x.failures, x.calls)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
     </section>
   );
@@ -613,54 +627,61 @@ function DayTable({ days, open }: { days: Day[]; open: (date: string) => string 
   return (
     <details className="panel ins-days">
       <summary>Show the numbers by day</summary>
-      <table className="table">
-        <thead>
-          <tr>
-            <th scope="col">Day</th>
-            <th scope="col" className="num">
-              Sessions
-            </th>
-            <th scope="col" className="num">
-              Median cost
-            </th>
-            <th scope="col" className="num">
-              p90 cost
-            </th>
-            <th scope="col" className="num">
-              Cost unknown
-            </th>
-            <th scope="col" className="num">
-              Calls
-            </th>
-            <th scope="col" className="num">
-              Failure rate
-            </th>
-            <th scope="col" className="num">
-              Loops
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((d) => (
-            <tr key={d.date}>
-              <td>
-                <Link to={open(d.date)}>{long(d.date)}</Link>
-              </td>
-              <td className="num mono">{d.sessions}</td>
-              <td className="num mono">
-                {d.medianUsd === null ? (d.sessions ? "Unpriced" : "—") : usd(d.medianUsd)}
-              </td>
-              <td className="num mono">
-                {d.p90Usd === null ? (d.sessions ? "Unpriced" : "—") : usd(d.p90Usd)}
-              </td>
-              <td className="num mono">{d.unpricedSessions}</td>
-              <td className="num mono">{d.calls}</td>
-              <td className="num mono">{pct(d.failures, d.calls)}</td>
-              <td className="num mono">{d.loops}</td>
+      <section
+        className="table-scroll analysis-table-scroll"
+        aria-label="Session numbers by day"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll this region.
+        tabIndex={0}
+      >
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Day</th>
+              <th scope="col" className="num">
+                Sessions
+              </th>
+              <th scope="col" className="num">
+                Median cost
+              </th>
+              <th scope="col" className="num">
+                p90 cost
+              </th>
+              <th scope="col" className="num">
+                Cost unknown
+              </th>
+              <th scope="col" className="num">
+                Calls
+              </th>
+              <th scope="col" className="num">
+                Failure rate
+              </th>
+              <th scope="col" className="num">
+                Loops
+              </th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((d) => (
+              <tr key={d.date}>
+                <td>
+                  <Link to={open(d.date)}>{long(d.date)}</Link>
+                </td>
+                <td className="num mono">{d.sessions}</td>
+                <td className="num mono">
+                  {d.medianUsd === null ? (d.sessions ? "Unpriced" : "—") : usd(d.medianUsd)}
+                </td>
+                <td className="num mono">
+                  {d.p90Usd === null ? (d.sessions ? "Unpriced" : "—") : usd(d.p90Usd)}
+                </td>
+                <td className="num mono">{d.unpricedSessions}</td>
+                <td className="num mono">{d.calls}</td>
+                <td className="num mono">{pct(d.failures, d.calls)}</td>
+                <td className="num mono">{d.loops}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
     </details>
   );
 }
