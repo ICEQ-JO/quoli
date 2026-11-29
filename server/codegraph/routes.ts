@@ -18,7 +18,13 @@ export interface RouteFact extends CodeRoute {
 
 /** Only literal strings: interpolated, escaped and computed paths stay unresolved. */
 export function literal(n: Node | null | undefined): string | null {
-  if (!n || !["string", "template_string"].includes(n.type)) return null;
+  if (
+    !n ||
+    !["string", "template_string", "interpreted_string_literal", "raw_string_literal"].includes(
+      n.type,
+    )
+  )
+    return null;
   if (
     n.text.includes("\\") ||
     n.namedChildren.some((c) => /substitution|interpolation/.test(c.type))
@@ -60,14 +66,18 @@ export function routeFacts(root: Node, file: string, python: boolean) {
   if (!python) {
     for (const imp of root.descendantsOfType("import_statement")) {
       const spec = literal(imp.childForFieldName("source"));
-      if (spec !== "hono" && spec !== "express") continue;
+      if (!["hono", "express", "fastify"].includes(spec ?? "")) continue;
       const clause = imp.namedChildren.find((n) => n.type === "import_clause");
       for (const c of clause?.namedChildren ?? []) {
-        if (c.type === "identifier" && spec === "express") constructors.set(c.text, "express");
+        if (c.type === "identifier" && spec !== "hono") constructors.set(c.text, spec as string);
         for (const s of c.type === "named_imports" ? c.namedChildren : []) {
           const name = s.childForFieldName("name")?.text;
-          if ((spec === "hono" && name === "Hono") || (spec === "express" && name === "Router"))
-            constructors.set(s.childForFieldName("alias")?.text ?? name, spec);
+          if (
+            (spec === "hono" && name === "Hono") ||
+            (spec === "express" && name === "Router") ||
+            (spec === "fastify" && name === "fastify")
+          )
+            constructors.set(s.childForFieldName("alias")?.text ?? name, spec as string);
         }
       }
     }
@@ -131,40 +141,54 @@ export function routeFacts(root: Node, file: string, python: boolean) {
       }
       if (!router) continue;
       const args = n.childForFieldName("arguments")?.namedChildren ?? [];
-      if (method === "route" || method === "use") {
+      if ((method === "route" && router.framework !== "fastify") || method === "use") {
         if (args.length === 2 && args[1].type === "identifier")
           mounts.push({ parent: router.name, child: args[1].text, prefix: literal(args[0]) });
         continue;
       }
-      const path = literal(args[0]);
-      if (!HTTP.has(method) || path === null || !path.startsWith("/") || args.length < 2) continue;
-      const handler = args.at(-1) as Node;
-      const line = n.startPosition.row + 1;
-      const id = `${file}#route:${method.toUpperCase()}:${line}:${n.startPosition.column}`;
-      let handlerId: string | null = null;
-      if (FN.has(handler.type)) {
-        const name = `${method.toUpperCase()} ${path} handler @${line}:${n.startPosition.column}`;
-        handlerId = `${file}#${name}`;
-        inline.set(handler.startIndex, name);
-        refs.push({ owner: id, name, line, kind: "route" });
-      } else if (handler.type === "identifier")
-        refs.push({ owner: id, name: handler.text, line, kind: "route" });
-      else if (handler.type === "member_expression") {
-        const object = handler.childForFieldName("object");
-        const name = handler.childForFieldName("property")?.text;
-        if (object?.type === "identifier" && name)
-          refs.push({ owner: id, name, object: object.text, line, kind: "route" });
+      const config = router.framework === "fastify" && method === "route" ? args[0] : null;
+      const option = (key: string) =>
+        config?.namedChildren
+          .find((p) => p.childForFieldName("key")?.text === key)
+          ?.childForFieldName("value");
+      const path = literal(config ? (option("url") ?? option("path")) : args[0]);
+      const methods = config
+        ? option("method")?.type === "array"
+          ? (option("method")?.namedChildren.map(literal) ?? [])
+          : [literal(option("method"))]
+        : [method];
+      const handler = config ? option("handler") : args.at(-1);
+      if (path === null || !path.startsWith("/") || !handler || (!config && args.length < 2))
+        continue;
+      for (const verb of methods) {
+        if (!verb || !HTTP.has(verb.toLowerCase())) continue;
+        const line = n.startPosition.row + 1;
+        const id = `${file}#route:${verb.toUpperCase()}:${line}:${n.startPosition.column}`;
+        let handlerId: string | null = null;
+        if (FN.has(handler.type)) {
+          const name = `${methods[0]?.toUpperCase()} ${path} handler @${line}:${n.startPosition.column}`;
+          handlerId = `${file}#${name}`;
+          inline.set(handler.startIndex, name);
+          refs.push({ owner: id, name, line, kind: "route" });
+        } else if (handler.type === "identifier")
+          refs.push({ owner: id, name: handler.text, line, kind: "route" });
+        else if (handler.type === "member_expression") {
+          const object = handler.childForFieldName("object");
+          const name = handler.childForFieldName("property")?.text;
+          if (object?.type === "identifier" && name)
+            refs.push({ owner: id, name, object: object.text, line, kind: "route" });
+        }
+        routes.push({
+          id,
+          receiver: router.name,
+          method: verb.toUpperCase(),
+          path,
+          framework: router.framework,
+          file,
+          line,
+          handler: handlerId,
+        });
       }
-      routes.push({
-        id,
-        receiver: router.name,
-        method: method.toUpperCase(),
-        path,
-        framework: router.framework,
-        file,
-        line,
-        handler: handlerId,
-      });
     }
   } else {
     // Python constructors must come from the framework, including explicit import aliases.

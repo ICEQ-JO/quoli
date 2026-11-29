@@ -84,6 +84,7 @@ export function sqlTables(text: string, file: string, firstLine = 1): CodeTable[
         name: part[0].word,
         type: identifier(part[1]) ? part[1].word : null,
         pk: part.some((t, n) => is(t, "primary") && is(part[n + 1], "key")),
+        unique: part.some((t) => is(t, "unique")),
         references: target ? { table: target.name, column: refColumn } : null,
       });
     }
@@ -95,6 +96,20 @@ export function sqlTables(text: string, file: string, firstLine = 1): CodeTable[
           .filter(identifier)
           .map((t) => t.word);
         for (const c of columns) if (names.includes(c.name)) c.pk = true;
+      }
+      const foreign = part.findIndex((t, n) => is(t, "foreign") && is(part[n + 1], "key"));
+      const ref = part.findIndex((t) => is(t, "references"));
+      const target = ref >= 0 ? nameAt(part, ref + 1) : null;
+      if (foreign >= 0 && target && (is(part[0], "foreign") || is(part[0], "constraint"))) {
+        const close = part.findIndex((t, n) => n > foreign + 2 && t.word === ")");
+        const local = part.slice(foreign + 3, close).filter(identifier);
+        const remoteEnd = part.findIndex((t, n) => n > target.end + 1 && t.word === ")");
+        const remote = part.slice(target.end + 2, remoteEnd).filter(identifier);
+        if (local.length === remote.length)
+          for (let n = 0; n < local.length; n++) {
+            const c = columns.find((c) => c.name === local[n].word);
+            if (c) c.references = { table: target.name, column: remote[n].word };
+          }
       }
     }
     const line = firstLine + text.slice(0, ts[i].at).split("\n").length - 1;
@@ -145,7 +160,7 @@ export function queryEdges(
   const edges = new Map<string, CodeEdge>();
   for (const f of queries)
     for (const query of f.queries) {
-      const matches = tables.filter((t) => t.name === query.name);
+      const matches = tables.filter((t) => !t.nameIsModel && t.name === query.name);
       const local = matches.filter((t) => t.file === f.file);
       const candidates = local.length ? local : matches;
       if (candidates.length !== 1) continue;

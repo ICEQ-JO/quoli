@@ -5,6 +5,7 @@ import { EmptyState, ErrorState, Icon } from "../components/ui.tsx";
 import { navigate, paths } from "../router.ts";
 import type { LensContext, Selection } from "../state.ts";
 import { CodeCanvas, describeNode, type NodeFlags } from "./map/CodeCanvas.tsx";
+import { Database } from "./map/Database.tsx";
 import { editedSymbols, editOf } from "./map/edits.ts";
 import {
   EXPANSION_BATCH,
@@ -16,6 +17,7 @@ import {
 } from "./map/exploration.ts";
 import { focusOf, indexGraph, type MapSelection, nodeOf } from "./map/graph.ts";
 import { editorLink, Reader, type ReaderTarget } from "./map/Reader.tsx";
+import { Routes } from "./map/Routes.tsx";
 import { StackBar } from "./map/StackBar.tsx";
 import { searchGraph } from "./map/search.ts";
 import "./map/map.css";
@@ -38,6 +40,7 @@ export function MapLens(ctx: LensContext) {
   const [readerOpen, setReaderOpen] = useState(true);
   const [fit, setFit] = useState(0);
   const [notice, setNotice] = useState("");
+  const [view, setView] = useState<"explore" | "routes" | "database">("explore");
   const rootRef = useRef<HTMLDivElement>(null);
   const lastSelection = useRef<string | null>(null);
   const edits = useEditedSymbols(ctx.root, ctx.calls, idx);
@@ -97,6 +100,7 @@ export function MapLens(ctx: LensContext) {
     );
   };
   const overview = () => {
+    setView("explore");
     setPlaced([]);
     setTrail([]);
     lastSelection.current = null;
@@ -203,20 +207,41 @@ export function MapLens(ctx: LensContext) {
     <div className="map code-exploration" ref={rootRef}>
       <StackBar graph={graph} building={building} />
       <div className="cx-toolbar">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Browse code"
-          aria-pressed={navOpen}
-          onClick={() => setNavOpen(!navOpen)}
-        >
-          {Icon.panel}
-        </button>
+        <fieldset className="segmented" aria-label="Map views">
+          {(
+            [
+              ["explore", "Explore"],
+              ["routes", "Routes"],
+              ["database", "Database"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={view === id ? "active" : ""}
+              aria-pressed={view === id}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </fieldset>
+        {view === "explore" && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Browse code"
+            aria-pressed={navOpen}
+            onClick={() => setNavOpen(!navOpen)}
+          >
+            {Icon.panel}
+          </button>
+        )}
         <button type="button" className="btn" onClick={overview}>
           Project overview
         </button>
         <h2>Understand this code</h2>
-        {placed.length > 0 && (
+        {view === "explore" && placed.length > 0 && (
           <>
             <button type="button" className="btn" onClick={() => window.history.back()}>
               Back
@@ -231,7 +256,7 @@ export function MapLens(ctx: LensContext) {
         </button>
       </div>
       <div className="cx-body">
-        {navOpen && (
+        {navOpen && view === "explore" && (
           <aside className="cx-navigation" aria-label="Code starting points">
             <label htmlFor="cx-search">Find code</label>
             <input
@@ -290,7 +315,11 @@ export function MapLens(ctx: LensContext) {
                       </strong>
                       <small>
                         {r.framework} ·{" "}
-                        {r.pathResolved === false ? "prefix unresolved" : "declared in source"}
+                        {r.basis === "inferred"
+                          ? "inferred from file convention"
+                          : r.pathResolved === false
+                            ? "prefix unresolved"
+                            : "declared in source"}
                       </small>
                     </button>
                   ))}
@@ -345,7 +374,16 @@ export function MapLens(ctx: LensContext) {
           </aside>
         )}
         <section className="cx-workspace" aria-label="Persistent code exploration">
-          {overviewVisible ? (
+          {view === "routes" ? (
+            <Routes routes={graph.routes ?? []} selected={sel?.id ?? null} pick={pick} />
+          ) : view === "database" ? (
+            <Database
+              tables={graph.tables ?? []}
+              selected={sel?.id ?? null}
+              pick={pick}
+              flagsOf={flagsOf}
+            />
+          ) : overviewVisible ? (
             <div className="cx-overview">
               <h2>Start with a feature.</h2>
               <p>
@@ -357,7 +395,7 @@ export function MapLens(ctx: LensContext) {
                   <b>{graph.routes?.length ?? 0}</b> declared routes
                 </span>
                 <span>
-                  <b>{graph.tables?.length ?? 0}</b> SQL tables
+                  <b>{graph.tables?.length ?? 0}</b> table declarations
                 </span>
                 <span>
                   <b>{graph.symbols.filter((s) => s.kind !== "module").length}</b> indexed symbols
@@ -504,7 +542,7 @@ export function MapLens(ctx: LensContext) {
             </>
           )}
         </section>
-        {readerOpen && !overviewVisible && (
+        {readerOpen && target && (view !== "explore" || !overviewVisible) && (
           <div className="cx-reader">
             {ctx.root && (
               <Reader
