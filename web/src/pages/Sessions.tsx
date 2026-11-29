@@ -305,9 +305,9 @@ function Row({ s, name }: { s: SessionSummary; name: string }) {
         {s.loops > 0 && (
           <span
             className="loop-tag"
-            title={`${s.loops} possible ${s.loops === 1 ? "loop" : "loops"} (inferred). Open the Summary for details.`}
+            title={`${s.loops} possible ${s.loops === 1 ? "loop" : "loops"}. Open the Summary for details.`}
           >
-            loop
+            loop <span className="faint">(inferred)</span>
           </span>
         )}
       </td>
