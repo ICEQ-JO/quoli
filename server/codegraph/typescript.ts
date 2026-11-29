@@ -56,7 +56,10 @@ export function typescriptCalls(
     host.getCurrentDirectory = () => root;
     host.fileExists = (p) => sources.has(resolve(p));
     host.readFile = (p) => sources.get(resolve(p));
-    host.directoryExists = (p) => [...sources.keys()].some((s) => s.startsWith(`${resolve(p)}/`));
+    host.directoryExists = (p) => {
+      const rp = resolve(p);
+      return [...sources.keys()].some((s) => s.startsWith(`${rp}/`) || s.startsWith(`${rp}\\`));
+    };
     host.getDirectories = () => [];
     host.getSourceFile = (p, version) => {
       const text = sources.get(resolve(p));
