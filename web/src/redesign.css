@@ -2039,6 +2039,13 @@ ul.reasons li {
   min-width: 0;
   max-width: 100%;
 }
+.page-actions > .input,
+.page-actions > select.input {
+  flex: 1 1 11rem;
+}
+.page-actions > .segmented {
+  flex: 1 1 auto;
+}
 .filters input[type="search"] {
   width: min(280px, 100%);
 }
