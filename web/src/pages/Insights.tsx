@@ -33,8 +33,9 @@ export function InsightsPage() {
   );
   const [hover, setHover] = useState<number | null>(null);
   useLiveEvents(refresh);
-  const open = (date: string) =>
-    navigate(paths.sessionsWhere({ day: date, agent, project, model, zone: report?.timeZone }));
+  const dayHref = (date: string) =>
+    paths.sessionsWhere({ day: date, agent, project, model, zone: report?.timeZone });
+  const open = (date: string) => navigate(dayHref(date));
 
   return (
     <div className="page wide">
@@ -207,10 +208,7 @@ export function InsightsPage() {
               <Groups title="By main model" id="i-model" rows={report.byModel} mono />
             </div>
           </div>
-          <DayTable
-            days={report.days}
-            open={(d) => paths.sessionsWhere({ day: d, agent, project })}
-          />
+          <DayTable days={report.days} open={dayHref} />
         </>
       )}
     </div>
