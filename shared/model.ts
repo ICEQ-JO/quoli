@@ -322,6 +322,8 @@ export interface CodeRoute {
   file: string;
   line: number;
   handler: string | null;
+  /** Framework/path inferred from a file convention rather than a route registration. */
+  basis?: "derived" | "inferred";
   /** False when a router prefix/mount is dynamic; path then stays as declared. */
   pathResolved?: boolean;
 }
@@ -333,10 +335,16 @@ export interface CodeTable {
   source: string;
   file: string;
   line: number;
+  /** ORM binding used only to resolve explicit schema references. */
+  model?: string;
+  /** The displayed name is a model identifier when the physical table name is unknown. */
+  nameIsModel?: boolean;
   columns: {
     name: string;
+    modelField?: string;
     type: string | null;
     pk: boolean;
+    unique?: boolean;
     references: { table: string; column: string | null } | null;
   }[];
 }

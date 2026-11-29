@@ -208,7 +208,7 @@ matches are labelled separately from static source relationships.
 `server/codegraph/routes.ts` detects direct Hono/Express registrations/mounts and
 FastAPI/Flask decorators. `sql.ts` reads literal table declarations and unambiguous query
 references. Graph edges carry source locations and optional read/write access. Unknown paths
-and dynamic SQL remain unresolved. The version-2 facts cache stores names and locations,
+and dynamic SQL remain unresolved. The version-3 facts cache stores names and locations,
 not SQL statements/values; source reads reject paths resolving outside the repository.
 SQL files use the existing size and scan bounds. Scope responses include endpoint entities for
 retained boundary edges. See [code-journey.md](code-journey.md) for supported patterns,
@@ -217,6 +217,17 @@ bounds, validation and known limitations.
 `pnpm prototype` retains the isolated authored example in `web/src/prototype/` for design
 reference. It is excluded from production build inputs, reads no evidence and starts no recorder.
 Human comprehension testing and the separate recording readiness fixes remain outstanding.
+
+Phase 2 [#2](https://github.com/ICEQ-JO/quoli/issues/2) extends that engine with
+Fastify, Next app-router file conventions (inferred), Django URL declarations and
+direct gin/chi routers; schema declarations include Prisma, Drizzle, Django and
+SQLAlchemy alongside SQL. The Map's Routes and Database subviews share selection
+and source reading with Explore. ER lines connect only unambiguous explicit foreign
+keys; unknown physical names/types/targets stay visible as unknown or unresolved.
+These are bounded declaration patterns, not runtime dispatch or effective schema
+analysis. The cache excludes schema defaults and resolution preserves original
+model identifiers. See [code-journey.md](code-journey.md) for the supported pattern
+matrix, view limits and validation.
 
 Phase 1 #32 makes analysis headers reflow before controls squeeze their descriptions.
 Project and analysis tables scroll inside named keyboard-accessible regions; repository
