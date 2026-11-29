@@ -1,5 +1,6 @@
 import type { CodeEdge } from "../../../../shared/model.ts";
 import { type GraphIndex, nodeOf } from "./graph.ts";
+import type { ReachNode } from "./reach.ts";
 
 export interface PlacedNode {
   id: string;
@@ -26,6 +27,23 @@ export function revealNodes(
     next.push({ id, x, y });
   }
   return next;
+}
+
+/** A fresh reach exploration: changed symbols in the middle, callers left, queried tables right. */
+export function placeReach(changed: Set<string>, reached: Map<string, ReachNode>): PlacedNode[] {
+  let placed = revealNodes([], [...changed]);
+  const origin = placed[0]?.id;
+  for (let depth = 1; depth <= 5; depth++) {
+    for (const direction of [-1, 1]) {
+      const ids = [...reached]
+        .filter(
+          ([, step]) => step.hops === depth && (step.edge.kind === "query" ? 1 : -1) === direction,
+        )
+        .map(([id]) => id);
+      placed = revealNodes(placed, ids, origin, direction * depth);
+    }
+  }
+  return placed;
 }
 
 export function neighbours(idx: GraphIndex, id: string, direction: "in" | "out"): string[] {

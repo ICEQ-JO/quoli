@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { searchEvents } from "../server/search.ts";
-import type { CodeGraph, CodeSymbol, SessionDetail } from "../shared/model.ts";
-import { editedSymbols } from "../web/src/lenses/map/edits.ts";
+import type { CodeGraph, CodeSymbol, SessionDetail, ToolCall } from "../shared/model.ts";
+import { editedSymbols, editOf } from "../web/src/lenses/map/edits.ts";
 import {
   EXPLORATION_LIMIT,
   neighbours,
+  placeReach,
   revealNodes,
   visibleRelationships,
 } from "../web/src/lenses/map/exploration.ts";
 import { focusOf, indexGraph } from "../web/src/lenses/map/graph.ts";
+import { sessionReach } from "../web/src/lenses/map/reach.ts";
 import { searchGraph } from "../web/src/lenses/map/search.ts";
 
 const sym = (file: string, name: string, startLine: number, endLine: number): CodeSymbol => ({
@@ -129,6 +131,107 @@ test("an edit marks the innermost function holding its new text", () => {
     0,
     "text no longer in the file marks nothing",
   );
+});
+
+test("reach follows resolved callers within N hops, attaching routes and query tables", () => {
+  const idx = indexGraph(graph);
+  const changed = new Set([id("OrderService.save")]);
+  const one = sessionReach(idx, changed, 1);
+  assert.deepEqual(
+    new Set(one.nodes.keys()),
+    new Set([id("OrderService.create"), id("cron"), "table:orders"]),
+  );
+  assert.equal(one.callers, 2);
+  assert.equal(one.tables, 1);
+  const two = sessionReach(idx, changed, 2);
+  assert.equal(two.nodes.get(id("handler"))?.hops, 2);
+  assert.equal(two.routes, 0);
+  const three = sessionReach(idx, changed, 3);
+  assert.equal(three.routes, 1);
+  assert.equal(three.nodes.get("route:GET /orders")?.via, id("handler"));
+  assert.equal(three.nodes.get(id("handler"))?.edge, graph.edges[0]);
+  assert.ok(!three.nodes.has(id("db")), "outgoing calls do not spread the caller impact");
+  assert.equal(sessionReach(idx, changed, 0).nodes.size, 0);
+  assert.equal(sessionReach(idx, new Set(), 5).nodes.size, 0);
+  const placed = placeReach(changed, three.nodes);
+  assert.equal(placed.find((n) => n.id === id("OrderService.save"))?.x, 0);
+  assert.equal(placed.find((n) => n.id === id("handler"))?.x, -600);
+  assert.equal(placed.find((n) => n.id === "table:orders")?.x, 300);
+});
+
+test("reach deduplicates cycles and seeds, excludes possible calls, and counts actual test callers", () => {
+  const component = { ...sym("Page.tsx", "Page", 1, 5), kind: "component" as const };
+  const testCaller = sym("tests/orders.test.ts", "checksSave", 1, 5);
+  const importingOnly = sym("tests/import-only.test.ts", "unused", 1, 5);
+  const unrelated = sym("other.ts", "unrelated", 1, 5);
+  const edges = [
+    ...graph.edges,
+    call("OrderService.save", "OrderService.create"),
+    call("cron", "OrderService.create"),
+    {
+      from: component.id,
+      to: id("OrderService.save"),
+      kind: "call" as const,
+      certainty: "resolved" as const,
+    },
+    {
+      from: testCaller.id,
+      to: id("OrderService.save"),
+      kind: "call" as const,
+      certainty: "resolved" as const,
+    },
+    {
+      from: importingOnly.file,
+      to: "orders.ts",
+      kind: "import" as const,
+      certainty: "resolved" as const,
+    },
+    {
+      from: unrelated.id,
+      to: id("OrderService.save"),
+      kind: "call" as const,
+      certainty: "possible" as const,
+    },
+  ];
+  const idx = indexGraph({
+    ...graph,
+    symbols: [...symbols, component, testCaller, importingOnly, unrelated],
+    edges,
+  });
+  const result = sessionReach(
+    idx,
+    new Set([id("OrderService.save"), id("OrderService.create"), "missing"]),
+    5,
+  );
+  assert.equal(result.components, 1);
+  assert.equal(result.tests, 1);
+  assert.equal(result.callers, 4);
+  assert.equal(result.nodes.get(id("cron"))?.hops, 1, "shortest path wins");
+  assert.ok(!result.nodes.has(id("OrderService.save")), "changed seeds are not callers");
+  assert.ok(!result.nodes.has(unrelated.id));
+  assert.ok(
+    !result.nodes.has(importingOnly.id),
+    "an import alone does not prove a test calls the changed symbol",
+  );
+});
+
+test("ambiguous edit text and unfinished/failed edits cannot seed reach", () => {
+  const text = "function a() { return 42; }\nfunction b() { return 42; }";
+  assert.equal(
+    editedSymbols(text, [sym("a.ts", "a", 1, 1), sym("a.ts", "b", 2, 2)], ["return 42;"]).size,
+    0,
+  );
+  for (const status of ["running", "failed"] as const) {
+    assert.equal(
+      editOf({
+        category: "edit",
+        status,
+        files: ["a.ts"],
+        input: { new_string: "return 42;" },
+      } as ToolCall),
+      null,
+    );
+  }
 });
 
 test("event search finds prompts, commands and errors, newest first, and needs two characters", () => {

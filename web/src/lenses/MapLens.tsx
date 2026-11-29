@@ -1,27 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isTypingTarget, modalOpen } from "../a11y.ts";
-import { api } from "../api.ts";
 import { EmptyState, ErrorState, Icon } from "../components/ui.tsx";
 import { navigate, paths } from "../router.ts";
 import type { LensContext, Selection } from "../state.ts";
 import { CodeCanvas, describeNode, type NodeFlags } from "./map/CodeCanvas.tsx";
-import { editedSymbols, editOf } from "./map/edits.ts";
 import {
   EXPANSION_BATCH,
   EXPLORATION_LIMIT,
   neighbours,
   type PlacedNode,
+  placeReach,
   relationLabel,
   revealNodes,
 } from "./map/exploration.ts";
-import { focusOf, indexGraph, type MapSelection, nodeOf } from "./map/graph.ts";
+import { focusOf, type MapSelection, nodeOf } from "./map/graph.ts";
 import { editorLink, Reader, type ReaderTarget } from "./map/Reader.tsx";
+import { SessionReach, useSessionReach } from "./map/SessionReach.tsx";
 import { StackBar } from "./map/StackBar.tsx";
 import { searchGraph } from "./map/search.ts";
 import "./map/map.css";
 import "./map/exploration.css";
 
-const MAX_EDIT_FILES = 24;
 const MAP_KINDS = ["symbol", "file", "route", "table"] as const;
 export function mapSelection(s: Selection): MapSelection | null {
   return s && (MAP_KINDS as readonly string[]).includes(s.kind) ? (s as MapSelection) : null;
@@ -29,7 +28,8 @@ export function mapSelection(s: Selection): MapSelection | null {
 
 export function MapLens(ctx: LensContext) {
   const { graph, building, error, retry } = ctx.codeGraph;
-  const idx = useMemo(() => (graph ? indexGraph(graph) : null), [graph]);
+  const impact = useSessionReach(ctx.root, ctx.calls, graph);
+  const { idx, edits, reach } = impact;
   const sel = mapSelection(ctx.selection);
   const [placed, setPlaced] = useState<PlacedNode[]>([]);
   const [trail, setTrail] = useState<string[]>([]);
@@ -40,7 +40,6 @@ export function MapLens(ctx: LensContext) {
   const [notice, setNotice] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const lastSelection = useRef<string | null>(null);
-  const edits = useEditedSymbols(ctx.root, ctx.calls, idx);
   const marks = useMemo(() => {
     const out = new Map<string, { edited: boolean; read: boolean }>();
     for (const call of ctx.calls)
@@ -56,10 +55,11 @@ export function MapLens(ctx: LensContext) {
   const flagsOf = useCallback(
     (id: string, file: string): NodeFlags => ({
       edited: edits.symbols.has(id),
+      reached: reach?.nodes.has(id) ?? false,
       fileEdited: marks.get(file)?.edited ?? false,
       read: marks.get(file)?.read ?? false,
     }),
-    [edits, marks],
+    [edits, marks, reach],
   );
 
   useEffect(() => {
@@ -230,6 +230,23 @@ export function MapLens(ctx: LensContext) {
           {readerOpen ? "Hide source" : "Show source"}
         </button>
       </div>
+      {ctx.session && (
+        <SessionReach
+          impact={impact}
+          graphState={ctx.codeGraph}
+          projectId={ctx.projectId}
+          sessionId={ctx.session.id}
+          reveal={() => {
+            const ids = [...edits.symbols, ...(reach?.nodes.keys() ?? [])];
+            if (reach) setPlaced(placeReach(edits.symbols, reach.nodes));
+            if (ids[0]) pick(ids[0]);
+            setFit((n) => n + 1);
+            setNotice(
+              `Showing ${Math.min(ids.length, EXPLORATION_LIMIT)} of ${ids.length} matched and reached nodes.`,
+            );
+          }}
+        />
+      )}
       <div className="cx-body">
         {navOpen && (
           <aside className="cx-navigation" aria-label="Code starting points">
@@ -535,71 +552,4 @@ export function MapLens(ctx: LensContext) {
       </p>
     </div>
   );
-}
-/**
- * Functions the session edited, found by locating each edit's new text in the file as it is now
- * (derived, not recorded). Reads each edited file once per change count; at most 24 files.
- */
-function useEditedSymbols(
-  root: string | null,
-  calls: LensContext["calls"],
-  idx: ReturnType<typeof indexGraph> | null,
-) {
-  const pieces = useMemo(() => {
-    const byFile = new Map<string, { added: string[]; count: number }>();
-    for (const c of calls) {
-      const e = editOf(c);
-      if (!e) continue;
-      const cur = byFile.get(e.file) ?? { added: [], count: 0 };
-      cur.added.push(...e.added);
-      cur.count++;
-      byFile.set(e.file, cur);
-    }
-    return byFile;
-  }, [calls]);
-  const [texts, setTexts] = useState<Map<string, string>>(new Map());
-  const asked = useRef(new Map<string, number>());
-
-  useEffect(() => {
-    if (!root) return;
-    let live = true;
-    const files = [...pieces]
-      .filter(([f, v]) => asked.current.get(f) !== v.count)
-      .slice(0, MAX_EDIT_FILES);
-    for (const [f, v] of files) asked.current.set(f, v.count);
-    Promise.all(
-      files.map(([f]) =>
-        api
-          .file(root, f)
-          .then((r) => [f, r.content] as const)
-          .catch(() => [f, null] as const),
-      ),
-    ).then((got) => {
-      if (!live || !got.length) return;
-      setTexts((cur) => {
-        const next = new Map(cur);
-        for (const [f, t] of got) if (t !== null) next.set(f, t);
-        return next;
-      });
-    });
-    return () => {
-      live = false;
-    };
-  }, [root, pieces]);
-
-  return useMemo(() => {
-    const symbols = new Set<string>();
-    const byFile = new Map<string, Set<string>>();
-    if (idx) {
-      for (const [file, v] of pieces) {
-        const text = texts.get(file);
-        const own = idx.byFile.get(file);
-        if (!text || !own) continue;
-        const found = editedSymbols(text, own, v.added);
-        if (found.size) byFile.set(file, found);
-        for (const id of found) symbols.add(id);
-      }
-    }
-    return { symbols, byFile };
-  }, [idx, pieces, texts]);
 }
