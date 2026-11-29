@@ -271,3 +271,15 @@ On phones the navigation wraps, keeps Projects reachable and omits the duplicate
 live strip; the Sessions live count and Dashboard live queue remain available.
 The hosted account/team header also reuses the shared mark, so following the new
 account destination retains the same identity.
+
+Phase 1.5 #3 adds recorded error previews to collapsed Agents Steps rows (up to
+600 characters and three visible lines); expanding the call shows its full recorded
+output. Missing error output is explicit. The board's Replay controls button opens
+the replay bar on demand. Hiding it clears the cursor and restores the full session;
+switching sessions closes and resets replay. Summary and Review retain their full
+width layout without replay. No new evidence is captured or inferred.
+
+Remaining #3 scope: replacing Lanes with a time chart and showing schema-change or
+uncommitted-code flags on Infra services are not delivered by this increment.
+Service source mappings alone cannot establish that a database schema changed or
+that the currently deployed code differs from the working tree.
