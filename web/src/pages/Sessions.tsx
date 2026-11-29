@@ -7,7 +7,6 @@ import {
   AgentTag,
   EmptyState,
   ErrorState,
-  LiveDot,
   Loading,
   PageHead,
   projectName,
@@ -227,7 +226,7 @@ export function SessionsPage() {
               <thead>
                 <tr>
                   <th scope="col" className="c-dot">
-                    <span className="sr-only">Status</span>
+                    Status
                   </th>
                   <th scope="col">Title</th>
                   <th scope="col" className="c-agent">
@@ -296,7 +295,10 @@ function Row({ s, name }: { s: SessionSummary; name: string }) {
       }}
     >
       <td className="c-dot">
-        <LiveDot live={s.live} />
+        <span className={`sh-status ${s.live ? "live" : ""}`}>
+          <i aria-hidden />
+          {s.live ? "Live" : "Ended"}
+        </span>
       </td>
       <td className="ellip" title={s.title}>
         <Link to={to} className="strong">
@@ -317,13 +319,13 @@ function Row({ s, name }: { s: SessionSummary; name: string }) {
       <td className="ellip" title={name}>
         {name}
       </td>
-      <td className="ellip mono" title={s.branch ?? undefined}>
+      <td className="ellip mono faint" title={s.branch ?? undefined}>
         {s.branch ?? <span className="faint">—</span>}
       </td>
-      <td className="nowrap" title={new Date(s.startedAt).toLocaleString()}>
+      <td className="nowrap faint" title={new Date(s.startedAt).toLocaleString()}>
         {ago(s.startedAt)}
       </td>
-      <td className="num nowrap">{duration(s.startedAt, s.endedAt)}</td>
+      <td className="num nowrap faint">{duration(s.startedAt, s.endedAt)}</td>
       <td className="num">{s.toolCount}</td>
       <td className="num c-opt">{s.filesTouched}</td>
       <td className="num c-opt" title={tokenSum(s.tokens).toLocaleString()}>

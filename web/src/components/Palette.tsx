@@ -182,6 +182,8 @@ export function PaletteView({
   }, [all, query, near, far]);
 
   const selected = Math.max(0, Math.min(active, items.length - 1));
+  const recordedIncomplete =
+    remote && (query.trim().length < 2 || far.q !== query.trim() || far.error);
 
   return (
     <div className="palette-backdrop">
@@ -230,13 +232,15 @@ export function PaletteView({
         <p className="sr-only" role="status">
           {items.length
             ? `${items.length} available results`
-            : remote && query.trim().length >= 2 && (far.q !== query.trim() || far.error)
+            : recordedIncomplete
               ? "No local matches; recorded evidence search incomplete"
               : "No results"}
         </p>
-        {remote && query.trim().length >= 2 && (
+        {remote && (
           <p className="palette-status" role="status">
-            {far.q !== query.trim() ? (
+            {query.trim().length < 2 ? (
+              "Type at least 2 characters to search recorded prompts, commands and errors."
+            ) : far.q !== query.trim() ? (
               "Searching recorded evidence…"
             ) : far.error ? (
               <>
@@ -286,7 +290,7 @@ export function PaletteView({
           ))}
           {!items.length && (
             <li className="faint pad">
-              {remote && query.trim().length >= 2 && (far.q !== query.trim() || far.error)
+              {recordedIncomplete
                 ? "No local matches. Recorded evidence search is incomplete."
                 : `Nothing matches “${query}”.`}
             </li>
