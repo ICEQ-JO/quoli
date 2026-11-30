@@ -235,12 +235,10 @@ export function SessionReach({
               " · partial index"}
           </span>
         </summary>
-        {/* biome-ignore lint/a11y/useSemanticElements: scroll container stays a div to avoid nested landmarks */}
-        <div
+        <section
           className="reach-panel-body"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable scroll region when open
           tabIndex={0}
-          role="region"
           aria-label="Possible connections in current source details"
         >
           <div className="reach-heading">
@@ -426,7 +424,7 @@ export function SessionReach({
               </>
             )
           )}
-        </div>
+        </section>
       </details>
     </section>
   );

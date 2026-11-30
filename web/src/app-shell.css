@@ -244,8 +244,8 @@
   }
   .nav-connection .nav-scope {
     position: absolute;
-    bottom: calc(100% + 4px);
-    top: auto;
+    top: calc(100% + 4px);
+    bottom: auto;
     right: 50%;
     transform: translateX(50%);
     display: grid;
@@ -254,6 +254,8 @@
     padding: 12px;
     width: min(280px, calc(100vw - 24px));
     min-width: 0;
+    max-height: calc(100dvh - 64px);
+    overflow: auto;
     background: var(--panel, var(--bg));
     border: 1px solid var(--line);
     border-radius: var(--radius);
