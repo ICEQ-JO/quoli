@@ -167,13 +167,4 @@ criteria, test plan, privacy/security constraints and relative size M. Existing
 | 8 | [#39 Project lifecycle and relevant Infra](https://github.com/ICEQ-JO/quoli/issues/39) | 17, 18, 19 | Direct connect form, understandable maintenance actions and detected-services-first Infra. |
 | 9 | [#40 Focused Settings and prices](https://github.com/ICEQ-JO/quoli/issues/40) | 20 | Common preferences first, separated administration and searchable/source-aware price editing. |
 
-**Next work: #32.** Fix the reproduced Usage, Insights and Projects layout failures,
-including the intermediate 780px layout; check 320–1920px, both themes, keyboard
-access and 200% text scaling. Keep existing data, APIs, controls and behavior.
-Then carry the stable layout into #33 and the Dashboard reordering in #34.
-
-The #35/#36 shared query/day contract should be agreed while #36 is implemented;
-the timezone fix must not wait for optional local display-title work. Immediate
-error-recovery work in #37 can likewise be separated from its layout changes.
-Each increment gets a separate implementation branch and PR. These issues are
-planned, not shipped; this documentation update does not authorize merging them.
+**Status update (2026-11-30, [#92](https://github.com/ICEQ-JO/quoli/issues/92)):** The implementation issues created from this audit are closed on main: [#32](https://github.com/ICEQ-JO/quoli/issues/32), [#33](https://github.com/ICEQ-JO/quoli/issues/33), [#34](https://github.com/ICEQ-JO/quoli/issues/34), [#35](https://github.com/ICEQ-JO/quoli/issues/35), [#36](https://github.com/ICEQ-JO/quoli/issues/36), [#37](https://github.com/ICEQ-JO/quoli/issues/37), [#38](https://github.com/ICEQ-JO/quoli/issues/38), [#39](https://github.com/ICEQ-JO/quoli/issues/39), [#40](https://github.com/ICEQ-JO/quoli/issues/40). The coordinating umbrella [#3](https://github.com/ICEQ-JO/quoli/issues/3) remains open for remaining app-review cleanup. This audit remains a historical assessment; do not treat it as a claim that every finding is fully resolved or that unmerged PRs are shipped.

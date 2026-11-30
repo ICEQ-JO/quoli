@@ -163,11 +163,19 @@ Limits: loading states are text, not skeletons; tested with axe and keyboard wal
 
 **Privacy/security:** unchanged.
 
-## Increment 5: Usability, clarity and trust (planned)
+## Increment 5: Usability, clarity and trust
 
-Status: **planned**. Source: local design/value audit (2026-11-28) on the demo app. The MVP has the core pipeline, but a developer new to Quoli cannot quickly see what happened, what is trustworthy, and what needs review. This increment makes the existing value legible before adding more surface area.
+Status: **in progress (partial on main)**. Source: local design/value audit (2026-11-28) on the demo app. The MVP has the core pipeline, but a developer new to Quoli still needs clearer trust, review and navigation cues. This increment makes existing value legible before adding more surface area.
 
-Split into concrete GitHub issues before implementation; each issue names the phase/track it advances and stays M-sized or smaller.
+**Delivered on main (partial):** trust-state, navigation, provenance, lens-label and review-clarity improvements shipped through closed Phase 1.5 issues including [#54](https://github.com/ICEQ-JO/quoli/issues/54), [#56](https://github.com/ICEQ-JO/quoli/issues/56), [#58](https://github.com/ICEQ-JO/quoli/issues/58), [#60](https://github.com/ICEQ-JO/quoli/issues/60), [#62](https://github.com/ICEQ-JO/quoli/issues/62), [#64](https://github.com/ICEQ-JO/quoli/issues/64), [#66](https://github.com/ICEQ-JO/quoli/issues/66), [#68](https://github.com/ICEQ-JO/quoli/issues/68), [#70](https://github.com/ICEQ-JO/quoli/issues/70), [#73](https://github.com/ICEQ-JO/quoli/issues/73), and [#74](https://github.com/ICEQ-JO/quoli/issues/74).
+
+**Pending on main:** [#87](https://github.com/ICEQ-JO/quoli/issues/87) replace Agents Lanes with a readable session time chart; [#88](https://github.com/ICEQ-JO/quoli/issues/88) unify Usage/Insights navigation without losing analysis context (PR [#91](https://github.com/ICEQ-JO/quoli/pull/91) reviewed, unmerged); [#93](https://github.com/ICEQ-JO/quoli/issues/93) recover Infra layouts and keep saved positions scoped to projects. [#92](https://github.com/ICEQ-JO/quoli/issues/92) tracks this doc/status reconciliation.
+
+**Reviewed but unmerged PRs:** PR [#89](https://github.com/ICEQ-JO/quoli/pull/89) ([#86](https://github.com/ICEQ-JO/quoli/issues/86), Phase 1 privacy/recorder isolation) and PR [#90](https://github.com/ICEQ-JO/quoli/pull/90) ([#85](https://github.com/ICEQ-JO/quoli/issues/85), Phase 2 graph/cache/Windows) remain pending merge. Do not treat them as shipped on main.
+
+**Unfinished roadmap backlog:** [#1](https://github.com/ICEQ-JO/quoli/issues/1), [#2](https://github.com/ICEQ-JO/quoli/issues/2), [#3](https://github.com/ICEQ-JO/quoli/issues/3), and [#4](https://github.com/ICEQ-JO/quoli/issues/4) remain open.
+
+Split remaining work into concrete GitHub issues before implementation; each issue names the phase/track it advances and stays M-sized or smaller.
 
 **User value:** A developer can open Quoli and understand, in seconds, what agents did, what needs attention, and how much to trust the numbers.
 
@@ -196,4 +204,4 @@ Split into concrete GitHub issues before implementation; each issue names the ph
 
 ## After the MVP
 
-These come from the [vision roadmap](vision.md#roadmap) and are not in MVP scope: more agents (Codex, OpenCode, Pi), symbol-level code map, hosted provider metrics, hosted sync and teams.
+These come from the [vision roadmap](vision.md#roadmap) and continue beyond the delivered MVP increments. Agent adapters (Codex, OpenCode, Pi) and deeper code understanding are in progress on main, with unfinished roadmap items [#1](https://github.com/ICEQ-JO/quoli/issues/1)-[#4](https://github.com/ICEQ-JO/quoli/issues/4) still open. Hosted provider metrics, broader hosted sync, and shared detailed review remain future work; opt-in team summary sync already exists and stays separate from detailed local evidence.
