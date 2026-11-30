@@ -1,21 +1,27 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="88" height="88" alt="Quoli logo">
+<img src="docs/assets/logo.svg" width="72" height="72" alt="Quoli logo">
 
 # Quoli
 
 **See what your coding agents did.**
 
-One visual map of every Claude Code, Codex, OpenCode and Pi session: what it changed, what it ran, what failed, what it cost, and where it happened in your code, Git and infrastructure. Local-first: your prompts and code never leave your computer.
+One visual map of every Claude Code, Codex, OpenCode and Pi session: what it changed, what it ran, what failed, what it cost, and where it happened in your code, Git and infrastructure.<br>Local-first: your prompts and code never leave your computer.
 
-[**Open the app**](https://app.iceq.best) · [Website](https://iceq.best) · [Get started](#get-started) · [How it works](#how-it-works) · [Docs](docs/architecture.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/replay-dark.gif">
+  <img src="docs/assets/replay-light.gif" width="900" alt="Animation of a synthetic agent session crossing a repository drawn as a city of files: prompt, search, reads, a subagent, two edits and a test run">
+</picture>
 
+[**Open the app**](https://app.iceq.best) · [Website](https://iceq.best) · [Get started](#get-started) · [How it works](#how-it-works) · [Roadmap](docs/vision.md) · [Research](https://iceq.best/journal/)
+
+[![GitHub stars](https://img.shields.io/github/stars/ICEQ-JO/quoli?style=flat&color=d2691e&label=stars)](https://github.com/ICEQ-JO/quoli/stargazers)
 [![MIT license](https://img.shields.io/badge/license-MIT-477da8)](LICENSE)
 ![macOS, Windows, Linux](https://img.shields.io/badge/runs%20on-macOS%20%7C%20Windows%20%7C%20Linux-477da8)
 ![Node.js 22.13+](https://img.shields.io/badge/node-%E2%89%A522.13-477da8)
 ![Claude Code, Codex, OpenCode, Pi](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode%20%7C%20Pi-477da8)
 
-<img src="web/public/landing/product/dashboard.jpg" alt="The Quoli dashboard: spend today and this month, the live session, sessions that need a review and recent sessions" width="900">
+If Quoli helps you review agent work, **[star it](https://github.com/ICEQ-JO/quoli)**: it helps other people find it.
 
 </div>
 
@@ -58,6 +64,8 @@ pnpm install && pnpm demo     # then open http://127.0.0.1:4400
 ## One board, six lenses
 
 Every project gets one board. Pick a session and six lenses show the same work from different sides; a replay bar steps through the session call by call and every lens follows along.
+
+<img src="web/public/landing/product/dashboard.jpg" alt="The Quoli dashboard: spend today and this month, the live session, sessions that need a review and recent sessions" width="900">
 
 | | |
 | --- | --- |
@@ -135,4 +143,4 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) to
 
 ## License
 
-[MIT](LICENSE). Free to use, change and share.
+[MIT](LICENSE). Free to use, change and share. The website's dithering engine is adapted from [dithercn](https://github.com/opencoredev/dithercn) ([MIT notice](web/src/landing/dither/LICENSE)).
