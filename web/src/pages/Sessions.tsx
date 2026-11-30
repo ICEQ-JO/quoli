@@ -10,12 +10,14 @@ import {
   Loading,
   PageHead,
   projectName,
+  SessionRow,
   useNow,
 } from "../components/ui.tsx";
 import { ago, compact, costKind, duration, money, tokenSum } from "../format.ts";
 import { Link, navigate, paths, useLocation } from "../router.ts";
 import { filterQuery, matchesSessionDay, sessionFilters } from "../session-filters.ts";
 import { displayTitle, useTitleVersion } from "../session-titles.ts";
+import "./supporting-v2.css";
 
 const PAGE = 100;
 
@@ -78,7 +80,7 @@ export function SessionsPage() {
   const clearDay = () => set("day", "");
 
   return (
-    <div className="page wide">
+    <div className="page wide sessions-page">
       <PageHead title="Sessions">Every recorded agent session, across projects.</PageHead>
 
       <search className="filters">
@@ -217,10 +219,21 @@ export function SessionsPage() {
       )}
       {rows.length > 0 && (
         <>
-          <p className="table-hint faint">Scroll the table for agent, project and usage details.</p>
-          <TraceLegend />
-          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the session table. */}
-          <section className="table-scroll" aria-label="Sessions, scroll for details" tabIndex={0}>
+          <ul className="slist mobile-session-list">
+            {rows.slice(0, shown).map((session) => (
+              <SessionRow key={session.id} session={session} projects={projects} />
+            ))}
+          </ul>
+          <details className="session-legend">
+            <summary>Activity color key</summary>
+            <TraceLegend />
+          </details>
+          <section
+            className="table-scroll desktop-session-table"
+            aria-label="Sessions, scroll for details"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the session table.
+            tabIndex={0}
+          >
             <table className="table sessions">
               <caption className="sr-only">Sessions, newest first</caption>
               <thead>

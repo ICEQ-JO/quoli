@@ -19,6 +19,8 @@ import { useCodeGraph } from "../lenses/map/useGraph.ts";
 import { ReviewLens } from "../lenses/ReviewLens.tsx";
 import { Link, navigate, parseBoardQuery, paths, useLocation } from "../router.ts";
 import type { Lens, LensContext, Selection, Touch } from "../state.ts";
+import { ProjectOverview } from "./ProjectOverview.tsx";
+import { projectLanding } from "./project-navigation.ts";
 
 const LENSES: { id: Lens; label: string; hint: string }[] = [
   { id: "summary", label: "Overview", hint: "What happened and what to review next" },
@@ -52,6 +54,7 @@ export function BoardPage({
 }) {
   const { search } = useLocation();
   const view = parseBoardQuery(search);
+  const landing = projectLanding(search, sessionId);
   const remembered = remember("quoli.lens");
   // Summary needs a session: it is that session's default, and not offered without one.
   const lens: Lens = sessionId
@@ -93,18 +96,18 @@ export function BoardPage({
   // The code graph is parsed on the server only once someone looks at the Map, Review or searches.
   const [wantGraph, setWantGraph] = useState(false);
   useEffect(() => {
-    if (lens === "map" || lens === "review" || palette) setWantGraph(true);
-  }, [lens, palette]);
+    if ((!landing && (lens === "map" || lens === "review")) || palette) setWantGraph(true);
+  }, [lens, palette, landing]);
   const codeGraph = useCodeGraph(
     projectId,
-    wantGraph || lens === "map" || lens === "review" || palette,
+    wantGraph || (!landing && (lens === "map" || lens === "review")) || palette,
   );
   const refreshGraph = useRef(codeGraph.retry);
   refreshGraph.current = codeGraph.retry;
   // The sessions list is open when you arrive at a project and folds away once a session is open.
-  const [listOpen, setListOpen] = useState(!sessionId && lens !== "map");
+  const [listOpen, setListOpen] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: fold the list when a session opens
-  useEffect(() => setListOpen(!sessionId && lens !== "map"), [Boolean(sessionId), lens === "map"]);
+  useEffect(() => setListOpen(false), [sessionId, landing]);
   // Details without a selection (lens overview lists) are opt-in; a selection always opens them.
   const agentsView = useAgentsView();
   const [details, setDetails] = useState(() => remember("quoli.details") === "open");
@@ -238,13 +241,13 @@ export function BoardPage({
     paths.board(projectId, sessionId, { lens: l, selection: s });
   const summary = lens === "summary";
   // Summary and Review are pages of their own: no details panel and no replay bar.
-  const wide = summary || lens === "review";
+  const wide = summary || lens === "review" || !!landing;
   const lensFetch = {
     git: { data: git, error: gitError, retry: refreshGit, what: "Git history" },
     infra: { data: infra, error: infraError, retry: refreshInfra, what: "infrastructure files" },
   };
   const fetched = lens === "git" || lens === "infra" ? lensFetch[lens] : null;
-  const blocked = fetched && !fetched.data && fetched.error ? fetched : null;
+  const blocked = !landing && fetched && !fetched.data && fetched.error ? fetched : null;
 
   // In the Agents lens' Steps view a selected call opens in place, so it needs no side panel.
   const inPlace = lens === "agents" && agentsView === "timeline" && selection?.kind === "tool";
@@ -272,9 +275,7 @@ export function BoardPage({
           <select
             className="project-select"
             value={project.id}
-            onChange={(e) =>
-              navigate(paths.board(e.target.value, null, { lens: view.lens, selection: null }))
-            }
+            onChange={(e) => navigate(paths.board(e.target.value))}
             aria-label="Project"
             title={project.root}
           >
@@ -292,11 +293,8 @@ export function BoardPage({
           )}
           <span className="board-scope">{sessionId ? "Session" : "Project"}</span>
           {sessionId && (
-            <Link
-              className="board-project-link"
-              to={paths.board(project.id, null, { lens: "map", selection: null })}
-            >
-              Explore project
+            <Link className="board-project-link" to={paths.board(project.id)}>
+              Project overview
             </Link>
           )}
         </div>
@@ -306,32 +304,58 @@ export function BoardPage({
             role="tablist"
             aria-label={sessionId ? "Session views" : "Project views"}
             onKeyDown={(e) => {
-              const tabs = LENSES.filter((l) => sessionId || !sessionOnly(l.id));
+              const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
               const to = roveTarget(
                 e.key,
-                tabs.findIndex((l) => l.id === lens),
+                tabs.indexOf(document.activeElement as HTMLElement),
                 tabs.length,
               );
               if (to === null || e.key === "ArrowUp" || e.key === "ArrowDown") return;
               e.preventDefault();
-              setLens(tabs[to].id);
+              tabs[to].click();
               requestAnimationFrame(() => {
-                const tab = document.getElementById(`tab-${tabs[to].id}`);
+                const tab = tabs[to];
                 tab?.focus({ preventScroll: true });
                 tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
               });
             }}
           >
+            {!sessionId && (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={landing === "overview"}
+                  tabIndex={landing === "overview" ? 0 : -1}
+                  className={`project-view-link ${landing === "overview" ? "active" : ""}`}
+                  aria-current={landing === "overview" ? "page" : undefined}
+                  onClick={() => navigate(paths.board(projectId))}
+                >
+                  Overview
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={landing === "sessions"}
+                  tabIndex={landing === "sessions" ? 0 : -1}
+                  className={`project-view-link ${landing === "sessions" ? "active" : ""}`}
+                  aria-current={landing === "sessions" ? "page" : undefined}
+                  onClick={() => navigate(`${paths.board(projectId)}?view=sessions`)}
+                >
+                  Sessions
+                </button>
+              </>
+            )}
             {LENSES.map((l, i) =>
-              sessionOnly(l.id) && !sessionId ? null : (
+              !sessionId && (sessionOnly(l.id) || l.id === "agents") ? null : (
                 <button
                   type="button"
                   role="tab"
                   id={`tab-${l.id}`}
                   key={l.id}
-                  className={lens === l.id ? "active" : ""}
-                  aria-selected={lens === l.id}
-                  tabIndex={lens === l.id ? 0 : -1}
+                  className={`${lens === l.id && !landing ? "active" : ""} ${l.id === "map" && sessionId ? "project-lens-start" : ""}`}
+                  aria-selected={lens === l.id && !landing}
+                  tabIndex={lens === l.id && !landing ? 0 : -1}
                   onClick={() => setLens(l.id)}
                   title={`${l.label} (${i + 1}) · ${l.hint}`}
                 >
@@ -412,6 +436,18 @@ export function BoardPage({
       )}
 
       <main className="canvas" id="main" tabIndex={-1}>
+        {landing && (
+          <ProjectOverview
+            project={project}
+            sessions={sessions}
+            error={sessionsError}
+            retry={refreshSessions}
+            code={code}
+            git={git}
+            infra={infra}
+            allSessions={landing === "sessions"}
+          />
+        )}
         {sessionId ? (
           <h2 className="sr-only">{LENSES.find((l) => l.id === lens)?.label} lens</h2>
         ) : (
@@ -454,9 +490,9 @@ export function BoardPage({
           </div>
         ) : (
           <>
-            {lens === "map" && <MapLens {...ctx} />}
-            {lens === "git" && <GitLens {...ctx} />}
-            {lens === "infra" && <InfraLens {...ctx} />}
+            {!landing && lens === "map" && <MapLens {...ctx} />}
+            {!landing && lens === "git" && <GitLens {...ctx} />}
+            {!landing && lens === "infra" && <InfraLens {...ctx} />}
           </>
         )}
       </main>

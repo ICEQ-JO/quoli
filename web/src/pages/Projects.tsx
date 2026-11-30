@@ -160,7 +160,7 @@ export function ProjectsPage() {
   };
 
   return (
-    <div className="page">
+    <div className="page projects-page">
       <PageHead title="Projects">
         Repositories Quoli has recorded. Projects appear here on their first session.
       </PageHead>

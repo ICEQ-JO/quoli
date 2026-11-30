@@ -101,7 +101,7 @@ export function App() {
         {route.name === "settings" && <SettingsPage section={route.section} />}
         {route.name === "board" && (
           <BoardPage
-            key={route.projectId}
+            key={`${route.projectId}:${route.sessionId ?? "project"}`}
             projectId={route.projectId}
             sessionId={route.sessionId}
           />

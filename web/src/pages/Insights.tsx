@@ -38,7 +38,7 @@ export function SessionTrendsView() {
   const open = (date: string) => navigate(dayHref(date));
 
   return (
-    <div className="page wide">
+    <div className="page wide analytics-page">
       <PageHead
         title="Analytics"
         actions={
