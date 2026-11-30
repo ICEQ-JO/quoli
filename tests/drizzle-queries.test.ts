@@ -423,3 +423,45 @@ export function ok() { return database.select().from(users); }
   const ok = g.edges.filter((e) => e.from === "ok.ts#ok" && e.kind === "query");
   assert.equal(ok.length, 1);
 });
+
+test("top-level block shadowing does not create query edges", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "db.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+export const db = drizzle({});
+`,
+    "table-shadow.ts": `import { db } from "./db";
+import { users } from "./schema";
+{
+  const users = { not: "table" };
+  db.select().from(users);
+}
+`,
+    "client-shadow.ts": `import { db } from "./db";
+import { users } from "./schema";
+{
+  const db = { select: () => ({ from: (_t: unknown) => [] }) };
+  db.select().from(users);
+}
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
+});
+
+test("shadowed namespace drizzle constructor does not prove client", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "app.ts": `import * as orm from "drizzle-orm/node-postgres";
+import { users } from "./schema";
+export function make(orm: { drizzle: (x: unknown) => any }) {
+  const db = orm.drizzle({});
+  return db.select().from(users);
+}
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
+});

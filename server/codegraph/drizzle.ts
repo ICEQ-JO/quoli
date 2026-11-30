@@ -22,7 +22,13 @@ function calleeName(n: Node | null | undefined, imported: Map<string, string>): 
   return null;
 }
 
-/** Local names bound to a recognized drizzle() constructor call. */
+function topLevel(node: Node): boolean {
+  for (let p: Node | null = node.parent; p; p = p.parent)
+    if (FUNCTION_SCOPES.has(p.type)) return false;
+  return true;
+}
+
+/** Local names bound to a recognized top-level drizzle() constructor call. */
 export function drizzleClients(root: Node, facts: FileFacts): string[] {
   if (!["typescript", "tsx", "javascript"].includes(facts.lang)) return [];
   const imported = importedFrom(facts);
@@ -31,14 +37,17 @@ export function drizzleClients(root: Node, facts: FileFacts): string[] {
     const name = decl.childForFieldName("name");
     const value = decl.childForFieldName("value");
     if (name?.type !== "identifier" || value?.type !== "call_expression") continue;
+    if (!topLevel(decl)) continue;
     const callee = value.childForFieldName("function");
     const fn = calleeName(callee, imported);
     if (!fn || !(fn === "drizzle-orm.drizzle" || /^drizzle-orm\/.+\.drizzle$/.test(fn))) continue;
     if (callee?.type === "identifier" && isShadowedAtCall(value, callee.text)) continue;
+    if (callee?.type === "member_expression") {
+      const obj = callee.childForFieldName("object");
+      if (obj?.type === "identifier" && isShadowedAtCall(value, obj.text)) continue;
+    }
     clients.push(name.text);
   }
-  // Also recognize direct drizzle(...) import: import { drizzle } from "drizzle-orm/node-postgres"; const db = drizzle(...)
-  // Handled above via imported map.
   return clients;
 }
 
@@ -61,35 +70,41 @@ function ownerAt(facts: FileFacts, line: number): string {
   return best?.id ?? `${facts.path}#<module>`;
 }
 
+function declaresName(node: Node, name: string): boolean {
+  for (const decl of node.descendantsOfType("variable_declarator")) {
+    const n = decl.childForFieldName("name");
+    if (n?.type === "identifier" && n.text === name) return true;
+    if (
+      n &&
+      n.type !== "identifier" &&
+      n.descendantsOfType("identifier").some((id) => id.text === name)
+    )
+      return true;
+  }
+  for (const fn of node.descendantsOfType(["function_declaration", "class_declaration", "class"])) {
+    const n = fn.childForFieldName("name");
+    if (n?.text === name) return true;
+  }
+  for (const c of node.descendantsOfType("catch_clause")) {
+    const p = c.childForFieldName("parameter");
+    if (p?.descendantsOfType("identifier").some((id) => id.text === name)) return true;
+  }
+  return false;
+}
+
 function isShadowedAtCall(node: Node, name: string): boolean {
+  let inFunction = false;
   for (let scope: Node | null = node.parent; scope; scope = scope.parent) {
-    if (!FUNCTION_SCOPES.has(scope.type)) continue;
-    const params = scope.childForFieldName("parameters");
-    if (params?.descendantsOfType("identifier").some((id) => id.text === name)) return true;
-    const body = scope.childForFieldName("body");
-    if (body) {
-      for (const decl of body.descendantsOfType("variable_declarator")) {
-        const n = decl.childForFieldName("name");
-        if (n?.type === "identifier" && n.text === name) return true;
-        if (
-          n &&
-          n.type !== "identifier" &&
-          n.descendantsOfType("identifier").some((id) => id.text === name)
-        )
-          return true;
-      }
-      for (const fn of body.descendantsOfType([
-        "function_declaration",
-        "class_declaration",
-        "class",
-      ])) {
-        const n = fn.childForFieldName("name");
-        if (n?.text === name) return true;
-      }
-      for (const c of body.descendantsOfType("catch_clause")) {
-        const p = c.childForFieldName("parameter");
-        if (p?.descendantsOfType("identifier").some((id) => id.text === name)) return true;
-      }
+    if (FUNCTION_SCOPES.has(scope.type)) {
+      inFunction = true;
+      const params = scope.childForFieldName("parameters");
+      if (params?.descendantsOfType("identifier").some((id) => id.text === name)) return true;
+      const body = scope.childForFieldName("body");
+      if (body && declaresName(body, name)) return true;
+      continue;
+    }
+    if (!inFunction && scope.type === "statement_block") {
+      if (declaresName(scope, name)) return true;
     }
   }
   return false;
