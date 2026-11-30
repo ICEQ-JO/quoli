@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computeFileStatuses } from "../web/src/lenses/map/impactStates.ts";
 
-test("computeFileStatuses: multi-file aggregation and kinds", () => {
+test("computeFileStatuses: classifies multiple files by kind", () => {
   const fileEdits = new Map<string, { added: string[]; whole: boolean }>([
     ["a.ts", { added: ["x"], whole: false }],
     ["b.ts", { added: [], whole: true }],
@@ -23,14 +23,12 @@ test("computeFileStatuses: whole=true never seeds symbols (whole wins)", () => {
   assert.equal(statuses[0].kind, "whole");
 });
 
-test("computeFileStatuses: read failure then success via retry changes status", () => {
+test("computeFileStatuses: read-failed when file in failed set, matched when cleared and in matched set", () => {
   const fileEdits = new Map<string, { added: string[]; whole: boolean }>([
     ["f.ts", { added: ["needle"], whole: false }],
   ]);
-  // first: failed
   const failed = computeFileStatuses(fileEdits, [], true, new Set(["f.ts"]), new Set());
   assert.equal(failed[0].kind, "read-failed");
-  // retry success, now matched
   const ok = computeFileStatuses(fileEdits, [], true, new Set(), new Set(["f.ts"]));
   assert.equal(ok[0].kind, "matched");
 });

@@ -6,14 +6,13 @@ import { Link, paths } from "../../router.ts";
 import type { GraphState } from "../../state.ts";
 import { describeNode } from "./CodeCanvas.tsx";
 import { editedSymbols, editsOf } from "./edits.ts";
-import { computeFileStatuses, type FileEditStatus } from "./impactStates.ts";
 import { EXPLORATION_LIMIT } from "./exploration.ts";
 import { indexGraph } from "./graph.ts";
+import { computeFileStatuses, type FileEditStatus } from "./impactStates.ts";
 import { sessionReach } from "./reach.ts";
 import "./reach.css";
 
 const MAX_EDIT_FILES = 24;
-
 
 /** Match only successful recorded replacements against current local source, never Git attribution. */
 export function useSessionReach(root: string | null, calls: ToolCall[], graph: CodeGraph | null) {
@@ -42,29 +41,22 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
   const attempted = useMemo(() => fetchable.slice(0, MAX_EDIT_FILES), [fetchable]);
   const omittedByCap = useMemo(() => fetchable.slice(MAX_EDIT_FILES), [fetchable]);
 
-  const fetchIdentity = useMemo(() => {
-    return attempted
-      .map((f) => {
-        const info = fileEdits.get(f);
-        return `${f}|${info?.whole ? "1" : "0"}|${info?.added?.length ?? 0}|${info?.added?.join("\0") ?? ""}`;
-      })
-      .join("\n");
-  }, [attempted, fileEdits]);
+  const [retryTick, setRetryTick] = useState(0);
+  const requestId = useMemo(() => ({ fileEdits, retryTick }), [fileEdits, retryTick]);
 
   const [loaded, setLoaded] = useState<{
     root: string;
-    fetchIdentity: string;
+    requestId: { fileEdits: Map<string, { added: string[]; whole: boolean }>; retryTick: number };
     graph: CodeGraph;
     texts: Map<string, string>;
     failed: Set<string>;
   } | null>(null);
-  const [retryTick, setRetryTick] = useState(0);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: retryTick triggers refetch
   useEffect(() => {
     if (!root || !graph) return;
     const projectRoot: string = root;
     const g: CodeGraph = graph;
+    const req = requestId;
     let live = true;
     Promise.all(
       attempted.map((file) =>
@@ -81,18 +73,15 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
         if (r.ok && r.content != null) texts.set(r.file, r.content);
         else failed.add(r.file);
       }
-      setLoaded({ root: projectRoot, fetchIdentity, graph: g, texts, failed });
+      setLoaded({ root: projectRoot, requestId: req, graph: g, texts, failed });
     });
     return () => {
       live = false;
     };
-  }, [root, graph, attempted, fetchIdentity, retryTick]);
+  }, [root, graph, attempted, requestId]);
 
   const ready =
-    !!loaded &&
-    loaded.root === root &&
-    loaded.fetchIdentity === fetchIdentity &&
-    loaded.graph === graph;
+    !!loaded && loaded.root === root && loaded.requestId === requestId && loaded.graph === graph;
 
   const retrySource = () => setRetryTick((n) => n + 1);
 
@@ -159,6 +148,38 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
 }
 
 type Impact = ReturnType<typeof useSessionReach>;
+
+function FileList({
+  files,
+  projectId,
+  sessionId,
+}: {
+  files: { file: string }[];
+  projectId: string;
+  sessionId: string;
+}) {
+  if (!files.length) return null;
+  return (
+    <details className="reach-filelist">
+      <summary>Show files</summary>
+      <ul>
+        {files.slice(0, 20).map((f) => (
+          <li key={f.file}>
+            <Link
+              to={paths.board(projectId, sessionId, {
+                lens: "map",
+                selection: { kind: "file", id: f.file },
+              })}
+            >
+              {f.file}
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {files.length > 20 && <p className="reach-note">And {files.length - 20} more.</p>}
+    </details>
+  );
+}
 
 export function SessionReach({
   impact,
@@ -256,26 +277,11 @@ export function SessionReach({
                       </strong>{" "}
                       {impact.wholeFiles.length} {impact.wholeFiles.length === 1 ? "file" : "files"}{" "}
                       — symbol reach not attributed from this evidence.
-                      <details className="reach-filelist">
-                        <summary>Show files</summary>
-                        <ul>
-                          {impact.wholeFiles.slice(0, 20).map((f) => (
-                            <li key={f.file}>
-                              <Link
-                                to={paths.board(projectId, sessionId, {
-                                  lens: "map",
-                                  selection: { kind: "file", id: f.file },
-                                })}
-                              >
-                                {f.file}
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                        {impact.wholeFiles.length > 20 && (
-                          <p className="reach-note">And {impact.wholeFiles.length - 20} more.</p>
-                        )}
-                      </details>
+                      <FileList
+                        files={impact.wholeFiles}
+                        projectId={projectId}
+                        sessionId={sessionId}
+                      />
                     </div>
                   )}
                   {impact.noAddedTextFiles.length > 0 && (
@@ -283,28 +289,11 @@ export function SessionReach({
                       <strong>No added text to match:</strong> {impact.noAddedTextFiles.length}{" "}
                       {impact.noAddedTextFiles.length === 1 ? "file" : "files"} (e.g. deletions or
                       empty edits) — cannot match symbols from recorded text.
-                      <details className="reach-filelist">
-                        <summary>Show files</summary>
-                        <ul>
-                          {impact.noAddedTextFiles.slice(0, 20).map((f) => (
-                            <li key={f.file}>
-                              <Link
-                                to={paths.board(projectId, sessionId, {
-                                  lens: "map",
-                                  selection: { kind: "file", id: f.file },
-                                })}
-                              >
-                                {f.file}
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                        {impact.noAddedTextFiles.length > 20 && (
-                          <p className="reach-note">
-                            And {impact.noAddedTextFiles.length - 20} more.
-                          </p>
-                        )}
-                      </details>
+                      <FileList
+                        files={impact.noAddedTextFiles}
+                        projectId={projectId}
+                        sessionId={sessionId}
+                      />
                     </div>
                   )}
                   {impact.readFailedFiles.length > 0 && (
@@ -315,28 +304,11 @@ export function SessionReach({
                       <button type="button" className="btn btn--inline" onClick={retrySource}>
                         Retry loading source files
                       </button>
-                      <details className="reach-filelist">
-                        <summary>Show files</summary>
-                        <ul>
-                          {impact.readFailedFiles.slice(0, 20).map((f) => (
-                            <li key={f.file}>
-                              <Link
-                                to={paths.board(projectId, sessionId, {
-                                  lens: "map",
-                                  selection: { kind: "file", id: f.file },
-                                })}
-                              >
-                                {f.file}
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                        {impact.readFailedFiles.length > 20 && (
-                          <p className="reach-note">
-                            And {impact.readFailedFiles.length - 20} more.
-                          </p>
-                        )}
-                      </details>
+                      <FileList
+                        files={impact.readFailedFiles}
+                        projectId={projectId}
+                        sessionId={sessionId}
+                      />
                     </div>
                   )}
                   {impact.overCapFiles.length > 0 && (
@@ -344,26 +316,11 @@ export function SessionReach({
                       <strong>Not scanned (limit):</strong> {impact.overCapFiles.length} more{" "}
                       {impact.overCapFiles.length === 1 ? "file" : "files"} beyond the first{" "}
                       {impact.maxEditFiles} with matchable edit text were not read.
-                      <details className="reach-filelist">
-                        <summary>Show files</summary>
-                        <ul>
-                          {impact.overCapFiles.slice(0, 20).map((f) => (
-                            <li key={f.file}>
-                              <Link
-                                to={paths.board(projectId, sessionId, {
-                                  lens: "map",
-                                  selection: { kind: "file", id: f.file },
-                                })}
-                              >
-                                {f.file}
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                        {impact.overCapFiles.length > 20 && (
-                          <p className="reach-note">And {impact.overCapFiles.length - 20} more.</p>
-                        )}
-                      </details>
+                      <FileList
+                        files={impact.overCapFiles}
+                        projectId={projectId}
+                        sessionId={sessionId}
+                      />
                     </div>
                   )}
                   {impact.noMatchFiles.length > 0 && (
@@ -372,26 +329,11 @@ export function SessionReach({
                       {impact.noMatchFiles.length}{" "}
                       {impact.noMatchFiles.length === 1 ? "file" : "files"} — edit text not found
                       uniquely (moved, changed again, or ambiguous).
-                      <details className="reach-filelist">
-                        <summary>Show files</summary>
-                        <ul>
-                          {impact.noMatchFiles.slice(0, 20).map((f) => (
-                            <li key={f.file}>
-                              <Link
-                                to={paths.board(projectId, sessionId, {
-                                  lens: "map",
-                                  selection: { kind: "file", id: f.file },
-                                })}
-                              >
-                                {f.file}
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                        {impact.noMatchFiles.length > 20 && (
-                          <p className="reach-note">And {impact.noMatchFiles.length - 20} more.</p>
-                        )}
-                      </details>
+                      <FileList
+                        files={impact.noMatchFiles}
+                        projectId={projectId}
+                        sessionId={sessionId}
+                      />
                     </div>
                   )}
                 </section>
