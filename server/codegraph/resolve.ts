@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { CodeEdge, CodeRoute, CodeSymbol } from "../../shared/model.ts";
+import type { CodeEdge, CodeRoute, CodeSymbol, CodeTable } from "../../shared/model.ts";
 import type { Binding, FileFacts } from "./extract.ts";
 import { mountedRoutes } from "./routes.ts";
 
@@ -39,6 +39,7 @@ export function resolveGraph(ctx: ResolveContext): {
   const symbolsOf = new Map<string, Map<string, CodeSymbol>>();
   const methodsByName = new Map<string, CodeSymbol[]>();
   const goDirs = new Map<string, string[]>();
+  const drizzleTablesByFile = new Map<string, Map<string, CodeTable[]>>();
   for (const f of ctx.files) {
     symbolsOf.set(f.path, new Map(f.symbols.map((s) => [s.qualifiedName, s])));
     for (const s of f.symbols)
@@ -47,6 +48,11 @@ export function resolveGraph(ctx: ResolveContext): {
       const dir = posix.dirname(f.path);
       goDirs.set(dir, [...(goDirs.get(dir) ?? []), f.path]);
     }
+    const byModel = new Map<string, CodeTable[]>();
+    for (const t of f.tables)
+      if (t.source === "Drizzle" && t.model)
+        byModel.set(t.model, [...(byModel.get(t.model) ?? []), t]);
+    drizzleTablesByFile.set(f.path, byModel);
   }
   const pySuffix = new Map<string, string[]>();
   for (const f of ctx.files) {
@@ -187,14 +193,25 @@ export function resolveGraph(ctx: ResolveContext): {
     certainty: CodeEdge["certainty"],
     file?: string,
     line?: number,
+    access?: CodeEdge["access"],
   ) => {
     if (kind === "import" && from === to) return;
-    const key = `${kind}|${certainty}|${from}|${to}`;
+    const key =
+      kind === "query"
+        ? `${kind}|${certainty}|${from}|${to}|${access ?? ""}|${line ?? ""}`
+        : `${kind}|${certainty}|${from}|${to}`;
     if (
       !edges.has(key) &&
       !(certainty === "possible" && edges.has(`${kind}|resolved|${from}|${to}`))
     )
-      edges.set(key, { from, to, kind, certainty, ...(file ? { file, line } : {}) });
+      edges.set(key, {
+        from,
+        to,
+        kind,
+        certainty,
+        ...(file ? { file, line } : {}),
+        ...(access ? { access } : {}),
+      });
   };
 
   const possibleByName = (owner: string, name: string, lang: string) => {
@@ -303,6 +320,24 @@ export function resolveGraph(ctx: ResolveContext): {
       }
       if (target)
         add(c.owner, target.id, c.kind === "route" ? "route" : "call", "resolved", f.path, c.line);
+    }
+
+    for (const q of f.queries) {
+      if (!q.tableModel) continue;
+      const localTables = drizzleTablesByFile.get(f.path)?.get(q.tableModel) ?? [];
+      const binding = scope.get(q.tableModel);
+      const localSymbol = mine.get(q.tableModel);
+      let targetTable: CodeTable | null = null;
+      if (localTables.length > 0) {
+        // Local declared table; import or symbol shadowing with same local name is ambiguous.
+        if (localTables.length === 1 && !binding && !localSymbol) targetTable = localTables[0];
+      } else if (binding?.name && !localSymbol) {
+        const hits: CodeTable[] = [];
+        for (const file of binding.files)
+          for (const t of drizzleTablesByFile.get(file)?.get(binding.name) ?? []) hits.push(t);
+        if (hits.length === 1) targetTable = hits[0];
+      }
+      if (targetTable) add(q.owner, targetTable.id, "query", "resolved", f.path, q.line, q.access);
     }
   }
 

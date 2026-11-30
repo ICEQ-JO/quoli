@@ -2,9 +2,12 @@ import type { CodeEdge, CodeTable } from "../../shared/model.ts";
 
 export interface QueryFact {
   owner: string;
+  /** Physical table name for literal SQL; ORM model variable name when `tableModel` is set. */
   name: string;
   access: "read" | "write";
   line: number;
+  /** Resolved only through declared ORM table bindings, never by SQL table name. */
+  tableModel?: string;
 }
 interface Token {
   word: string;
@@ -160,6 +163,7 @@ export function queryEdges(
   const edges = new Map<string, CodeEdge>();
   for (const f of queries)
     for (const query of f.queries) {
+      if (query.tableModel) continue;
       const matches = tables.filter((t) => !t.nameIsModel && t.name === query.name);
       const local = matches.filter((t) => t.file === f.file);
       const candidates = local.length ? local : matches;
