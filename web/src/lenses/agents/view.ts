@@ -1,14 +1,15 @@
 import { useSyncExternalStore } from "react";
 
-/** Steps (one row per call, details in place) or Lanes (the graph). Remembered per browser. */
-export type AgentsView = "timeline" | "graph";
+/** Steps (one row per call, details in place) or a time chart. Remembered per browser. */
+export type AgentsView = "timeline" | "chart";
 
 const KEY = "quoli.agents.view";
 const listeners = new Set<() => void>();
 
 function read(): AgentsView {
   try {
-    return localStorage.getItem(KEY) === "graph" ? "graph" : "timeline";
+    const v = localStorage.getItem(KEY);
+    return v === "chart" || v === "graph" ? "chart" : "timeline";
   } catch {
     return "timeline";
   }
