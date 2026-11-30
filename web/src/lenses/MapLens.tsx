@@ -55,6 +55,10 @@ export function MapLens(ctx: LensContext) {
       }
     return out;
   }, [ctx.calls]);
+  const editedFiles = useMemo(
+    () => [...marks.entries()].filter(([, v]) => v.edited).map(([f]) => f),
+    [marks],
+  );
   const flagsOf = useCallback(
     (id: string, file: string): NodeFlags => ({
       edited: edits.symbols.has(id),
@@ -403,35 +407,94 @@ export function MapLens(ctx: LensContext) {
             />
           ) : overviewVisible ? (
             <div className="cx-overview">
-              <h2>Start with a feature.</h2>
-              <p>
-                Choose an endpoint, function or table. Follow its connections and read the source
-                while your exploration stays in place.
-              </p>
-              <div className="cx-overview-summary">
-                <span>
-                  <b>{graph.routes?.length ?? 0}</b> declared routes
-                </span>
-                <span>
-                  <b>{graph.tables?.length ?? 0}</b> table declarations
-                </span>
-                <span>
-                  <b>{graph.symbols.filter((s) => s.kind !== "module").length}</b> indexed symbols
-                </span>
-              </div>
-              <h3>Project structure</h3>
-              {graph.stack.packages.length ? (
-                graph.stack.packages.slice(0, 20).map((p) => (
-                  <p key={p.path}>
-                    <code>{p.path || "."}</code> · {p.name}
+              {ctx.session ? (
+                <>
+                  <h2>Review what this session changed.</h2>
+                  <p>
+                    Start from recorded file edits, then follow connections in current source. Use
+                    the source panel to read files and diffs.
                   </p>
-                ))
+                  <div className="cx-overview-summary">
+                    <span>
+                      <b>{editedFiles.length}</b> file{editedFiles.length === 1 ? "" : "s"} edited
+                      in this session
+                    </span>
+                  </div>
+                  {editedFiles.length > 0 ? (
+                    <>
+                      <h3>Changed files (start here)</h3>
+                      <div className="cx-overview-actions">
+                        {editedFiles.slice(0, 12).map((file) => (
+                          <button
+                            type="button"
+                            key={file}
+                            className="btn"
+                            onClick={() => chooseFile(file)}
+                            title={`Open ${file} in the source panel`}
+                          >
+                            {file}
+                          </button>
+                        ))}
+                      </div>
+                      {editedFiles.length > 12 && (
+                        <p className="cx-muted">
+                          Showing first 12. Use the left panel “Files edited in this session” for
+                          more, or search.
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="cx-muted">
+                      No successful recorded edits at this replay point. Pick a route, table, or
+                      file in the left panel to explore the project.
+                    </p>
+                  )}
+                  <h3>Or explore the project</h3>
+                  <p className="cx-muted">
+                    Use the left panel to find routes, tables, functions, or files. Press{" "}
+                    <kbd>/</kbd> to focus search.
+                  </p>
+                </>
               ) : (
-                <p>Browse files and functions in the navigation, or search for a name.</p>
+                <>
+                  <h2>Explore the project.</h2>
+                  <p>
+                    Pick a starting point: a route or page, a table, a function, or a file. Follow
+                    connections and read source in place.
+                  </p>
+                  <div className="cx-overview-summary">
+                    <span>
+                      <b>{graph.routes?.length ?? 0}</b> declared routes
+                    </span>
+                    <span>
+                      <b>{graph.tables?.length ?? 0}</b> table declarations
+                    </span>
+                    <span>
+                      <b>{graph.symbols.filter((s) => s.kind !== "module").length}</b> indexed
+                      symbols
+                    </span>
+                  </div>
+                  <h3>Quick starts</h3>
+                  <p className="cx-muted">
+                    Open the left panel to browse routes, tables, functions, and files. Press{" "}
+                    <kbd>/</kbd> to search. Select any item to see it on the map and in the source
+                    panel.
+                  </p>
+                </>
+              )}
+              {graph.stack.packages.length > 0 && (
+                <>
+                  <h3>Project structure</h3>
+                  {graph.stack.packages.slice(0, 10).map((p) => (
+                    <p key={p.path}>
+                      <code>{p.path || "."}</code> · {p.name}
+                    </p>
+                  ))}
+                </>
               )}
               <p className="cx-muted">
-                The map is built from current source. Static calls and possible matches are not a
-                runtime trace or a guarantee of impact.
+                The map shows current source relationships (static). File activity (read/edited) is
+                recorded; matches and reach are derived. Not a runtime trace.
               </p>
             </div>
           ) : (
@@ -448,6 +511,23 @@ export function MapLens(ctx: LensContext) {
                   </button>
                 ))}
               </nav>
+              <div className="cx-selection-hint" role="note">
+                {sel?.kind === "file" ? (
+                  <>
+                    <strong>Selected file:</strong> {sel.id}. Next: browse symbols in the canvas,
+                    use search in the left panel to add functions, or open source to read/edit
+                    context.
+                  </>
+                ) : selectedNode ? (
+                  <>
+                    <strong>Selected:</strong> {describeNode(idx, selectedNode.id)?.name ?? sel?.id}
+                    . Next: expand “Who uses this” / “What this uses”, click a connection to follow
+                    it, or open source to inspect the file.
+                  </>
+                ) : (
+                  <>Select an item in the left panel or canvas to explore.</>
+                )}
+              </div>
               <div className="cx-expansion">
                 {sel?.kind === "file" && (
                   <small>File view starts with up to 12 functions. Search to add others.</small>
@@ -586,8 +666,10 @@ export function MapLens(ctx: LensContext) {
       <p className="cx-status" role="status">
         {notice ||
           (target
-            ? `Reading ${target.title}. Source relationships are derived; file activity is recorded.`
-            : "Choose a starting point. No session is needed to explore code.")}
+            ? `Source: ${target.title}. Use the panel to read code/diffs; relationships are derived, file activity is recorded.`
+            : ctx.session
+              ? "Start from a changed file (left panel) or search, then expand connections on the map."
+              : "Choose a starting point (route, table, function, or file). No session needed.")}
       </p>
     </div>
   );
