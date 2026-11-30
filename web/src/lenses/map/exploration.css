@@ -518,18 +518,19 @@
 @media (max-width: 700px) {
   .code-exploration .cx-navigation {
     width: 100%;
-    max-height: 220px;
+    max-height: 160px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    overflow: auto;
   }
   .code-exploration .cx-workspace {
     flex-basis: 100%;
-    min-height: 480px;
+    min-height: 360px;
   }
   .code-exploration .cx-toolbar h2 {
     display: none;
   }
   .code-exploration .cx-overview {
-    padding: 24px 16px;
+    padding: 20px 16px;
   }
 }

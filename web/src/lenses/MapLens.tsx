@@ -452,7 +452,7 @@ export function MapLens(ctx: LensContext) {
                   <h3>Or explore the project</h3>
                   <p className="cx-muted">
                     Use the left panel to find routes, tables, functions, or files. Press{" "}
-                    <kbd>/</kbd> to focus search.
+                    <kbd>/</kbd> to focus the code search box.
                   </p>
                 </>
               ) : (
@@ -477,8 +477,8 @@ export function MapLens(ctx: LensContext) {
                   <h3>Quick starts</h3>
                   <p className="cx-muted">
                     Open the left panel to browse routes, tables, functions, and files. Press{" "}
-                    <kbd>/</kbd> to search. Select any item to see it on the map and in the source
-                    panel.
+                    <kbd>/</kbd> to focus the code search box. Select any item to see it on the map
+                    and in the source panel.
                   </p>
                 </>
               )}
