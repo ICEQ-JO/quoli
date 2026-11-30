@@ -531,6 +531,29 @@
     display: none;
   }
   .code-exploration .cx-overview {
-    padding: 20px 16px;
+    padding: 14px 16px;
+  }
+  .code-exploration .cx-overview h2 {
+    font-size: 22px;
+    margin-bottom: 10px;
+  }
+  .code-exploration .cx-overview p {
+    line-height: 1.55;
+  }
+  .code-exploration .cx-overview-summary {
+    margin: 14px 0;
+    padding: 10px 0;
+    gap: 8px 16px;
+  }
+  .code-exploration .cx-overview h3 {
+    margin: 14px 0 8px;
+    font-size: 12px;
+  }
+  .code-exploration .cx-overview-actions {
+    gap: 6px;
+    margin: 8px 0 4px;
+  }
+  .code-exploration .cx-overview .cx-muted {
+    margin-top: 16px;
   }
 }

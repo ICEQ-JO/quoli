@@ -36,7 +36,9 @@ export function MapLens(ctx: LensContext) {
   const [placed, setPlaced] = useState<PlacedNode[]>([]);
   const [trail, setTrail] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const [navOpen, setNavOpen] = useState(true);
+  const [navOpen, setNavOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 700,
+  );
   const [readerOpen, setReaderOpen] = useState(true);
   const [fit, setFit] = useState(0);
   const [notice, setNotice] = useState("");
@@ -521,8 +523,8 @@ export function MapLens(ctx: LensContext) {
                 {sel?.kind === "file" ? (
                   <>
                     <strong>Selected file:</strong> {sel.id}. Next: browse symbols in the canvas,
-                    use search in the left panel to add functions, or open source to read/edit
-                    context.
+                    use search in the left panel to add functions, or open source to inspect/read
+                    the file.
                   </>
                 ) : selectedNode ? (
                   <>
