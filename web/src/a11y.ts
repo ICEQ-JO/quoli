@@ -109,7 +109,7 @@ export function roveTarget(key: string, index: number, n: number): number | null
   return null;
 }
 
-const ROVE_ROOT = ".react-flow, .g-scroll, .ag";
+const ROVE_ROOT = ".react-flow, .g-scroll, [data-rove-scope], .ag";
 
 /**
  * Keyboard handler for a focusable canvas node or list row: Enter and Space click it, arrow keys
@@ -124,7 +124,10 @@ export function onRoveKey(e: ReactKeyboardEvent<HTMLElement>) {
     el.click();
     return;
   }
-  const items = Array.from(el.closest(ROVE_ROOT)?.querySelectorAll<HTMLElement>(".rove") ?? []);
+  const visible = (n: HTMLElement) => n.getClientRects().length > 0;
+  const items = Array.from(
+    el.closest(ROVE_ROOT)?.querySelectorAll<HTMLElement>(".rove") ?? [],
+  ).filter(visible);
   const next = roveTarget(e.key, items.indexOf(el), items.length);
   if (next === null) return;
   e.preventDefault();

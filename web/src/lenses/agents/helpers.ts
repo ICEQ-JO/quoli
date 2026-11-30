@@ -54,10 +54,6 @@ export function runLabel(run: ToolCall[]): string {
   return `${name} × ${run.length}${prefix ? ` · ${prefix}/…` : ""}`;
 }
 
-/** The Graph view fits everything when small, else only the most recent calls. */
-export const GRAPH_FIT_ALL = 25;
-export const GRAPH_RECENT = 8;
-
 export type CallFilter = "all" | "failed" | "edits" | "commands" | "subagents";
 
 /** Which calls each filter keeps. */
