@@ -25,6 +25,33 @@ Choose the synthetic **Add refunds** session to see recorded edited files and so
 The existing Tree-sitter symbol/import/call engine is retained. Phase 2
 [#2](https://github.com/ICEQ-JO/quoli/issues/2) adds bounded framework/schema coverage:
 
+Phase 2 #4 extends symbol extraction to Rust, Java, C#, Ruby, PHP, C/C++
+(the bundled C++ grammar also parses C) and Bash-compatible Shell (`.sh`, `.bash`).
+Declarations and direct same-file calls are derived from syntax, not runtime evidence.
+Literal C/C++ includes, Rust `mod`, Java class imports, Ruby `require_relative`, PHP
+includes/requires and Shell source statements link admitted local files. These links
+do not bind cross-file calls. Rust `use`, C# namespace imports, macros, overload
+identity, metaprogramming, dynamic imports/receivers and executable Shell scripts
+without a supported extension remain unresolved. Export visibility for the added
+languages is not inferred. Symbols sharing a qualified name are grouped.
+
+TypeScript/TSX call edges now use a compiler signature or constructor declaration,
+with the existing Tree-sitter symbols as targets. Typed receivers, inherited methods,
+local aliases and re-exports resolve without unrelated method-name guesses; callback
+types and `any` stay unresolved. JSX and route-handler references retain their existing
+syntactic resolver. The virtual compiler host admits only the bounded local scan,
+never executes source and never reads external dependency source or standard libraries.
+Nearest `tsconfig.json` settings and local `extends` are supported; project references
+and package resolution needing package manifests/declaration files are not.
+Microsoft's pinned `@typescript/typescript6` compatibility compiler is bundled under
+the `typescript-compiler` alias because TypeScript 7 exposes no stable compiler API;
+the project's TypeScript 7 checks are unchanged. See the
+[official compiler API guide](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API).
+Version-3 facts caches invalidate older extraction results and retain offsets/names,
+never source text. Compiler call resolution reruns on cached facts so config and
+dependency changes cannot leave stale calls. Fixture checks live in
+`tests/fixtures/languages/` and `tests/codegraph.test.ts`.
+
 | Source | Recognized declarations | Boundaries |
 | --- | --- | --- |
 | Express, Hono | Direct ESM constructor imports, literal HTTP registrations, named/imported and inline handlers, direct router mounts | Dynamic paths, complex registration chains and re-exported mounts unresolved or skipped |
