@@ -6,7 +6,7 @@ function key(root: string | null): string {
 
 function isPosition(value: unknown): value is { x: number; y: number } {
   if (!value || typeof value !== "object") return false;
-  const pos = value as { x?: unknown; y?: unknown };
+  const pos = value as Record<string, unknown>;
   return Number.isFinite(pos.x) && Number.isFinite(pos.y);
 }
 
@@ -17,7 +17,7 @@ export function loadPositions(root: string | null): Positions {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out: Positions = {};
     for (const [id, pos] of Object.entries(raw)) {
-      if (isPosition(pos)) out[id] = { x: pos.x as number, y: pos.y as number };
+      if (isPosition(pos)) out[id] = { x: pos.x, y: pos.y };
     }
     return out;
   } catch {

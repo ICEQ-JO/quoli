@@ -7,7 +7,7 @@ import {
   type NodeProps,
   Position,
 } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { Service, ServiceKind } from "../../../shared/model.ts";
 import { nodeA11y, plural, quietNode } from "../a11y.ts";
 import { bytes } from "../format.ts";
@@ -77,13 +77,14 @@ const W = 236;
 const GAP = 90;
 
 export function InfraLens(ctx: LensContext) {
+  // Key by project root so saved coordinates never render against another project's map.
+  return <InfraLensView key={ctx.root ?? "__no-root__"} {...ctx} />;
+}
+
+function InfraLensView(ctx: LensContext) {
   const { infra, touched, selection, select, root, session, projectId, refreshInfra } = ctx;
   const [moved, setMoved] = useState<Positions>(() => loadPositions(root));
   const [reset, setReset] = useState(0);
-  // Reload when the same mounted lens shows another project; saved coordinates are project-scoped.
-  useEffect(() => {
-    setMoved(loadPositions(root));
-  }, [root]);
   // Rendered card heights. Cards stack by their real height once measured, so a card with live
   // metrics or a long name never overlaps the one below it.
   const [heights, setHeights] = useState<Record<string, number>>({});

@@ -71,3 +71,24 @@ test("clearPositions removes only the current project's saved layout", () => {
   assert.deepEqual(loadPositions("/a"), {});
   assert.deepEqual(loadPositions("/b"), { svc: { x: 9, y: 9 } });
 });
+
+test("storage errors are ignored", () => {
+  Object.defineProperty(globalThis, "localStorage", {
+    value: {
+      getItem() {
+        throw new Error("blocked");
+      },
+      setItem() {
+        throw new Error("blocked");
+      },
+      removeItem() {
+        throw new Error("blocked");
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  assert.deepEqual(loadPositions("/repo"), {});
+  assert.doesNotThrow(() => savePositions("/repo", { svc: { x: 1, y: 2 } }));
+  assert.doesNotThrow(() => clearPositions("/repo"));
+});
