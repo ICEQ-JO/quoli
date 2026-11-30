@@ -4,17 +4,9 @@ Issue [#107](https://github.com/ICEQ-JO/quoli/issues/107), PR [#111](https://git
 
 ## Direction
 
-The owner-approved baby-blue identity in [#159](https://github.com/ICEQ-JO/quoli/issues/159)
-supersedes the earlier reference-site structural direction. Original pixel scenery and the
-working recorder remain, recolored in ice blue, baby blue, denim, midnight and cream.
-A continuous hero places the promise and actions beside the scenery; a stepped open Q
-and connected pixel form the landing mark. Left-side tabs introduce the product
-tour. An original signal valley, four observatory rooms, animated archive field guide
-and rounded contour-art footer give the page one illustrated world. The team section
-shows local evidence flowing into opt-in summaries, rather than a decorative workspace. See [landing-design.md](landing-design.md).
+Owner direction (2026-11-30, [#103](https://github.com/ICEQ-JO/quoli/issues/103)) replaces the prior pixel-screenshot landing with a dither-native presentation. The page uses the vendored dithercn engine (`web/src/landing/dither/`) adapted to Quoli's plain Vite/React/CSS stack. Instead of static product screenshots, capabilities are shown through synthetic dither-built demos: a hero trace, four lens cards, usage/estimated-spend chart, insights signals, and a team summary flow.
 
-Jost sans carries explanation and the hero; Jersey 10 carries section headings and
-the wordmark. Both are self-hosted under their included OFL licenses.
+The landing keeps Quoli product truth: local-first evidence, opt-in team summaries only, estimated costs, recorded/derived/inferred distinctions, no invented testimonials/benchmarks, and synthetic demos only. Quoli Sans carries body copy; Quoli Pixel remains for the brand mark. The ice/denim/midnight/cream palette is preserved through dither tokens mapped to landing CSS variables. See [landing-design.md](landing-design.md).
 
 ## Run and entries
 
@@ -34,20 +26,11 @@ Build both entries with pnpm build. Production preview after building:
 
 ## Motion and evidence
 
-PixelScene.tsx draws on explicit low-resolution canvases enlarged without smoothing.
-The recorder is a physical twin-reel transport with a continuous tape path, guide
-rollers, magnetic head, counter, lamps, switches, vents, casing screws, feet and a
-printed event strip. Its reels, marks and terminal use the same pure session model
-in scene-model.ts. The clock is time-based and preserved across pause/resume.
-
-The recorder observes the entire recording section: on phones its terminal still
-progresses while the mechanical drawing is above the viewport. Other scenes stop
-offscreen, and all stop in hidden tabs. At the owner’s request there is no floating
-page-pause control: decorative animation runs while visible. The walkthrough keeps
-its own Pause/Play and Replay controls, without stopping other scenery. Reduced motion draws a
-readable final recorder state and stops continuous updates. Terminal and product
-data are synthetic and labeled. The terminal shows only the steps reached so far, so it
-fills as the session plays; reduced motion shows every step.
+Dither scenes are built on the vendored dithercn engine (`web/src/landing/dither/`).
+`DitherShader` renders WebGL dither fields, pauses offscreen/in hidden tabs, and holds
+a still frame under `prefers-reduced-motion: reduce`. Synthetic trace, lens, usage,
+insight and team demos are rendered as React/SVG/CSS components with dither fills; no
+real session data or private evidence is used.
 
 ## Journal
 
@@ -57,26 +40,13 @@ Header/footer links and a landing teaser connect them to the product. Journal HT
 is rendered at build time for direct links and no-JavaScript reading; the landing
 client supplies the shared chrome and theme. See [journal.md](journal.md).
 
-## Product proof and screenshots
+## Product proof
 
-The six-tab product tour keeps desktop navigation on the left and a compact mobile
-grid. Tabs support arrow keys, Home and End; existing lens deep links still select
-the matching tab. Dedicated Usage and Insights sections now demonstrate spend,
-cache usage, failures, possible loops and cross-session trends. Captions label all
-figures as synthetic demonstrations, not customer benchmarks.
-
-`ProductScreenshot.tsx` reuses the existing retry-once, error and retry-button
-behavior across the tour and evidence sections. Theme changes select the matching
-image set. Every image opens at full size.
-
-The original six views in `web/public/landing/product/` use WebP with JPEG fallback
-at 1600×1000. The new Usage/Insights light/dark images are native 1440×900 JPEG
-captures of the current app running `--demo --large`, with no real sessions or user
-accounts. No generated chart values or performance claims are substituted for the
-real UI. Capture new evidence on an isolated Quoli data directory and avoid regular
-server startup refreshing the user's agent integrations; use the landing mode to
-skip user-level setup refresh. The synthetic preview is never a capture source for
-private sessions.
+The landing shows capabilities through synthetic dither-built demos rather than static
+product screenshots. The four-lens section includes Agents/Code/Git/Infra mini demos;
+Usage and Insights sections show synthetic charts and signal cards labeled as demos, not
+invoices or verdicts. The team section shows the local-detail/opt-in-summary boundary.
+No real sessions, user accounts, or private evidence are used.
 
 ## Content narrative
 

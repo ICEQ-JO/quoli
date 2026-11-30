@@ -1,6 +1,6 @@
 ---
 name: Quoli landing
-description: A baby-blue pixel identity connecting coding-agent work.
+description: Dither-native landing showing Quoli capabilities through synthetic demos.
 colors:
   paper: "#f2f6f5"
   ink: "#172d43"

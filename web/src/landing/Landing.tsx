@@ -1,257 +1,168 @@
 import { useEffect, useState } from "react";
 import { articleAt } from "./articles.tsx";
+import {
+  HeroDither,
+  InsightsDemo,
+  LensDither,
+  LensMini,
+  TeamDemo,
+  TraceLines,
+  UsageDemo,
+} from "./dither-scenes.tsx";
 import { Journal, JournalTeaser } from "./Journal.tsx";
-import { PixelScene, SESSION_STEPS } from "./PixelScene.tsx";
-import { ProductScreenshot } from "./ProductScreenshot.tsx";
 import { Arrow, Brand, GitHubIcon, Mark, Moon, REPO } from "./ui.tsx";
 import { Waitlist } from "./Waitlist.tsx";
 
-/** Optional product contact address, set at build time. */
-const contact = (import.meta.env.VITE_PUBLIC_CONTACT_EMAIL as string | undefined)?.trim() || null;
-
-const LENS_ICONS = {
-  Agents: "M4 5h12v10H4zM8 2h4v3H8zM7 8h2v3H7zm4 0h2v3h-2z",
-  Code: "M4 2h8l4 4v12H4zM7 8h6v2H7zm0 4h6v2H7z",
-  Git: "M4 2h4v4H7v5h6V6h-1V2h4v4h-1v7H9v3h1v3H6v-3h1V6H4z",
-  Infra: "M2 2h6v6H2zm10 0h6v6h-6zM7 12h6v6H7zM4 8v3h6v1h2V9H6V8z",
-} as const;
+const contact =
+  ((import.meta.env as Record<string, string> | undefined)?.VITE_PUBLIC_CONTACT_EMAIL ?? "").trim() ||
+  null;
 
 const lenses = [
-  ["Agents", "Follow the session. Spot failures, repeated work and unexpected detours."],
-  ["Code", "Review changed files in context, with the exact edits one click away."],
-  ["Git", "Connect the work to its branch, commits and uncommitted changes."],
-  ["Infra", "See the services your repository declares and how they connect."],
-] as const;
-
-/** Owner-supplied product captures, approved for public marketing use (#197). */
-const views = [
-  {
-    id: "review",
-    name: "Review",
-    line: "Changed files, exact diffs and a review checklist.",
-    caption:
-      "Review changed files beside their Git diff, recorded agent edits or source. Sort by risk, size or path and track what you have reviewed.",
-  },
   {
     id: "agents",
     name: "Agents",
-    line: "Prompts, recorded steps, subagents and failures.",
-    caption:
-      "Follow prompts and tool calls in order, filter failures, edits, commands or subagents, and use the replay strip to inspect the session over time.",
+    line: "Prompts, tool calls, subagents and failures in recorded order.",
+    detail:
+      "Follow what the agent did, where it failed, and which steps touched your repo. Replay stays available after the terminal moves on.",
+  },
+  {
+    id: "code",
+    name: "Code",
+    line: "Changed files, diffs and code context around the session.",
+    detail:
+      "See edited files glow in context, inspect recorded edits, and keep review grounded in the repository.",
   },
   {
     id: "git",
     name: "Git",
-    line: "Branches, commits and uncommitted changes.",
-    caption:
-      "Read local Git history with branch lanes, commit messages and session markers. Remote references reflect the last fetch.",
+    line: "Branches, commits and uncommitted work from local Git.",
+    detail:
+      "Connect the session to the branch it ran on, recent commits, and the working tree state you still need to review.",
   },
   {
     id: "infra",
     name: "Infra",
-    line: "Services, dependencies and local Docker status.",
-    caption:
-      "Explore services declared in the repository, inferred connections and local Docker metrics. Hosted providers stay marked as not connected until connected support is available.",
-  },
-  {
-    id: "sessions",
-    name: "Sessions",
-    line: "Recorded work across projects and agents.",
-    caption:
-      "Search recorded sessions by title or branch, filter by project, agent, status or failure signals, and compare reported usage and estimated cost.",
-  },
-  {
-    id: "dashboard",
-    name: "Dashboard",
-    line: "Live work, review signals and estimated spend.",
-    caption:
-      "See estimated spend, live sessions, work that needs review and recent activity across connected projects. Unpriced usage is called out separately.",
+    line: "Services declared in the repo, plus local Docker status.",
+    detail:
+      "Read infrastructure from files already in the repo. Hosted provider connections remain roadmap; unknown stays unknown.",
   },
 ] as const;
 
-function Terminal({
-  step,
-  paused,
-  onPause,
-  onReplay,
-}: {
-  step: number;
-  paused: boolean;
-  onPause: () => void;
-  onReplay: () => void;
-}) {
+const questions = [
+  {
+    question: "Is Quoli free?",
+    answer:
+      "Yes, and open source under the MIT license. Use it on any number of computers, for personal, school and company work, and read the code to see exactly what it records.",
+  },
+  {
+    question: "Does it work on macOS and Windows?",
+    answer:
+      "Yes: macOS, Windows and Linux, with Node.js 22.13 or newer. One command sets it up and keeps Quoli running in the background, starting again at login. Then open app.iceq.best.",
+  },
+  {
+    question: "Which coding agents does Quoli support?",
+    answer:
+      "Claude Code, Codex, OpenCode and Pi. Capture depends on the events each agent exposes; supported tools, usage reporting and subagent relationships differ between agents. Quoli does not capture hidden model reasoning.",
+  },
+  {
+    question: "What can I review in a session?",
+    answer:
+      "Recorded prompts, supported tool calls and results, file edits, failures and usage. The session Summary brings together changes, commands, estimated costs and a derived review checklist. Code, Git and Infra add repository context around that work.",
+  },
+  {
+    question: "Can I use Quoli while an agent is running?",
+    answer:
+      "The Dashboard and session views update as supported events arrive. Follow active tool calls and live sessions, then revisit the same record afterward. Optional browser alerts can flag configured conditions such as spend thresholds, quiet sessions and possible loops while Quoli is open.",
+  },
+  {
+    question: "Does Quoli decide whether the code is correct?",
+    answer:
+      "No. It helps you find and inspect evidence. A recorded test run, review checklist or possible-loop flag does not establish feature correctness. You remain responsible for deciding what to review and merge.",
+  },
+  {
+    question: "What does the team dashboard receive?",
+    answer:
+      "Allowed session-summary fields such as agent, model, GitHub repository, branch, activity counts and estimated spend. Prompts, source code, commands, tool output, file names and local folder paths are excluded. Sharing starts only when you choose to connect and enable sync.",
+  },
+  {
+    question: "How accurate are cost estimates?",
+    answer:
+      "Quoli uses the token usage each supported agent reports and the current model price table. Estimates can differ from provider invoices because discounts, billing tiers and other pricing conditions are not fully modelled. Unpriced models are shown separately.",
+  },
+  {
+    question: "Does Infra show live production deployments?",
+    answer:
+      "It shows services and pipelines declared in repository files, plus services you add by hand. Local Docker can provide live container metrics. Live connections to hosted providers and richer shared session review remain planned capabilities.",
+  },
+];
+
+function InstallCommand() {
+  const INSTALL = "npx https://iceq.best/quoli.tgz";
+  const [copied, setCopied] = useState(false);
   return (
-    <div className="terminal-shell">
-      <PixelScene kind="field" />
-      <div className="terminal" data-paused={paused || undefined}>
-        <div className="terminal-header">
-          <span className="window-controls" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          <strong>Claude Code</strong>
-          <span>~/checkout</span>
-        </div>
-        <div className="terminal-body">
-          <p className="terminal-prompt">
-            <span>›</span> Add order tracking to checkout.
-          </p>
-          <div className={`terminal-event ${step >= 1 ? "revealed" : "pending"}`}>
-            <span className="event-dot read" />
-            <p>
-              <strong>Read</strong> src/checkout.ts
-            </p>
-            <code>Understand the current checkout flow.</code>
-          </div>
-          <div className={`terminal-event ${step >= 2 ? "revealed" : "pending"}`}>
-            <span className="event-dot edit" />
-            <p>
-              <strong>Update</strong> src/checkout.ts
-            </p>
-            <code className="diff-remove">− return checkout(customer)</code>
-            <code className="diff-add">+ const order = await latestOrder(customer)</code>
-            <code className="diff-add">+ return checkout(customer, order)</code>
-          </div>
-          <div className={`terminal-event ${step >= 3 ? "revealed" : "pending"}`}>
-            <span className="event-dot run" />
-            <p>
-              <strong>Run</strong> pnpm test
-            </p>
-            <code>exit 0 · command completed</code>
-          </div>
-          <div className={`terminal-event ${step >= 4 ? "revealed" : "pending"}`}>
-            <span className="event-dot edit" />
-            <p>
-              <strong>Update</strong> tests/checkout.test.ts
-            </p>
-            <code className="diff-add">+ it('looks up the latest order', ...)</code>
-          </div>
-          <div className={`terminal-review ${step >= 5 ? "revealed" : "pending"}`}>
-            <Mark small />
-            <div>
-              <strong>Quoli connects the story.</strong>
-              <p>
-                Two files edited. One test command recorded.
-                <br />
-                An edit happened after that run.
-              </p>
-              <span>Worth reviewing · derived from this example</span>
-            </div>
-          </div>
-          <span className="terminal-cursor" aria-hidden="true" />
-        </div>
-        <div className="terminal-footer">
-          <span>Synthetic walkthrough</span>
-          <button type="button" onClick={onPause}>
-            {paused ? "Play" : "Pause"}
-          </button>
-          <button type="button" onClick={onReplay}>
-            Replay <span aria-hidden="true">↺</span>
-          </button>
-        </div>
-      </div>
+    <div className="install-command">
+      <code>{INSTALL}</code>
+      <button
+        type="button"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(INSTALL);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+          } catch {}
+        }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
     </div>
   );
 }
 
-function ProductTour({ view, onView }: { view: number; onView: (i: number) => void }) {
-  const current = views[view];
+function FieldGuide() {
+  const [open, setOpen] = useState<number | null>(0);
   return (
-    <div className="tour">
-      <div className="tour-tabs" role="tablist" aria-label="Parts of the Quoli app">
-        {views.map((v, i) => (
-          <button
-            type="button"
-            role="tab"
-            key={v.id}
-            id={`tour-tab-${v.id}`}
-            tabIndex={i === view ? 0 : -1}
-            aria-selected={i === view}
-            aria-controls="tour-panel"
-            onClick={() => onView(i)}
-            onKeyDown={(e) => {
-              const keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"];
-              if (!keys.includes(e.key)) return;
-              e.preventDefault();
-              const last = views.length - 1;
-              const back = e.key === "ArrowUp" || e.key === "ArrowLeft";
-              const next =
-                e.key === "Home"
-                  ? 0
-                  : e.key === "End"
-                    ? last
-                    : (view + (back ? last : 1)) % views.length;
-              onView(next);
-              document.getElementById(`tour-tab-${views[next].id}`)?.focus();
-            }}
-          >
-            <strong>{v.name}</strong>
-            <span>{v.line}</span>
-          </button>
+    <section className="faq-section" aria-labelledby="faq-title">
+      <div className="faq-intro">
+        <p className="eyebrow">Before you connect</p>
+        <h2 id="faq-title">
+          A little context.
+          <br />
+          <em>Before you connect.</em>
+        </h2>
+        <p>The essentials on agents, evidence and what stays on your machine.</p>
+      </div>
+      <div className="faq-list">
+        {questions.map((item, i) => (
+          <div className={`faq-item${open === i ? " is-open" : ""}`} key={item.question}>
+            <h3>
+              <button
+                type="button"
+                id={`faq-question-${i}`}
+                aria-expanded={open === i}
+                aria-controls={`faq-answer-${i}`}
+                onClick={() => setOpen(open === i ? null : i)}
+              >
+                <span className="faq-sigil" aria-hidden="true">
+                  {open === i ? "−" : "+"}
+                </span>
+                <span>{item.question}</span>
+              </button>
+            </h3>
+            <section
+              className="faq-answer"
+              id={`faq-answer-${i}`}
+              aria-labelledby={`faq-question-${i}`}
+              aria-hidden={open !== i}
+              inert={open !== i}
+            >
+              <div>
+                <p>{item.answer}</p>
+              </div>
+            </section>
+          </div>
         ))}
       </div>
-      <div className="board-frame">
-        <PixelScene kind="field" />
-        <div id="tour-panel" role="tabpanel" aria-labelledby={`tour-tab-${current.id}`}>
-          <ProductScreenshot screen={current} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SiteFooter() {
-  return (
-    <footer className="site-footer">
-      <PixelScene kind="field" />
-      <div className="footer-content">
-        <div className="footer-description">
-          <Brand />
-          <p>
-            The connected view of coding-agent work. Built for developers and engineering teams.
-          </p>
-          <a className="footer-status" href="/landing/?page=roadmap">
-            <span />
-            Explore the roadmap <Arrow diagonal />
-          </a>
-          <small>
-            Claude Code · Codex · OpenCode · Pi.
-            <br />
-            Local evidence. A connected view. Open source.
-          </small>
-        </div>
-        <div className="footer-column">
-          <h3>Product</h3>
-          <a href="https://app.iceq.best">Open the app</a>
-          <a href="/landing/#product">Product tour</a>
-          <a href="/landing/?page=roadmap">Roadmap</a>
-          <a href="/landing/#how-it-works">How it works</a>
-          <a href="/app/">Team dashboard</a>
-        </div>
-        <div className="footer-column">
-          <h3>Resources</h3>
-          <a href="/journal/">Research &amp; insights</a>
-          <a href="/landing/#product">Product tour</a>
-          <a href="/landing/#collaborate">For developers &amp; teams</a>
-          <a href="/landing/?page=privacy">Privacy</a>
-          <a href="/landing/?page=terms">License</a>
-          <a href={REPO}>GitHub</a>
-        </div>
-        <div className="footer-column">
-          <h3>Quoli</h3>
-          <a href="/landing/?page=mission">Our mission</a>
-          <a href="/landing/#collaborate">For teams</a>
-          {contact && <a href={`mailto:${contact}`}>Contact</a>}
-          <a href="/landing/?page=roadmap">What's next</a>
-          <a href="/landing/#waitlist">Get updates</a>
-        </div>
-        <div className="footer-bottom">
-          <span>© {new Date().getFullYear()} Quoli</span>
-          <span>Observe the work. Understand the change.</span>
-        </div>
-      </div>
-    </footer>
+    </section>
   );
 }
 
@@ -442,128 +353,57 @@ function InformationPage({ page }: { page: string }) {
   );
 }
 
-const questions = [
-  {
-    question: "Is Quoli free?",
-    answer:
-      "Yes, and open source under the MIT license. Use it on any number of computers, for personal, school and company work, and read the code to see exactly what it records.",
-  },
-  {
-    question: "Does it work on macOS and Windows?",
-    answer:
-      "Yes: macOS, Windows and Linux, with Node.js 22.13 or newer. One command sets it up and keeps Quoli running in the background, starting again at login. Then open app.iceq.best.",
-  },
-  {
-    question: "How do I stop or remove it?",
-    answer:
-      "Settings in the app lists every command. `stop` pauses Quoli until the next login, `setup --remove` stops recording and takes it out of every agent, and `uninstall` removes Quoli completely, including everything it recorded.",
-  },
-  {
-    question: "Which coding agents does Quoli support?",
-    answer:
-      "Claude Code, Codex, OpenCode and Pi. Capture depends on the events each agent exposes; supported tools, usage reporting and subagent relationships differ between agents. Quoli does not capture hidden model reasoning.",
-  },
-  {
-    question: "What can I review in a session?",
-    answer:
-      "Recorded prompts, supported tool calls and results, file edits, failures and usage. The session Summary brings together changes, commands, estimated costs and a derived review checklist. Code, Git and Infra add repository context around that work.",
-  },
-  {
-    question: "Can I use Quoli while an agent is running?",
-    answer:
-      "The Dashboard and session views update as supported events arrive. Follow active tool calls and live sessions, then revisit the same record afterward. Optional browser alerts can flag configured conditions such as spend thresholds, quiet sessions and possible loops while Quoli is open.",
-  },
-  {
-    question: "Does Quoli decide whether the code is correct?",
-    answer:
-      "No. It helps you find and inspect evidence. A recorded test run, review checklist or possible-loop flag does not establish feature correctness. You remain responsible for deciding what to review and merge.",
-  },
-  {
-    question: "What does the team dashboard receive?",
-    answer:
-      "Allowed session-summary fields such as agent, model, GitHub repository, branch, activity counts and estimated spend. Prompts, source code, commands, tool output, file names and local folder paths are excluded. Sharing starts only when you choose to connect and enable sync.",
-  },
-  {
-    question: "How accurate are cost estimates?",
-    answer:
-      "Quoli uses the token usage each supported agent reports and the current model price table. Estimates can differ from provider invoices because discounts, billing tiers and other pricing conditions are not fully modelled. Unpriced models are shown separately.",
-  },
-  {
-    question: "Does Infra show live production deployments?",
-    answer:
-      "It shows services and pipelines declared in repository files, plus services you add by hand. Local Docker can provide live container metrics. Live connections to hosted providers and richer shared session review remain planned capabilities.",
-  },
-];
-
-function FieldGuide() {
-  const [open, setOpen] = useState<number | null>(0);
+function SiteFooter() {
   return (
-    <section className="faq-section" aria-labelledby="faq-title">
-      <div className="faq-intro">
-        <h2 id="faq-title">
-          A little context.
-          <br />
-          <em>Before you connect.</em>
-        </h2>
-        <p>The essentials on agents, evidence and what stays on your machine.</p>
-        <div className="faq-art">
-          <PixelScene kind="archive" />
+    <footer className="site-footer">
+      <div className="footer-content">
+        <div className="footer-description">
+          <Brand />
+          <p>
+            The connected view of coding-agent work. Built for developers and engineering teams.
+          </p>
+          <a className="footer-status" href="/landing/?page=roadmap">
+            <span />
+            Explore the roadmap <Arrow diagonal />
+          </a>
+          <small>
+            Claude Code · Codex · OpenCode · Pi.
+            <br />
+            Local evidence. A connected view. Open source.
+          </small>
+        </div>
+        <div className="footer-column">
+          <h3>Product</h3>
+          <a href="https://app.iceq.best">Open the app</a>
+          <a href="/landing/#product">Four lenses</a>
+          <a href="/landing/?page=roadmap">Roadmap</a>
+          <a href="/landing/#get-started">Get started</a>
+          <a href="/app/">Team dashboard</a>
+        </div>
+        <div className="footer-column">
+          <h3>Resources</h3>
+          <a href="/journal/">Research &amp; insights</a>
+          <a href="/landing/#collaborate">For developers &amp; teams</a>
+          <a href="/landing/?page=privacy">Privacy</a>
+          <a href="/landing/?page=terms">License</a>
+          <a href={REPO}>GitHub</a>
+        </div>
+        <div className="footer-column">
+          <h3>Quoli</h3>
+          <a href="/landing/?page=mission">Our mission</a>
+          {contact && <a href={`mailto:${contact}`}>Contact</a>}
+          <a href="/landing/#waitlist">Get updates</a>
+        </div>
+        <div className="footer-bottom">
+          <span>© {new Date().getFullYear()} Quoli</span>
+          <span>Observe the work. Understand the change.</span>
         </div>
       </div>
-      <div className="faq-list">
-        {questions.map((item, i) => (
-          <div className={`faq-item${open === i ? " is-open" : ""}`} key={item.question}>
-            <h3>
-              <button
-                type="button"
-                id={`faq-question-${i}`}
-                aria-expanded={open === i}
-                aria-controls={`faq-answer-${i}`}
-                onClick={() => setOpen(open === i ? null : i)}
-              >
-                <svg className="faq-sigil" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 0h16v4h4v16h-4v4H4v-4H0V4h4zm0 4v16h16V4z" fill="currentColor" />
-                  <path className="sigil-horizontal" d="M6 10h12v4H6z" fill="currentColor" />
-                  <path className="sigil-vertical" d="M10 6h4v12h-4z" fill="currentColor" />
-                </svg>
-                <span>{item.question}</span>
-              </button>
-            </h3>
-            <section
-              className="faq-answer"
-              id={`faq-answer-${i}`}
-              aria-labelledby={`faq-question-${i}`}
-              aria-hidden={open !== i}
-              inert={open !== i}
-            >
-              <div>
-                <p>{item.answer}</p>
-              </div>
-            </section>
-          </div>
-        ))}
-      </div>
-    </section>
+    </footer>
   );
 }
 
 export function Landing() {
-  const [paused, setPaused] = useState(false);
-  const [step, setStep] = useState(0);
-  const [replay, setReplay] = useState(0);
-  const [view, setView] = useState(0);
-  // Lens links point at their tab in the product tour (#tour-tab-review); select it on arrival.
-  useEffect(() => {
-    const pick = () => {
-      const i = views.findIndex((v) => location.hash === `#tour-tab-${v.id}`);
-      if (i < 0) return;
-      setView(i);
-      document.getElementById(`tour-tab-${views[i].id}`)?.scrollIntoView({ block: "center" });
-    };
-    pick();
-    window.addEventListener("hashchange", pick);
-    return () => window.removeEventListener("hashchange", pick);
-  }, []);
   const [dark, setDark] = useState(() => {
     try {
       return localStorage.getItem("quoli.landing.theme") === "dark";
@@ -571,37 +411,13 @@ export function Landing() {
       return false;
     }
   });
-  const page = new URLSearchParams(location.search).get("page");
-  const pathname = location.pathname.replace(/\/?$/, "/");
+  const search = typeof location !== "undefined" ? location.search : "";
+  const rawPath = typeof location !== "undefined" ? location.pathname : "/landing/";
+  const page = new URLSearchParams(search).get("page");
+  const pathname = rawPath.replace(/\/?$/, "/");
   const journal = pathname.startsWith("/journal/");
-  useEffect(() => {
-    const visible = new Set<Element>();
-    const art = document.querySelectorAll<HTMLElement | SVGElement>(
-      ".hero-art, .terminal, .team-schematic, .journal-art",
-    );
-    const media = matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => {
-      for (const element of art)
-        element.dataset.motion =
-          visible.has(element) && !document.hidden && !media.matches ? "running" : "paused";
-    };
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) visible.add(entry.target);
-        else visible.delete(entry.target);
-      }
-      update();
-    });
-    for (const element of art) observer.observe(element);
-    document.addEventListener("visibilitychange", update);
-    media.addEventListener("change", update);
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", update);
-      media.removeEventListener("change", update);
-    };
-  }, []);
   const article = articleAt(pathname);
+
   useEffect(() => {
     document.title = journal
       ? article
@@ -617,6 +433,7 @@ export function Landing() {
               ? "License — Quoli"
               : "Quoli — See what your coding agents did.";
   }, [page, journal, article]);
+
   useEffect(() => {
     document.documentElement.dataset.mode = dark ? "dark" : "light";
     document
@@ -624,9 +441,7 @@ export function Landing() {
       ?.setAttribute("content", dark ? "#101c28" : "#f2f6f5");
     try {
       localStorage.setItem("quoli.landing.theme", dark ? "dark" : "light");
-    } catch {
-      /* Storage may be disabled. */
-    }
+    } catch {}
   }, [dark]);
 
   return (
@@ -670,363 +485,221 @@ export function Landing() {
       ) : (
         <main id="main">
           <section className="hero" aria-labelledby="hero-title">
-            <div className="hero-copy">
-              <h1 id="hero-title">
-                See what your
-                <br />
-                <span>coding agents did.</span>
-              </h1>
-              <p>
-                Quoli connects coding-agent sessions to the code, Git history and infrastructure
-                around them. Follow the work, inspect changes, understand estimated spend and give
-                your team visibility into how agents are being used.
-              </p>
-              <div className="hero-actions">
-                <a className="hero-cta" href="#get-started">
-                  Get started <Arrow />
-                </a>
-                <a className="hero-link" href="#product">
-                  Explore the app <Arrow />
-                </a>
+            <HeroDither />
+            <div className="hero-grid">
+              <div className="hero-copy">
+                <p className="eyebrow">Local-first agent evidence</p>
+                <h1 id="hero-title">
+                  See what your
+                  <br />
+                  <span>coding agents did.</span>
+                </h1>
+                <p className="hero-lead">
+                  Quoli connects coding-agent sessions to the code, Git history and infrastructure
+                  around them. Follow the work, inspect changes, understand estimated spend and give
+                  your team visibility into how agents are being used.
+                </p>
+                <div className="hero-actions">
+                  <a className="hero-cta" href="#get-started">
+                    Get started <Arrow />
+                  </a>
+                  <a className="hero-link" href="#product">
+                    Explore the lenses <Arrow />
+                  </a>
+                </div>
+                <p className="hero-support">
+                  Claude Code, Codex, OpenCode and Pi. Local detail. Opt-in team summaries. Free and
+                  open source.
+                </p>
               </div>
-              <small>
-                Claude Code, Codex, OpenCode and Pi. Local detail. Opt-in team summaries. Free and
-                open source.
-              </small>
-              <a className="hero-research-link" href="/journal/">
-                Why agent review needs context: research &amp; insights <Arrow diagonal />
-              </a>
-            </div>
-            <div className="hero-art">
-              <PixelScene kind="forest" />
               <div
-                className="hero-trace"
+                className="hero-visual"
                 role="img"
-                aria-label="One session connects agents, code, Git and infrastructure"
+                aria-label="Synthetic trace showing prompt, agent, code, git and infra connected"
               >
-                <Mark />
-                <div className="hero-trace-points">
-                  <span>Agents</span>
-                  <span>Code</span>
-                  <span>Git</span>
-                  <span>Infra</span>
+                <div className="hero-trace-card">
+                  <div className="hero-trace-head">
+                    <Mark />
+                    <span>Synthetic trace</span>
+                    <strong>One session, four lenses</strong>
+                  </div>
+                  <TraceLines />
+                  <div className="hero-trace-steps">
+                    <div>
+                      <span className="dot dot-read" /> Read checkout flow
+                    </div>
+                    <div>
+                      <span className="dot dot-edit" /> Edit checkout + test
+                    </div>
+                    <div>
+                      <span className="dot dot-run" /> Run pnpm test · exit 0
+                    </div>
+                    <div>
+                      <span className="dot dot-warn" /> Worth reviewing · derived
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
           </section>
-          <nav className="lens-index" aria-label="The four lenses">
-            <ul>
-              {lenses.map(([name, line]) => (
-                <li key={name}>
-                  <a href={`#tour-tab-${name === "Code" ? "review" : name.toLowerCase()}`}>
-                    <svg viewBox="0 0 20 20" aria-hidden="true">
-                      <path d={LENS_ICONS[name]} fill="currentColor" fillRule="evenodd" />
-                    </svg>
-                    <strong>{name}</strong>
-                    <span>{line}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </nav>
+
           <section className="context-section" aria-labelledby="context-title">
+            <p className="eyebrow">The problem</p>
             <h2 id="context-title">
               The diff shows the result.
               <br />
               <em>See the work behind it.</em>
             </h2>
-            <p>
+            <p className="section-lead">
               Before a change reaches Git, an agent may have searched the repository, tried several
               approaches, spawned a subagent and rerun a failing command. Quoli keeps the recorded
               trail connected to your project, so review starts with context instead of guesswork.
             </p>
-            <ol className="work-thread" aria-label="The connected record">
-              <li>
-                <strong>Prompt</strong>
-                <span>What you asked</span>
-              </li>
-              <li>
-                <strong>Agent</strong>
-                <span>The recorded steps</span>
-              </li>
-              <li>
-                <strong>Code</strong>
-                <span>The files it touched</span>
-              </li>
-              <li>
-                <strong>Git</strong>
-                <span>The branch and commits</span>
-              </li>
-              <li>
-                <strong>Infra</strong>
-                <span>Declared services</span>
-              </li>
-            </ol>
-          </section>
-          <section className="recording-section" id="how-it-works" aria-labelledby="recorder-title">
-            <div className="recorder-column">
-              <div className="recorder-stage">
-                <PixelScene
-                  key={replay}
-                  kind="recorder"
-                  paused={paused}
-                  onTime={(time) => {
-                    const event = SESSION_STEPS.findLastIndex((item) => item.at <= time % 16);
-                    setStep(Math.max(0, event));
-                  }}
-                />
-                <div className="recorder-readout">
-                  <span className="record-light" />
-                  {paused ? "Paused" : "Illustrative session"}
-                  <span>
-                    {SESSION_STEPS[step].tool} · {String(step + 1).padStart(2, "0")} / 06
-                  </span>
+            <section className="thread-grid" aria-label="Connected record">
+              {[
+                ["Prompt", "What you asked"],
+                ["Agent", "Recorded steps"],
+                ["Code", "Files it touched"],
+                ["Git", "Branch and commits"],
+                ["Infra", "Declared services"],
+              ].map(([title, sub]) => (
+                <div className="thread-card" key={title}>
+                  <strong>{title}</strong>
+                  <span>{sub}</span>
                 </div>
-              </div>
-              <div className="recorder-copy">
-                <h2 id="recorder-title">
-                  A session ends.
-                  <br />
-                  <em>Your review begins.</em>
-                </h2>
-                <p>
-                  Return to the prompt, follow the tool calls, open the edits and inspect command
-                  results. Replay the recorded session in order, including supported subagent
-                  activity and failures. The trail stays available after the terminal moves on.
-                </p>
-                <p>
-                  In this example, the agent edits a test after running the test command. Quoli
-                  gives you that sequence to inspect. A successful command is evidence of a run, not
-                  a guarantee that the final change is correct.
-                </p>
-              </div>
-            </div>
-            <Terminal
-              step={step}
-              paused={paused}
-              onPause={() => setPaused(!paused)}
-              onReplay={() => {
-                setStep(0);
-                setReplay(replay + 1);
-                setPaused(false);
-              }}
-            />
+              ))}
+            </section>
           </section>
-          <section className="blue-chapter" id="product" aria-labelledby="product-title">
-            <div className="product-intro">
-              <div className="product-intro-copy">
-                <h2 id="product-title">
-                  One session.
-                  <br />
-                  <em>Four connected lenses.</em>
-                </h2>
-                <p>
-                  Follow agent activity, see changed files beside their imports, inspect the local
-                  branch history, and explore services declared in the repository. Switch the lens
-                  while keeping the session in view. The Summary brings the review context together.
-                </p>
-              </div>
-              <div className="chapter-signal">
-                <PixelScene kind="signal" />
-              </div>
+
+          <section className="product-section" id="product" aria-labelledby="product-title">
+            <div className="section-head">
+              <p className="eyebrow">Four lenses</p>
+              <h2 id="product-title">
+                One session.
+                <br />
+                <em>Four connected lenses.</em>
+              </h2>
+              <p className="section-lead">
+                Follow agent activity, inspect code changes, read local Git history and explore
+                repository-declared infrastructure. The same session stays in view while the lens
+                changes.
+              </p>
             </div>
-            <ProductTour view={view} onView={setView} />
-            <p className="tour-note">
-              Quoli in use. Costs are estimates, not invoices. Unknown values stay unknown, and
-              inferred connections are labelled.
+            <div className="lens-grid">
+              {lenses.map((lens) => (
+                <article className="lens-card" key={lens.id} id={`lens-${lens.id}`}>
+                  <div className="lens-card-visual">
+                    <LensDither kind={lens.id} />
+                    <div className="lens-card-overlay">
+                      <span className="lens-chip">{lens.name}</span>
+                      <LensMini kind={lens.id} />
+                    </div>
+                  </div>
+                  <div className="lens-card-copy">
+                    <h3>{lens.name}</h3>
+                    <p className="lens-line">{lens.line}</p>
+                    <p>{lens.detail}</p>
+                  </div>
+                </article>
+              ))}
+            </div>
+            <p className="section-note">
+              Synthetic demonstrations. Costs are estimates, not invoices. Unknown values stay
+              unknown, and inferred connections are labelled.
             </p>
           </section>
-          <JournalTeaser />
-          <section className="workflow-section" id="usage" aria-labelledby="usage-title">
-            <div className="workflow-copy">
+
+          <section className="feature-section" id="usage" aria-labelledby="usage-title">
+            <div className="feature-copy">
+              <p className="eyebrow">Usage &amp; estimated spend</p>
               <h2 id="usage-title">
                 Know where
                 <br />
                 <em>the tokens went.</em>
               </h2>
               <p>
-                An agent's cost is easier to understand when you can trace it back to the work.
-                Quoli turns reported token usage into estimated spend by model, project and session,
-                with a daily view that makes changes in usage visible.
+                Quoli turns reported token usage into estimated spend by model, project and session.
+                Open the work behind a high-cost run instead of stopping at a total.
               </p>
               <ul className="feature-lines">
                 <li>
-                  <strong>Find the expensive sessions.</strong> Open the work behind a high-cost run
-                  instead of stopping at a total.
+                  <strong>Find expensive sessions.</strong> Trace spend back to recorded work.
                 </li>
                 <li>
-                  <strong>Understand the token mix.</strong> See input, output and cache usage,
-                  including estimated prompt-cache savings.
+                  <strong>Understand token mix.</strong> Input, output and cache usage, with
+                  estimated cache savings.
                 </li>
                 <li>
-                  <strong>Keep a budget in sight.</strong> Set daily and monthly display thresholds
-                  and see how current usage compares.
+                  <strong>Keep budgets in sight.</strong> Daily/monthly display thresholds, not
+                  invoices.
                 </li>
               </ul>
               <p className="evidence-note">
-                Costs use reported usage and model prices. They are estimates, not invoices;
-                unpriced models remain marked as unknown.
+                Costs use reported usage and model prices. Unpriced models remain marked as unknown.
               </p>
             </div>
-            <div className="board-frame">
-              <PixelScene kind="field" />
-              <ProductScreenshot
-                screen={{
-                  id: "dashboard",
-                  name: "Dashboard",
-                  caption:
-                    "The Dashboard brings estimated spend, unpriced usage and live-session costs together. Open Usage in the app for model, project and cache breakdowns.",
-                }}
-              />
+            <div className="feature-visual">
+              <UsageDemo />
             </div>
           </section>
+
           <section
-            className="workflow-section workflow-reverse"
+            className="feature-section reverse"
             id="insights"
             aria-labelledby="insights-title"
           >
-            <div className="workflow-copy">
+            <div className="feature-copy">
+              <p className="eyebrow">Insights &amp; signals</p>
               <h2 id="insights-title">
                 Find the patterns.
                 <br />
                 <em>Inspect the detours.</em>
               </h2>
               <p>
-                One failure can be expected. Repeated failures, edit churn and long stretches of
-                searching can be worth a closer look. Quoli flags supported patterns in a session
-                and gives you an Insights view across recorded work.
+                Repeated failures, edit churn and long searches can be worth a closer look. Quoli
+                flags supported patterns and links them to recorded steps.
               </p>
               <ul className="feature-lines">
                 <li>
-                  <strong>Follow the evidence.</strong> Possible loops include the rule that fired
-                  and links to the recorded steps.
+                  <strong>Follow evidence.</strong> Possible loops include the rule that fired and
+                  the steps behind it.
                 </li>
                 <li>
-                  <strong>See trends across sessions.</strong> Explore failure rates, tool mix,
-                  session lengths and cost distributions.
+                  <strong>See trends.</strong> Failure rates, tool mix, session lengths and cost
+                  distributions.
                 </li>
                 <li>
-                  <strong>Look at the right slice.</strong> Filter Insights by project, agent, model
-                  and date range.
+                  <strong>Filter the slice.</strong> Project, agent, model and date range.
                 </li>
               </ul>
               <p className="evidence-note">
-                A possible loop is a signal to investigate, not a verdict about the agent. Patterns
-                outside the supported rules can be missed.
+                A possible loop is a signal to investigate, not a verdict about the agent.
               </p>
             </div>
-            <div className="board-frame">
-              <PixelScene kind="field" />
-              <ProductScreenshot
-                screen={{
-                  id: "sessions",
-                  name: "Sessions",
-                  caption:
-                    "The Sessions list lets you filter for failures and possible loops, then open the recorded work. Insights in the app provides the aggregate trends.",
-                }}
-              />
+            <div className="feature-visual">
+              <InsightsDemo />
             </div>
           </section>
+
           <section className="team-section" id="collaborate" aria-labelledby="collaborate-title">
-            <div className="team-heading">
+            <div className="section-head">
+              <p className="eyebrow">For teams</p>
               <h2 id="collaborate-title">
                 Individual context.
                 <br />
                 <em>A shared team view.</em>
               </h2>
-              <div>
-                <p>
-                  See how your team uses coding agents, without collecting everyone’s source code.
-                  Members choose to share session summaries. The detailed work stays on their
-                  machines.
-                </p>
-                <a className="primary-link" href="/app/">
-                  Open the team dashboard <Arrow />
-                </a>
-              </div>
+              <p className="section-lead">
+                Members choose to share session summaries. Detailed prompts, source code, commands,
+                tool output and local paths stay on each developer's machine.
+              </p>
             </div>
-            <div
-              className="team-schematic"
-              role="img"
-              aria-label="Illustration: developers keep detailed evidence locally and optionally share session summaries with the team dashboard."
-            >
-              <PixelScene kind="field" />
-              <div className="team-machines" aria-hidden="true">
-                {["Agent activity", "Code & commands", "Local session history"].map((label, i) => (
-                  <div className="local-machine" key={label}>
-                    <svg viewBox="0 0 64 54" fill="none" aria-hidden="true">
-                      <path d="M4 2h56v38H4zM24 40h16v8H24zM14 48h36v4H14z" fill="#75acd0" />
-                      <path d="M8 6h48v30H8z" fill="#172d43" />
-                      <path
-                        d={
-                          i === 0
-                            ? "M14 13h4v4h-4zm9 0h21v2H23zm-9 9h4v4h-4zm9 0h15v2H23z"
-                            : i === 1
-                              ? "M18 13h4v4h-4v6h4v4h-4l-6-7zm24 0h4l6 7-6 7h-4v-4h4v-6h-4zM30 11h3v19h-3z"
-                              : "M14 13h30v3H14zm0 7h24v3H14zm0 7h18v3H14z"
-                        }
-                        fill="#c7e6f7"
-                      />
-                      <path d="M10 38h8v1h-8zm12 0h8v1h-8zm12 0h8v1h-8z" fill="#294e70" />
-                      <path className="machine-lamp" d="M49 29h4v3h-4z" fill="#ffe5ad" />
-                      <path className="machine-scan" d="M10 9h44v1H10z" fill="#75acd0" />
-                    </svg>
-                    <span>{label}</span>
-                  </div>
-                ))}
-                <strong>On each developer’s machine</strong>
-              </div>
-              <div className="summary-conduit" aria-hidden="true">
-                <span>Opt-in summaries</span>
-                <div>
-                  <i />
-                  <i />
-                  <i />
-                </div>
-              </div>
-              <div className="team-console" aria-hidden="true">
-                <div className="team-console-title">
-                  <Mark />
-                  <strong>Your team, in view</strong>
-                </div>
-                <div className="team-console-row">
-                  <span>Agent & model</span>
-                  <span>Usage</span>
-                </div>
-                <div className="team-console-row">
-                  <span>Repository & branch</span>
-                  <span>Activity</span>
-                </div>
-                <div className="team-console-row">
-                  <span>Failures & possible loops</span>
-                  <span>Review</span>
-                </div>
-                <div className="team-console-row">
-                  <span>Estimated spend</span>
-                  <span>Cost</span>
-                </div>
-                <small>Illustrative summary · no source code uploaded</small>
-              </div>
-            </div>
-            <div className="team-boundaries">
-              <div>
-                <h3>A useful view for engineering leads.</h3>
-                <p>
-                  Review activity by member, open recent summaries and understand recorded usage
-                  across the team.
-                </p>
-              </div>
-              <div>
-                <h3>Sharing stays in your control.</h3>
-                <p>
-                  Prompts, code, commands, tool output and local paths are excluded. Members can
-                  leave, revoke keys or delete shared data.
-                </p>
-              </div>
-            </div>
+            <TeamDemo />
           </section>
+
           <section className="trust-section" aria-labelledby="trust-title">
-            <div>
+            <div className="trust-copy">
+              <p className="eyebrow">Evidence boundaries</p>
               <h2 id="trust-title">
                 Useful evidence.
                 <br />
@@ -1042,7 +715,7 @@ export function Landing() {
                 <dt>Local detail, optional sharing.</dt>
                 <dd>
                   Detailed agent evidence stays on your machine. The hosted team dashboard receives
-                  only the allowed summary fields when you enable sync.
+                  only allowed summary fields when you enable sync.
                 </dd>
               </div>
               <div>
@@ -1061,29 +734,26 @@ export function Landing() {
               </div>
             </dl>
           </section>
+
           <section className="getting-started" id="get-started" aria-labelledby="start-title">
+            <p className="eyebrow">Get started</p>
             <h2 id="start-title">
               Keep your workflow.
               <br />
               <em>Add the missing view.</em>
             </h2>
-            <ol>
+            <ol className="start-grid">
               <li>
+                <span className="step-num">01</span>
                 <h3>Connect your agent.</h3>
                 <p>
                   Run this in a terminal, inside your project. It connects Claude Code, Codex,
-                  OpenCode and Pi, then keeps Quoli running in the background. macOS, Windows and
-                  Linux, with Node.js 22.13 or newer.
+                  OpenCode and Pi, then keeps Quoli running in the background.
                 </p>
                 <InstallCommand />
-                <p className="install-note">
-                  Free and open source under the MIT license.{" "}
-                  <a href={REPO}>
-                    Read the code on GitHub <Arrow diagonal />
-                  </a>
-                </p>
               </li>
               <li>
+                <span className="step-num">02</span>
                 <h3>Build as you normally do.</h3>
                 <p>
                   Quoli observes supported events as the session runs. It does not approve, block or
@@ -1091,32 +761,33 @@ export function Landing() {
                 </p>
               </li>
               <li>
+                <span className="step-num">03</span>
                 <h3>Review with context.</h3>
                 <p>
-                  Open the link Quoli prints: <a href="https://app.iceq.best">app.iceq.best</a>,
-                  connected to Quoli on your computer. Inspect each session, its changes and the
-                  work across the board. It reads Quoli on your computer, so prompts and code stay
-                  there. Enable team summary sharing only if you want it.
+                  Open <a href="https://app.iceq.best">app.iceq.best</a>, connected to Quoli on your
+                  computer. Prompts and code stay there. Enable team summary sharing only if you
+                  want it.
                 </p>
               </li>
             </ol>
           </section>
+
+          <JournalTeaser />
           <FieldGuide />
+
           <section className="waitlist-section" id="waitlist" aria-labelledby="waitlist-title">
-            <div>
+            <div className="waitlist-copy">
+              <p className="eyebrow">Updates</p>
               <h2 id="waitlist-title">
                 Move fast with agents.
                 <br />
                 <em>Keep the work in view.</em>
               </h2>
-              <p>
-                Leave your email to hear when a new version of Quoli ships.
-                <br />
-                Built for your next session—and your team's next review.
-              </p>
+              <p>Leave your email to hear when a new version of Quoli ships.</p>
             </div>
             <Waitlist location="hero" />
           </section>
+
           <a className="mission-link" href="/landing/?page=mission">
             Read our <span>mission statement</span>
             <Arrow diagonal />
@@ -1125,29 +796,5 @@ export function Landing() {
       )}
       <SiteFooter />
     </>
-  );
-}
-
-const INSTALL = "npx https://iceq.best/quoli.tgz";
-
-/** The install command with a copy button (getting started). */
-function InstallCommand() {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="install-command">
-      <code>{INSTALL}</code>
-      <button
-        type="button"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(INSTALL);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
-          } catch {}
-        }}
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
-    </div>
   );
 }

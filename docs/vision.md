@@ -115,9 +115,12 @@ Each phase is something a developer can use on its own.
 ## Landing presentation
 
 Phase 1 [#107](https://github.com/ICEQ-JO/quoli/issues/107) introduced the separate
-marketing surface. Owner direction in [#159](https://github.com/ICEQ-JO/quoli/issues/159)
-retains original pixel scenery and the working recorder, while establishing a
-baby-blue Quoli identity and distinct page composition instead of following the reference site.
+marketing surface. Owner direction in [#103](https://github.com/ICEQ-JO/quoli/issues/103)
+(2026-11-30) redesigns it as a dither-native page: synthetic dither-built demos show
+what Quoli does instead of static product screenshots. The vendored dithercn engine is
+adapted to the plain Vite/React/CSS stack. Earlier pixel-art direction (#159/#197) is
+superseded by this owner-requested redesign; product-truth constraints remain.
+
 Present current local Claude Code, Codex, OpenCode and Pi capture separately from
 planned hosted sync and live provider connections. Demonstrations remain synthetic;
 the landing page never reads captured evidence. See [landing-design.md](landing-design.md).
