@@ -5,7 +5,7 @@ import { plural } from "../../format.ts";
 import { Link, paths } from "../../router.ts";
 import type { GraphState } from "../../state.ts";
 import { describeNode } from "./CodeCanvas.tsx";
-import { editedSymbols, editOf } from "./edits.ts";
+import { editedSymbols, editsOf } from "./edits.ts";
 import { EXPLORATION_LIMIT } from "./exploration.ts";
 import { indexGraph } from "./graph.ts";
 import { sessionReach } from "./reach.ts";
@@ -36,12 +36,13 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
   const fileEdits = useMemo(() => {
     const m = new Map<string, { added: string[]; whole: boolean }>();
     for (const call of calls) {
-      const edit = editOf(call);
-      if (!edit) continue;
-      const prev = m.get(edit.file) ?? { added: [], whole: false };
-      prev.added = prev.added.concat(edit.added);
-      prev.whole = prev.whole || edit.whole;
-      m.set(edit.file, prev);
+      const edits = editsOf(call);
+      for (const edit of edits) {
+        const prev = m.get(edit.file) ?? { added: [], whole: false };
+        prev.added = prev.added.concat(edit.added);
+        prev.whole = prev.whole || edit.whole;
+        m.set(edit.file, prev);
+      }
     }
     return m;
   }, [calls]);
