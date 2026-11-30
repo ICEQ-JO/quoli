@@ -471,7 +471,7 @@
 .rv-n {
   text-align: right;
   padding-right: 8px;
-  color: var(--faint);
+  color: var(--text-2);
   user-select: none;
   font-variant-numeric: tabular-nums;
 }

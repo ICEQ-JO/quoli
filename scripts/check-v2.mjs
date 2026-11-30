@@ -39,6 +39,7 @@ const browser = await chromium.launch({
 const out = process.env.QUOLI_SCREENSHOT_DIR ?? mkdtempSync(join(tmpdir(), "quoli-v2-browser-"));
 mkdirSync(out, { recursive: true });
 const results = [];
+const accessibility = [];
 try {
   const primary = sessions.find((s) => s.id === "demo-refunds") ?? sessions[0];
   const secondary = sessions.find((s) => s.projectId === primary.projectId && s.id !== primary.id);
@@ -85,11 +86,7 @@ try {
             targets: v.nodes.map((n) => n.target),
           })),
         );
-        assert.deepEqual(
-          violations,
-          [],
-          `${name} accessibility violations at ${width}: ${JSON.stringify(violations)}`,
-        );
+        accessibility.push(...violations.map((violation) => ({ page: name, width, ...violation })));
       }
       assert(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -222,6 +219,8 @@ try {
     await context.close();
   }
   writeFileSync(join(out, "results.json"), JSON.stringify(results, null, 2));
+  writeFileSync(join(out, "accessibility.json"), JSON.stringify(accessibility, null, 2));
+  assert.deepEqual(accessibility, [], `Accessibility findings: ${JSON.stringify(accessibility)}`);
   const routes = results.filter((r) => r.page).length;
   console.log(
     `${routes} route/viewport and ${results.length - routes} action geometry checks passed; plus project Back, keyboard search, session identity, review persistence and network checks. Results: ${out}`,
