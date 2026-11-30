@@ -17,7 +17,10 @@ import { test } from "node:test";
 import { type BuildOptions, buildCodeGraph } from "../server/codegraph/build.ts";
 import { codeGraphFor, codeGraphIdle, scopeGraph } from "../server/codegraph/index.ts";
 import { sqlReferences } from "../server/codegraph/sql.ts";
-import type { CodeGraph } from "../shared/model.ts";
+import type { CodeGraph, CodeTable } from "../shared/model.ts";
+import { editedSymbols } from "../web/src/lenses/map/edits.ts";
+import { indexGraph } from "../web/src/lenses/map/graph.ts";
+import { sessionReach } from "../web/src/lenses/map/reach.ts";
 
 const modules = join(import.meta.dirname, "..", "node_modules");
 const wasm = {
@@ -169,6 +172,255 @@ test("additional language literal imports resolve only admitted files", async ()
     "app.sh -> shop.sh",
     "main.rs -> shop.rs",
   ]);
+});
+
+test("session reach connects a matched edit to real indexed route, component, SQL and test callers", async () => {
+  const source = `export function save() { db.query("INSERT INTO orders (id) VALUES (1)"); return 42; }`;
+  const g = await graphOf({
+    "save.ts": source,
+    "api.ts": `import { Hono } from "hono";
+import { save } from "./save";
+const app = new Hono();
+function handler(c) { return c.json(save()); }
+app.post("/orders", handler);`,
+    "Page.tsx": `import { save } from "./save";
+export function Page() { return <div>{save()}</div>; }`,
+    "save.test.ts": `import { test } from "node:test";
+import { save } from "./save";
+test("save", () => { save(); });`,
+    "schema.sql": "CREATE TABLE orders (id integer PRIMARY KEY);",
+  });
+  const changed = editedSymbols(
+    source,
+    g.symbols.filter((s) => s.file === "save.ts"),
+    ["return 42;"],
+  );
+  assert.deepEqual([...changed], ["save.ts#save"]);
+  const reach = sessionReach(indexGraph(g), changed, 2);
+  assert.equal(reach.routes, 1);
+  assert.equal(reach.components, 1);
+  assert.equal(reach.tables, 1);
+  assert.equal(reach.tests, 1, "test callbacks can be attributed to their module");
+  for (const step of reach.nodes.values()) {
+    assert.ok(step.edge.file && step.edge.line, "reach steps retain source evidence");
+  }
+});
+
+test("Fastify declarations, Next route exports and Django URL patterns keep source evidence", async () => {
+  const g = await graphOf({
+    "api.ts": `import Fastify from 'fastify';
+const app = Fastify();
+function list() { return []; }
+app.get('/items', {}, list);
+app.route({ method: ['POST', 'PUT'], url: '/items', handler: async () => list() });
+const fake = new Map(); fake.get('/fake', list);`,
+    "src/app/(shop)/api/items/[id]/route.ts": `export async function GET() { return Response.json({}); }
+export const DELETE = async () => new Response();
+function POST() {}`,
+    "urls.py": `from django.urls import path as url
+from views import items
+urlpatterns = [url("items/<int:id>/", items)]`,
+    "views.py": `def items(request, id):\n    return id`,
+  });
+  assert.deepEqual(
+    g.routes?.map((r) => [r.framework, r.method, r.path]).sort(),
+    [
+      ["django", "ALL", "/items/<int:id>/"],
+      ["fastify", "GET", "/items"],
+      ["fastify", "POST", "/items"],
+      ["fastify", "PUT", "/items"],
+      ["nextjs", "DELETE", "/api/items/[id]"],
+      ["nextjs", "GET", "/api/items/[id]"],
+    ].sort(),
+  );
+  assert.ok(g.routes?.every((r) => r.handler && g.symbols.some((s) => s.id === r.handler)));
+  assert.equal(g.routes?.find((r) => r.framework === "django")?.pathResolved, false);
+  assert.ok(
+    g.routes?.every((r) =>
+      g.edges.some(
+        (e) => e.from === r.id && e.kind === "route" && e.file === r.file && e.line === r.line,
+      ),
+    ),
+  );
+});
+
+test("gin and chi direct routers and gin groups resolve named and inline handlers", async () => {
+  const g = await graphOf({
+    "gin/main.go": `package main
+import g "github.com/gin-gonic/gin"
+func handle(c *g.Context) {}
+func main() {
+ r := g.Default()
+ r.GET("/users", handle)
+ api := r.Group("/api")
+ api.POST("/users", func(c *g.Context) { handle(c) })
+}
+func fake(r map[string]string) { r.GET("/fake", handle) }`,
+    "chi/main.go": `package main
+import "github.com/go-chi/chi/v5"
+func list() {}
+func main() { r := chi.NewRouter(); r.Get("/items", list) }`,
+  });
+  assert.deepEqual(g.routes?.map((r) => [r.framework, r.method, r.path]).sort(), [
+    ["chi", "GET", "/items"],
+    ["gin", "GET", "/users"],
+    ["gin", "POST", "/api/users"],
+  ]);
+  assert.ok(g.routes?.every((r) => r.handler));
+});
+
+test("Prisma and Drizzle expose mapped columns and explicit primary/foreign keys", async () => {
+  const g = await graphOf({
+    "schema.prisma": `// model Fake { id Int @id }
+model User {
+ id Int @id @map("user_id")
+ name String @unique
+ posts Post[]
+ @@map("users")
+}
+model Post {
+ id Int @id
+ authorId Int @map("author_id")
+ author User @relation(fields: [authorId], references: [id])
+ @@map("posts")
+}`,
+    "schema.ts": `import { pgTable as table, serial, integer, text } from 'drizzle-orm/pg-core';
+export const users = table('people', { id: serial('person_id').primaryKey(), name: text('name').unique() });
+export const posts = table('articles', { id: serial('id').primaryKey(), author: integer('author_id').references(() => users.id) });
+const fake = otherTable('fake', { secret: text('secret') });`,
+  });
+  assert.deepEqual(g.tables?.map((t) => t.name).sort(), ["articles", "people", "posts", "users"]);
+  for (const [name, target, column] of [
+    ["articles", "people", "person_id"],
+    ["posts", "users", "user_id"],
+  ]) {
+    const t: CodeTable | undefined = g.tables?.find((t) => t.name === name);
+    assert.ok(t?.columns[0].pk);
+    assert.deepEqual(t?.columns[1].references, { table: target, column });
+  }
+  assert.ok(
+    g.tables?.filter((t) => ["users", "people"].includes(t.name)).every((t) => t.columns[1].unique),
+  );
+});
+
+test("Django and SQLAlchemy read declared models without inventing implicit columns", async () => {
+  const g = await graphOf({
+    "models.py": `from django.db import models
+class User(models.Model):
+    id = models.IntegerField(primary_key=True)
+    class Meta:
+        db_table = "users"
+class Post(models.Model):
+    author = models.ForeignKey(User, on_delete=models.CASCADE)
+    title = models.CharField(max_length=100)
+class Unrelated:
+    id = models.IntegerField(primary_key=True)
+def read():
+    return db.execute("SELECT * FROM Post")
+`,
+    "db.py": `from sqlalchemy import Column, Integer, ForeignKey
+from sqlalchemy.orm import DeclarativeBase, mapped_column, Mapped
+class Base(DeclarativeBase):
+    pass
+class User(Base):
+    __tablename__ = "accounts"
+    id = Column(Integer, primary_key=True)
+class Post(Base):
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id = Column(Integer, ForeignKey("accounts.id"))`,
+  });
+  assert.deepEqual(g.tables?.map((t) => t.name).sort(), ["Post", "accounts", "messages", "users"]);
+  const post = g.tables?.find((t) => t.name === "Post");
+  assert.equal(post?.nameIsModel, true);
+  assert.ok(!g.edges.some((e) => e.kind === "query"));
+  assert.equal(post?.columns.length, 2);
+  assert.equal(post?.columns[0].name, "author_id");
+  assert.deepEqual(post?.columns[0].references, { table: "users", column: "id" });
+  const message = g.tables?.find((t) => t.name === "messages");
+  assert.equal(message?.columns[0].pk, true);
+  assert.equal(message?.columns[0].type, null);
+  assert.deepEqual(message?.columns[1].references, { table: "accounts", column: "id" });
+});
+
+test("multiline Prisma keys, SQL composite references and unknown route/schema forms stay honest", async () => {
+  const g = await graphOf({
+    "schema.prisma": `enum State { OPEN CLOSED }
+model Person {
+ id Int @id
+ state State
+ tags String[]
+ note String @default("@id @unique")
+}
+model Post {
+ id Int @id
+ ownerId Int
+ owner Person @relation(
+   fields: [ownerId],
+   references: [id]
+ )
+}`,
+    "schema.sql": `create table parent (a int, b int, primary key(a, b));
+create table child (x int, y int, constraint parent_fk foreign key (x, y) references parent(a, b) on delete cascade);`,
+    "urls.py": `from django.urls import path, include
+urlpatterns = [path("class/", View.as_view()), path("nested/", include("other.urls"))]`,
+    "app/api/(.)private/route.ts": "export function GET() {}",
+    "app/api/public/route.ts": "export function GET() {}",
+    "fake.ts":
+      "const app = other(); app.get('/fake', () => {}); const prose = 'model Fake { id Int @id }';",
+  });
+  const person = g.tables?.find((t) => t.name === "Person");
+  assert.equal(person?.columns[1].type, "State");
+  assert.equal(person?.columns[2].type, "String[]");
+  assert.equal(person?.columns[3].pk, false);
+  assert.equal(person?.columns[3].unique, false);
+  assert.deepEqual(g.tables?.find((t) => t.name === "Post")?.columns[1].references, {
+    table: "Person",
+    column: "id",
+  });
+  assert.deepEqual(
+    g.tables?.find((t) => t.name === "child")?.columns.map((c) => c.references),
+    [
+      { table: "parent", column: "a" },
+      { table: "parent", column: "b" },
+    ],
+  );
+  assert.ok(g.tables?.find((t) => t.name === "parent")?.columns.every((c) => c.pk));
+  assert.equal(g.routes?.length, 2);
+  assert.equal(g.routes?.find((r) => r.framework === "django")?.handler, null);
+  assert.equal(g.routes?.find((r) => r.framework === "nextjs")?.basis, "inferred");
+});
+
+test("cached ORM references follow edited mappings without persisting defaults", async () => {
+  const dir = repo({
+    "schema.ts": `import { pgTable, integer } from 'drizzle-orm/pg-core';
+const users = pgTable('people', { id: integer('id').primaryKey().default('SYNTHETIC_SCHEMA_PRIVATE') });
+const posts = pgTable('posts', { author: integer('author').references(() => users.id) });`,
+  });
+  const cache = mkdtempSync(join(tmpdir(), "quoli-schema-cache-"));
+  try {
+    const first = await buildCodeGraph(options(dir, cache));
+    const second = await buildCodeGraph(options(dir, cache));
+    assert.deepEqual(first.tables, second.tables);
+    assert.equal(second.stats.cached, 1);
+    const stored = readdirSync(cache)
+      .map((f) => readFileSync(join(cache, f), "utf8"))
+      .join("");
+    assert.ok(!stored.includes("SYNTHETIC_SCHEMA_PRIVATE"));
+    assert.ok(stored.includes('"table":"users"'));
+    writeFileSync(
+      join(dir, "schema.ts"),
+      readFileSync(join(dir, "schema.ts"), "utf8").replace("'people'", "'accounts'"),
+    );
+    assert.deepEqual(
+      (await buildCodeGraph(options(dir, cache))).tables?.find((t) => t.name === "posts")
+        ?.columns[0].references,
+      { table: "accounts", column: "id" },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(cache, { recursive: true, force: true });
+  }
 });
 
 test("TypeScript: class methods, imports, a React component, aliases and no edge to libraries", async () => {

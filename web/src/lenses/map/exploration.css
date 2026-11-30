@@ -1,4 +1,176 @@
 /* Real-code exploration: a stable working set beside the existing source/evidence reader. */
+.cx-catalog,
+.cx-schema-head,
+.cx-schema-details {
+  padding: 20px;
+  min-width: 0;
+}
+.cx-catalog h2,
+.cx-schema-head h2 {
+  font-size: 18px;
+  margin: 0 0 8px;
+}
+.cx-catalog h2 span,
+.cx-schema-head h2 span {
+  color: var(--muted);
+  font-weight: 400;
+}
+.cx-catalog p,
+.cx-schema-head p {
+  color: var(--text-2);
+  line-height: 1.6;
+}
+.cx-catalog label,
+.cx-schema-head label {
+  display: block;
+  margin-block: 16px 6px;
+}
+.cx-catalog input,
+.cx-schema-head input {
+  width: min(100%, 420px);
+  min-height: 36px;
+}
+.cx-catalog-scroll {
+  overflow: auto;
+  margin-top: 20px;
+}
+.cx-catalog table,
+.cx-schema-details table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.cx-catalog th,
+.cx-catalog td,
+.cx-schema-details th,
+.cx-schema-details td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.cx-catalog th,
+.cx-schema-details th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.cx-catalog tr[aria-selected="true"] {
+  background: var(--hover);
+}
+.cx-source-link {
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.cx-database {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.cx-schema-board {
+  min-height: 420px;
+  height: 52vh;
+  position: relative;
+  border-block: 1px solid var(--line);
+}
+.cx-schema-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cx-schema-node {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 12px;
+}
+.cx-schema-node.is-selected {
+  border-color: var(--text);
+}
+.cx-schema-node.is-edited {
+  border-color: var(--edit);
+}
+.cx-schema-node header {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.cx-schema-node header strong,
+.cx-schema-node header small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cx-schema-node small {
+  color: var(--muted);
+  margin-top: 4px;
+}
+.cx-schema-node ul {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+}
+.cx-schema-node li {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+}
+.cx-schema-node li b {
+  font: 12px var(--mono);
+}
+.cx-schema-node li b,
+.cx-schema-node li small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cx-schema-node li small {
+  max-width: 90px;
+}
+.cx-schema-node .react-flow__handle {
+  width: 5px;
+  height: 5px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  background: var(--muted);
+}
+.cx-schema-node li span {
+  font-size: 10px;
+  color: var(--text-2);
+}
+.cx-schema-node p {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--muted);
+}
+@media (max-width: 700px) {
+  .cx-catalog,
+  .cx-schema-head,
+  .cx-schema-details {
+    padding: 12px;
+  }
+  .cx-schema-details table {
+    table-layout: fixed;
+    font-size: 12px;
+  }
+  .cx-schema-details td,
+  .cx-schema-details th {
+    padding: 8px 4px;
+  }
+}
 .code-exploration .cx-toolbar {
   display: flex;
   align-items: center;
@@ -214,6 +386,9 @@
   color: var(--edit);
   font-size: 10px;
   margin-top: 5px;
+}
+.code-exploration .cx-node > .cx-basis {
+  color: var(--muted);
 }
 .code-exploration .cx-node.is-selected {
   border-color: var(--text);

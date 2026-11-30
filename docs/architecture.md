@@ -135,7 +135,7 @@ Claude Code ──hook (stdin JSON)──▶ server/hook.mjs ──POST /ingest�
 - Hook payload fields were taken from Claude Code's documented hook contract and exercised with realistic synthetic payloads; verify against your installed version.
 - Subagent ↔ spawning `Task` call is matched by launch order (drawn dashed), because hooks do not link them by id.
 - Claude Code records some non-human turns as prompts. The Agents lens shows background-task notifications (`<task-notification>`) and slash commands (`<command-name>`) as one-line notices; other injected text still shows as a prompt.
-- Map: calls come from the code graph (TS/JS, Python, Go, Rust, Java, C#, Ruby, PHP, C/C++ and Shell). A changed function is found by locating the recorded edit text in the current file, so edits made through Bash, Codex `apply_patch`, Write (whole file) or text changed again later are not marked at function level; the file still is. "Changed by this session" comes from recorded Edit/MultiEdit/Write calls; Git diff in the reader shows the rest.
+- Map: calls come from the code graph (TS/JS, Python, Go, Rust, Java, C#, Ruby, PHP, C/C++ and Shell); other languages show files without functions. An edit-text match is derived by locating successful recorded replacement text uniquely in the current file (at most 24 edited files), so ambiguous text, pure deletions, edits made through Bash, Codex `apply_patch`, Write (whole file) or text changed again later are not marked at function level; recorded file activity remains visible. "Changed by this session" comes from recorded Edit/MultiEdit/Write calls; Git diff in the reader shows the rest.
 - Infra is what config files declare, plus what the user adds by hand. Live status comes only from containers running in local Docker. Hosted providers (Vercel, AWS, Azure, Supabase and others) are listed when a file mentions them or the user adds a service there by hand, never as connected. A deploy command in a workflow (for example `gcloud run deploy`) adds an inferred deploy target when no file declares the host. Services added by hand are only what the user typed: Quoli never checks them and never fetches their dashboard links. Provider connections with live status and metrics are roadmap phase 4. What a pipeline deploys is inferred from its workflow steps, not from runs.
 - Large repos: the code map lists up to 50,000 paths and reads line counts/imports for up to 5,000 files (≤ 512 KB); the Map explorer opens at package level. Git history pages 200 commits at a time (max 2,000 per request).
 - Session lists show the newest 200 sessions per project (board sidebar) and 500 overall (Sessions, Home), and say so when older ones exist. Older sessions are kept, and the Git lens still attributes their commits.
@@ -208,7 +208,7 @@ matches are labelled separately from static source relationships.
 `server/codegraph/routes.ts` detects direct Hono/Express registrations/mounts and
 FastAPI/Flask decorators. `sql.ts` reads literal table declarations and unambiguous query
 references. Graph edges carry source locations and optional read/write access. Unknown paths
-and dynamic SQL remain unresolved. The version-2 facts cache stores names and locations,
+and dynamic SQL remain unresolved. The version-3 facts cache stores names and locations,
 not SQL statements/values; source reads reject paths resolving outside the repository.
 SQL files use the existing size and scan bounds. Scope responses include endpoint entities for
 retained boundary edges. See [code-journey.md](code-journey.md) for supported patterns,
@@ -217,6 +217,17 @@ bounds, validation and known limitations.
 `pnpm prototype` retains the isolated authored example in `web/src/prototype/` for design
 reference. It is excluded from production build inputs, reads no evidence and starts no recorder.
 Human comprehension testing and the separate recording readiness fixes remain outstanding.
+
+Phase 2 [#2](https://github.com/ICEQ-JO/quoli/issues/2) extends that engine with
+Fastify, Next app-router file conventions (inferred), Django URL declarations and
+direct gin/chi routers; schema declarations include Prisma, Drizzle, Django and
+SQLAlchemy alongside SQL. The Map's Routes and Database subviews share selection
+and source reading with Explore. ER lines connect only unambiguous explicit foreign
+keys; unknown physical names/types/targets stay visible as unknown or unresolved.
+These are bounded declaration patterns, not runtime dispatch or effective schema
+analysis. The cache excludes schema defaults and resolution preserves original
+model identifiers. See [code-journey.md](code-journey.md) for the supported pattern
+matrix, view limits and validation.
 
 Phase 1 #32 makes analysis headers reflow before controls squeeze their descriptions.
 Project and analysis tables scroll inside named keyboard-accessible regions; repository
@@ -271,3 +282,33 @@ On phones the navigation wraps, keeps Projects reachable and omits the duplicate
 live strip; the Sessions live count and Dashboard live queue remain available.
 The hosted account/team header also reuses the shared mark, so following the new
 account destination retains the same identity.
+
+Phase 1.5 #3 adds recorded error previews to collapsed Agents Steps rows (up to
+600 characters and three visible lines); expanding the call shows its full recorded
+output. Missing error output is explicit. The board's Replay controls button opens
+the replay bar on demand. Hiding it clears the cursor and restores the full session;
+switching sessions closes and resets replay. Summary and Review retain their full
+width layout without replay. No new evidence is captured or inferred.
+
+Remaining #3 scope: replacing Lanes with a time chart and showing schema-change or
+uncommitted-code flags on Infra services are not delivered by this increment.
+Service source mappings alone cannot establish that a database schema changed or
+that the currently deployed code differs from the working tree.
+
+Phase 2 [#1](https://github.com/ICEQ-JO/quoli/issues/1) adds a shared derived
+session-reach panel to Review and Map. It follows resolved incoming calls and
+route-handler edges for a selected 1–5 hops (default 2), attaching literal SQL
+query tables at one additional hop from each visited symbol. Tables do not fan
+out to other readers. Possible calls and imports are excluded. The summary counts
+function callers, declared routes, detected components, query tables and distinct
+test files with a reached caller (including top-level module calls). Components
+are not claimed to be navigable screens; tests are not claimed to have run.
+Inspect links retain each shortest path and source relationship; Map can start a
+fresh reach exploration with changed matches in the center, callers to the left
+and query tables to the right (up to 120 nodes). Reach cards use a neutral dashed
+border, while orange identifies edit-text matches. Review uses all session calls;
+Map uses the replay cursor against current source, not historical source. Unmatched
+files, skipped source and index bounds remain explicit. No evidence persistence,
+cloud sharing, ingestion or dependency changes were added. Details and limitations:
+[code-journey.md](code-journey.md#session-reach-phase-2-1).
+

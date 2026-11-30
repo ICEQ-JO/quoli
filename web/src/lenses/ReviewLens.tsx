@@ -8,6 +8,7 @@ import { EmptyState, ErrorState, Loading } from "../components/ui.tsx";
 import { ago, clock, fileName, plural } from "../format.ts";
 import { Link, paths } from "../router.ts";
 import type { LensContext } from "../state.ts";
+import { SessionReach, useSessionReach } from "./map/SessionReach.tsx";
 import "./review.css";
 
 type Sort = "risk" | "size" | "path";
@@ -280,7 +281,7 @@ async function writeClipboard(text: string): Promise<boolean> {
 
 /* ---------- the lens ---------- */
 
-type Props = Pick<LensContext, "projectId" | "selection" | "select"> & {
+type Props = Pick<LensContext, "projectId" | "selection" | "select" | "root" | "codeGraph"> & {
   session: SessionDetail;
   review: SessionReview | null;
   error: string | null;
@@ -290,6 +291,7 @@ type Props = Pick<LensContext, "projectId" | "selection" | "select"> & {
 export function ReviewLens(p: Props) {
   const { session, review, error, retry } = p;
   const sid = session.id;
+  const impact = useSessionReach(p.root, session.toolCalls, p.codeGraph.graph);
   const [sort, setSort] = useState<Sort>("risk");
   const [limit, setLimit] = useState(PAGE);
   const [reviewed, setReviewed] = useState(() => loadReviewed(sid));
@@ -355,6 +357,12 @@ export function ReviewLens(p: Props) {
   return (
     <div className="review-lens">
       <BranchPanel review={review} copy={copy} />
+      <SessionReach
+        impact={impact}
+        graphState={p.codeGraph}
+        projectId={p.projectId}
+        sessionId={sid}
+      />
       {review.note && <p className="rv-note">{review.note}</p>}
       {review.noNetChange.length > 0 && (
         <p className="rv-note">

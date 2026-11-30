@@ -1,7 +1,9 @@
 import type { Node } from "web-tree-sitter";
 import type { CodeSymbol, CodeTable, SymbolKind } from "../../shared/model.ts";
+import { entrypoints } from "./entrypoints.ts";
 import { extractAdditional } from "./languages.ts";
 import { literal, type MountFact, type RouteFact, type RouterFact, routeFacts } from "./routes.ts";
+import { ormTables } from "./schema.ts";
 import { type QueryFact, sqlReferences, sqlTables } from "./sql.ts";
 
 export type Lang =
@@ -129,6 +131,7 @@ export function extract(lang: Lang, path: string, text: string, root: Node): Fil
     return facts;
   }
   const declarations = routeFacts(root, path, lang === "python");
+  entrypoints(root, path, lang, declarations);
   facts.routers = declarations.routers;
   facts.mounts = declarations.mounts;
   facts.routes = declarations.routes;
@@ -551,6 +554,7 @@ export function extract(lang: Lang, path: string, text: string, root: Node): Fil
   }
 
   finish(facts, lang);
+  facts.tables.push(...ormTables(root, facts));
   return facts;
 }
 
