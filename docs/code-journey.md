@@ -47,7 +47,7 @@ Microsoft's pinned `@typescript/typescript6` compatibility compiler is bundled u
 the `typescript-compiler` alias because TypeScript 7 exposes no stable compiler API;
 the project's TypeScript 7 checks are unchanged. See the
 [official compiler API guide](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API).
-Version-3 facts caches invalidate older extraction results and retain offsets/names,
+Version-4 facts caches invalidate older extraction results and retain offsets/names,
 never source text. Compiler call resolution reruns on cached facts so config and
 dependency changes cannot leave stale calls. Fixture checks live in
 `tests/fixtures/languages/` and `tests/codegraph.test.ts`.
@@ -92,7 +92,7 @@ relationship between visible nodes is retained, including cycles and cross-links
 The graph describes current source; successful calls do not prove execution of a
 feature or exclusive file authorship.
 
-All analysis stays local. The version-3 facts cache stores identifiers and source
+All analysis stays local. The version-4 facts cache stores identifiers and source
 locations, never literal SQL values, schema defaults or complete statements.
 Resolution copies declarations so cached model names survive physical-name changes.
 No new dependency, paid API, cloud call or source execution was added.
@@ -173,3 +173,5 @@ layouts; the PR records exact results and remaining limits. No real private sess
 were uploaded or replayed. Framework execution, screen readers and other browser
 engines remain unchecked.
 
+
+Phase 2 #85 invalidates version-3 caches on upgrade so TypeScript calls lacking compiler offsets are reparsed. Valid version-4 facts are reused on subsequent builds. Nearest-config and compiler directory checks use platform path containment, including Windows separators.

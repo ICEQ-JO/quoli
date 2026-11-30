@@ -208,7 +208,7 @@ matches are labelled separately from static source relationships.
 `server/codegraph/routes.ts` detects direct Hono/Express registrations/mounts and
 FastAPI/Flask decorators. `sql.ts` reads literal table declarations and unambiguous query
 references. Graph edges carry source locations and optional read/write access. Unknown paths
-and dynamic SQL remain unresolved. The version-3 facts cache stores names and locations,
+and dynamic SQL remain unresolved. The version-4 facts cache stores names and locations,
 not SQL statements/values; source reads reject paths resolving outside the repository.
 SQL files use the existing size and scan bounds. Scope responses include endpoint entities for
 retained boundary edges. See [code-journey.md](code-journey.md) for supported patterns,

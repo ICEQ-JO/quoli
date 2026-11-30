@@ -1011,3 +1011,53 @@ test("code discovery does not follow source or SQL symlinks outside the project"
     rmSync(cache, { recursive: true, force: true });
   }
 });
+
+test("incompatible cached TS facts (missing call offsets) are reparsed", async () => {
+  const dir = repo({
+    "app.ts": "export function save() { return 1; }\nexport function run() { return save(); }",
+  });
+  const cache = mkdtempSync(join(tmpdir(), "quoli-graph-cache-"));
+  try {
+    const first = await buildCodeGraph(options(dir, cache));
+    const coldCalls = calls(first);
+    assert.equal(first.stats.parsed, 1);
+    assert.ok(coldCalls.some((c) => c.includes("app.ts#run -> app.ts#save")));
+    // Simulate old v3 cached facts missing offsets, then force reparse on upgrade.
+    const cacheFiles = readdirSync(cache).filter((f) => f.endsWith(".json"));
+    const cacheFile = cacheFiles[0] ? join(cache, cacheFiles[0]) : "";
+    assert.ok(cacheFile);
+    const stored = JSON.parse(readFileSync(cacheFile, "utf8")) as {
+      version?: number;
+      commit?: string | null;
+      files: Record<
+        string,
+        {
+          sig: string;
+          facts: {
+            lang?: string;
+            calls?: Array<{ kind?: string; offset?: number; [k: string]: unknown }>;
+            [k: string]: unknown;
+          };
+        }
+      >;
+    };
+    stored.version = 3;
+    for (const f of Object.values(stored.files)) {
+      if (f.facts?.lang === "typescript" || f.facts?.lang === "tsx") {
+        for (const c of f.facts.calls ?? []) {
+          if (c.kind === "call" || c.kind === "new") delete c.offset;
+        }
+      }
+    }
+    writeFileSync(cacheFile, JSON.stringify(stored));
+    const second = await buildCodeGraph(options(dir, cache));
+    assert.deepEqual(calls(second), coldCalls);
+    assert.ok(second.stats.parsed >= 1);
+    const third = await buildCodeGraph(options(dir, cache));
+    assert.deepEqual(calls(third), coldCalls);
+    assert.ok(third.stats.cached >= 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(cache, { recursive: true, force: true });
+  }
+});

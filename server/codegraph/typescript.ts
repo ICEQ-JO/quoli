@@ -1,4 +1,4 @@
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import ts from "typescript-compiler";
 import type { CodeEdge } from "../../shared/model.ts";
 import type { FileFacts } from "./extract.ts";
@@ -23,7 +23,13 @@ export function typescriptCalls(
     const abs = resolve(root, f.path);
     const config =
       [...configText.keys()]
-        .filter((p) => basename(p) === "tsconfig.json" && abs.startsWith(`${dirname(p)}/`))
+        .filter((p) => {
+          if (basename(p) !== "tsconfig.json") return false;
+          const dir = dirname(p);
+          const rel = relative(dir, abs);
+          if (rel === ".." || rel.startsWith(`..${sep}`)) return false;
+          return !isAbsolute(rel);
+        })
         .sort((a, b) => b.length - a.length)[0] ?? "";
     groups.set(config, [...(groups.get(config) ?? []), f]);
   }
@@ -58,7 +64,11 @@ export function typescriptCalls(
     host.readFile = (p) => sources.get(resolve(p));
     host.directoryExists = (p) => {
       const rp = resolve(p);
-      return [...sources.keys()].some((s) => s.startsWith(`${rp}/`) || s.startsWith(`${rp}\\`));
+      return [...sources.keys()].some((s) => {
+        const rel = relative(rp, s);
+        if (rel === ".." || rel.startsWith(`..${sep}`)) return false;
+        return !isAbsolute(rel);
+      });
     };
     host.getDirectories = () => [];
     host.getSourceFile = (p, version) => {

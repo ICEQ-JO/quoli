@@ -33,7 +33,7 @@ export interface BuildOptions {
 /** Same ideas as the file map in code.ts: bounded file count and file size. */
 export const MAX_SCANNED = 5_000;
 const MAX_BYTES = 512 * 1024;
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const KEEP_CACHES = 3;
 
 const BY_EXT: Record<string, { lang: Lang; name: string }> = {
