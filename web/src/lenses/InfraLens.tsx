@@ -14,6 +14,7 @@ import { bytes } from "../format.ts";
 import { editedUnder, isSelected, type LensContext } from "../state.ts";
 import { Board } from "./Board.tsx";
 import { InfraGuide } from "./infra/InfraGuide.tsx";
+import { clearPositions, loadPositions, type Positions, savePositions } from "./infra/layout.ts";
 import { ServiceForm } from "./infra/ServiceForm.tsx";
 import { isAdded, type Pipeline, providers, splitInfra } from "./infra/split.ts";
 import "./infra/infra.css";
@@ -75,25 +76,26 @@ function KindIcon({ kind }: { kind: ServiceKind }) {
 const W = 236;
 const GAP = 90;
 
-type Positions = Record<string, { x: number; y: number }>;
-
-const load = (root: string | null): Positions => {
-  try {
-    return JSON.parse(localStorage.getItem(`quoli.infra.${root}`) ?? "{}");
-  } catch {
-    return {};
-  }
-};
-
 export function InfraLens(ctx: LensContext) {
+  // Key by project root so saved coordinates never render against another project's map.
+  return <InfraLensView key={ctx.root ?? "__no-root__"} {...ctx} />;
+}
+
+function InfraLensView(ctx: LensContext) {
   const { infra, touched, selection, select, root, session, projectId, refreshInfra } = ctx;
-  const [moved, setMoved] = useState<Positions>(() => load(root));
+  const [moved, setMoved] = useState<Positions>(() => loadPositions(root));
+  const [reset, setReset] = useState(0);
   // Rendered card heights. Cards stack by their real height once measured, so a card with live
   // metrics or a long name never overlaps the one below it.
   const [heights, setHeights] = useState<Record<string, number>>({});
   const measured = useCallback((id: string, h: number) => {
     setHeights((prev) => (Math.abs((prev[id] ?? 0) - h) < 1 ? prev : { ...prev, [id]: h }));
   }, []);
+  const resetLayout = useCallback(() => {
+    clearPositions(root);
+    setMoved({});
+    setReset((n) => n + 1);
+  }, [root]);
 
   const split = useMemo(() => (infra ? splitInfra(infra) : null), [infra]);
   const { nodes, edges } = useMemo(() => {
@@ -183,14 +185,12 @@ export function InfraLens(ctx: LensContext) {
             draggable
             onMeasured={measured}
             variant={BackgroundVariant.Dots}
-            fitKey={`infra:${root}:${infra?.services.length ?? 0}:${session?.id ?? ""}`}
+            fitKey={`infra:${root}:${infra?.services.length ?? 0}:${session?.id ?? ""}:${reset}`}
             onNodeClick={(n) => n.type === "service" && select({ kind: "service", id: n.id })}
             onNodeDragStop={(n) => {
               const next = { ...moved, [n.id]: n.position };
               setMoved(next);
-              try {
-                localStorage.setItem(`quoli.infra.${root}`, JSON.stringify(next));
-              } catch {}
+              savePositions(root, next);
             }}
             onPaneClick={() => select(null)}
             empty={
@@ -206,6 +206,14 @@ export function InfraLens(ctx: LensContext) {
                 <span className="lg dashed">inferred</span>
                 <span className="lg changed">code changed by this session</span>
                 <span>Drag cards to arrange</span>
+                <button
+                  type="button"
+                  className="legend-reset"
+                  onClick={resetLayout}
+                  disabled={Object.keys(moved).length === 0}
+                >
+                  Reset layout
+                </button>
               </>
             }
           />
