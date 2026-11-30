@@ -18,6 +18,7 @@ export function entrypoints(
     framework: string,
     handler?: Node,
     receiver = framework,
+    surface: "http" | "page" = "http",
   ) => {
     const line = node.startPosition.row + 1;
     const id = `${file}#route:${method}:${line}:${node.startPosition.column}`;
@@ -33,15 +34,30 @@ export function entrypoints(
       line,
       handler: null,
       basis: framework === "nextjs" ? "inferred" : "derived",
+      ...(surface === "page" ? { surface } : {}),
     });
     if (!handler) return;
-    if (["arrow_function", "function_expression", "func_literal"].includes(handler.type)) {
+    if (
+      ["arrow_function", "function_expression", "func_literal", "class_expression"].includes(
+        handler.type,
+      )
+    ) {
       const name = `${method} ${path} handler @${line}:${node.startPosition.column}`;
       out.inline.set(handler.startIndex, name);
       out.refs.push({ owner: id, name, line, kind: "route" });
     } else if (handler.type === "identifier")
       out.refs.push({ owner: id, name: handler.text, line, kind: "route" });
-    else if (["attribute", "selector_expression"].includes(handler.type)) {
+    else if (
+      [
+        "function_declaration",
+        "generator_function_declaration",
+        "function_definition",
+        "class_declaration",
+      ].includes(handler.type)
+    ) {
+      const name = handler.childForFieldName("name");
+      if (name) out.refs.push({ owner: id, name: name.text, line, kind: "route" });
+    } else if (["attribute", "selector_expression"].includes(handler.type)) {
       const object = handler.childForFieldName("object") ?? handler.childForFieldName("operand");
       const name = handler.childForFieldName("attribute") ?? handler.childForFieldName("field");
       if (object?.type === "identifier" && name)
@@ -159,16 +175,95 @@ export function entrypoints(
     }
   } else {
     // shortcut: Next app-router convention only; add config resolution before claiming global paths.
-    const match = /(?:^|\/)(?:src\/)?app\/(.*)route\.[jt]s$/.exec(file);
+    const routeMatch = /(?:^|\/)(?:src\/)?app\/(.*)route\.[jt]s$/.exec(file);
+    const pageMatch = /(?:^|\/)(?:src\/)?app\/(.*)page\.[jt]sx?$/.exec(file);
+    const match = routeMatch ?? pageMatch;
     if (
       !match ||
-      match[1].split("/").some((p) => p.startsWith("@") || p.startsWith("_") || p.startsWith("(."))
+      match[1]
+        .split("/")
+        .some((p) => p.startsWith("@") || p.startsWith("_") || /^\(\.{1,3}\)/.test(p))
     )
       return;
     const path = `/${match[1]
       .split("/")
       .filter((p) => p && !/^\([^)]*\)$/.test(p))
       .join("/")}`;
+    if (pageMatch) {
+      for (const exp of root.descendantsOfType("export_statement")) {
+        const specClause = exp.namedChildren.find((c) => c.type === "export_clause");
+        const hasDefaultSpec = specClause?.namedChildren.some(
+          (s) =>
+            s.type === "export_specifier" &&
+            (s.childForFieldName("alias")?.text ?? s.childForFieldName("name")?.text) === "default",
+        );
+        if (!exp.children.some((c) => c.type === "default") && !hasDefaultSpec) continue;
+        const decl = exp.childForFieldName("declaration");
+        const value = exp.childForFieldName("value");
+        if (decl) {
+          if (
+            [
+              "function_declaration",
+              "generator_function_declaration",
+              "class_declaration",
+            ].includes(decl.type)
+          ) {
+            add(exp, "PAGE", path, "nextjs", decl, "nextjs", "page");
+            return;
+          }
+          if (decl.type === "lexical_declaration") {
+            for (const n of decl.namedChildren) {
+              const v = n.childForFieldName("value");
+              if (
+                v &&
+                ["arrow_function", "function_expression", "class_expression"].includes(v.type)
+              ) {
+                add(exp, "PAGE", path, "nextjs", v, "nextjs", "page");
+                return;
+              }
+            }
+          }
+          continue;
+        }
+        if (value) {
+          if (
+            ["arrow_function", "function_expression", "function", "class_expression"].includes(
+              value.type,
+            )
+          ) {
+            add(exp, "PAGE", path, "nextjs", value, "nextjs", "page");
+            return;
+          }
+          if (value.type === "identifier") {
+            add(exp, "PAGE", path, "nextjs", value, "nextjs", "page");
+            return;
+          }
+          // Dynamic/unknown default export: keep the page entry, no resolvable handler.
+          add(exp, "PAGE", path, "nextjs", undefined, "nextjs", "page");
+          return;
+        }
+        if (exp.childForFieldName("source")) {
+          add(exp, "PAGE", path, "nextjs", undefined, "nextjs", "page");
+          return;
+        }
+        const spec = exp.namedChildren
+          .find((c) => c.type === "export_clause")
+          ?.namedChildren.find(
+            (s) =>
+              s.type === "export_specifier" &&
+              (s.childForFieldName("alias")?.text ?? s.childForFieldName("name")?.text) ===
+                "default",
+          );
+        if (spec) {
+          const name = spec.childForFieldName("name");
+          if (name) {
+            add(exp, "PAGE", path, "nextjs", name, "nextjs", "page");
+            return;
+          }
+        }
+      }
+      return;
+    }
     for (const exp of root.descendantsOfType("export_statement")) {
       const decl = exp.childForFieldName("declaration");
       if (!decl) continue;

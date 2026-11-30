@@ -323,12 +323,12 @@ export function MapLens(ctx: LensContext) {
                 )}
                 <section>
                   <h3>
-                    HTTP entry points <span>{graph.routes?.length ?? 0}</span>
+                    Routes & pages <span>{graph.routes?.length ?? 0}</span>
                   </h3>
                   {(graph.routes ?? []).slice(0, 50).map((r) => (
                     <button type="button" key={r.id} onClick={() => pick(r.id)}>
                       <strong>
-                        {r.method} {r.path}
+                        {r.surface === "page" ? `Page ${r.path}` : `${r.method} ${r.path}`}
                       </strong>
                       <small>
                         {r.framework} ·{" "}
@@ -342,7 +342,8 @@ export function MapLens(ctx: LensContext) {
                   ))}
                   {!graph.routes?.length && (
                     <p className="cx-muted">
-                      No supported literal routes found. Start with a function or file below.
+                      No supported literal routes or pages found. Start with a function or file
+                      below.
                     </p>
                   )}
                 </section>
