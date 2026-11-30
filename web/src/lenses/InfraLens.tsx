@@ -443,7 +443,11 @@ function ServiceDetail({
           <span>{service.platform}</span>
           <span>·</span>
           <span>
-            {service.basis === "inferred" ? "Inferred from config" : "Declared in config"}
+            {isAdded(service)
+              ? "Added by you"
+              : service.basis === "inferred"
+                ? "Inferred from source"
+                : "Declared in config"}
           </span>
         </p>
       </div>
