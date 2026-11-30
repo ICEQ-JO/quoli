@@ -313,7 +313,7 @@ export interface CodeEdge {
   access?: "read" | "write";
 }
 
-/** An HTTP route. A `route` edge goes from the route id to its handler symbol id. */
+/** An HTTP route or page entry. A `route` edge goes from the route/page id to its handler symbol id. */
 export interface CodeRoute {
   id: string;
   method: string;
@@ -326,6 +326,8 @@ export interface CodeRoute {
   basis?: "derived" | "inferred";
   /** False when a router prefix/mount is dynamic; path then stays as declared. */
   pathResolved?: boolean;
+  /** Distinguishes page navigation from HTTP endpoint registration. */
+  surface?: "http" | "page";
 }
 
 /** A database table. A `query` edge goes from a symbol id to the table id. */
