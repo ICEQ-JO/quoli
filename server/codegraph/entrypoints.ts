@@ -57,6 +57,11 @@ export function entrypoints(
     ) {
       const name = handler.childForFieldName("name");
       if (name) out.refs.push({ owner: id, name: name.text, line, kind: "route" });
+      else {
+        const inline = `${method} ${path} handler @${line}:${node.startPosition.column}`;
+        out.inline.set(handler.startIndex, inline);
+        out.refs.push({ owner: id, name: inline, line, kind: "route" });
+      }
     } else if (["attribute", "selector_expression"].includes(handler.type)) {
       const object = handler.childForFieldName("object") ?? handler.childForFieldName("operand");
       const name = handler.childForFieldName("attribute") ?? handler.childForFieldName("field");

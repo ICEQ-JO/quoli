@@ -8,6 +8,7 @@ import { type BuildOptions, buildCodeGraph } from "../server/codegraph/build.ts"
 import type { CodeGraph } from "../shared/model.ts";
 import { indexGraph } from "../web/src/lenses/map/graph.ts";
 import { sessionReach } from "../web/src/lenses/map/reach.ts";
+import { searchGraph } from "../web/src/lenses/map/search.ts";
 
 const modules = join(import.meta.dirname, "..", "node_modules");
 const wasm = {
@@ -48,11 +49,14 @@ async function graphOf(files: Record<string, string>): Promise<CodeGraph> {
 }
 
 test("Next app-router pages are discovered as inferred page entries with resolvable handlers", async () => {
+  // Official Next.js App Router page contract: https://nextjs.org/docs/app/api-reference/file-conventions/page
   const g = await graphOf({
     "app/page.tsx": `export default function Home() { return <main>home</main>; }`,
     "src/app/dashboard/page.jsx": `export default function Dashboard() { return <div />; }`,
     "app/(marketing)/about/page.tsx": `export default function About() { return <div />; }`,
     "app/blog/[slug]/page.tsx": `export default function Post() { return <div />; }`,
+    "app/anon-fn/page.tsx": `export default function() { return <div />; }`,
+    "app/anon-arrow/page.tsx": `export default () => <div />;`,
   });
   const pages = (g.routes ?? []).filter((r) => r.surface === "page");
   assert.deepEqual(
@@ -60,6 +64,8 @@ test("Next app-router pages are discovered as inferred page entries with resolva
     [
       ["nextjs", "page", "PAGE", "/", "inferred", true],
       ["nextjs", "page", "PAGE", "/about", "inferred", true],
+      ["nextjs", "page", "PAGE", "/anon-arrow", "inferred", true],
+      ["nextjs", "page", "PAGE", "/anon-fn", "inferred", true],
       ["nextjs", "page", "PAGE", "/blog/[slug]", "inferred", true],
       ["nextjs", "page", "PAGE", "/dashboard", "inferred", true],
     ],
@@ -125,4 +131,15 @@ test("existing Next route handlers remain correct alongside pages", async () => 
     ["page", "PAGE", "/items"],
   ]);
   assert.ok((g.routes ?? []).every((r) => r.framework === "nextjs" && r.basis === "inferred"));
+});
+
+test("page routes appear in search as Page /path, not raw PAGE method", async () => {
+  const g = await graphOf({
+    "app/orders/page.tsx": `export default function Orders() { return <div />; }`,
+    "app/api/orders/route.ts": `export async function GET() { return Response.json([]); }`,
+  });
+  const pageHits = searchGraph(g, "orders").filter((h) => h.kind === "route");
+  assert.ok(pageHits.some((h) => h.label === "Page /orders"));
+  assert.ok(pageHits.some((h) => h.label === "GET /api/orders"));
+  assert.ok(pageHits.every((h) => !h.label.startsWith("PAGE ")));
 });
