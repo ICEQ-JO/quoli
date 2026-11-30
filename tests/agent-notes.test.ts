@@ -72,6 +72,40 @@ test("notes: read once from the transcript, redacted, and deleted with the sessi
   }
 });
 
+test("notes: long synthetic private key is redacted before truncation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quoli-notes-pem-"));
+  try {
+    const store = new Store(":memory:");
+    const path = join(dir, "t.jsonl");
+    const pem = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(4500)}\n-----END PRIVATE KEY-----`;
+    writeFileSync(path, `${line([{ type: "text", text: pem }], { uuid: "pem" })}\n`);
+    syncTranscript(store, path, "s1", "main");
+    const [note] = store.notes("s1");
+    assert.equal(note?.text, "[redacted]");
+    assert.ok(!note?.text.includes("AAAA"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("notes: disabled redaction keeps bounded raw text", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quoli-notes-raw-"));
+  try {
+    const store = new Store(":memory:");
+    store.saveSettings({ ...store.settings(), redact: false });
+    const path = join(dir, "t.jsonl");
+    const pem = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(4500)}\n-----END PRIVATE KEY-----`;
+    writeFileSync(path, `${line([{ type: "text", text: pem }], { uuid: "pem2" })}\n`);
+    syncTranscript(store, path, "s1", "main");
+    const [note] = store.notes("s1");
+    assert.equal(note?.text.length, 4000);
+    assert.ok(note?.text.startsWith("-----BEGIN PRIVATE KEY-----"));
+    assert.ok(note?.text.endsWith("…"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const call = (over: Partial<ToolCall> & { name: string; input?: unknown }): ToolCall => ({
   id: over.id ?? "c",
   agentId: over.agentId ?? "main",

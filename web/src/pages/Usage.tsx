@@ -6,6 +6,7 @@ import { SpendChart } from "../components/SpendChart.tsx";
 import { EmptyState, ErrorState, Loading, PageHead } from "../components/ui.tsx";
 import { ago, compact, money, tokenSum, usd } from "../format.ts";
 import { Link, paths } from "../router.ts";
+import { SessionTrendsView } from "./Insights.tsx";
 
 const RANGES = [
   { days: 7, label: "7 days" },
@@ -13,8 +14,13 @@ const RANGES = [
   { days: 90, label: "90 days" },
 ];
 
-/** Spend and tokens over time, where they went, and how close you are to your budgets. */
 export function UsagePage() {
+  const { view } = useAnalysis();
+  return view === "trends" ? <SessionTrendsView /> : <SpendTokensView />;
+}
+
+/** Spend and tokens over time, where they went, and how close you are to your budgets. */
+function SpendTokensView() {
   const { days, agent, project, model, set } = useAnalysis();
   const [projects] = useData("projects", api.projects);
   const [report, refresh, error] = useData(`usage:${days}:${agent}:${project}:${model}`, () =>

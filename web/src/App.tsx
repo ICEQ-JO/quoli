@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTypingTarget, modalOpen } from "./a11y.ts";
 import { Toasts, useAlerts } from "./alerts.tsx";
 import { api, useData, useLiveEvents } from "./api.ts";
+import { insightsRedirect } from "./components/AnalysisNav.tsx";
 import { ShortcutOverlay } from "./components/Dialog.tsx";
 import {
   FirstRun,
@@ -13,7 +14,6 @@ import { NavSidebar } from "./components/NavSidebar.tsx";
 import { type PaletteItem, PaletteView, pageItems } from "./components/Palette.tsx";
 import { BoardPage } from "./pages/Board.tsx";
 import { DashboardPage } from "./pages/Dashboard.tsx";
-import { InsightsPage } from "./pages/Insights.tsx";
 import { ProjectsPage } from "./pages/Projects.tsx";
 import { SessionsPage } from "./pages/Sessions.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
@@ -21,8 +21,15 @@ import { UsagePage } from "./pages/Usage.tsx";
 import { Link, navigate, paths, useLocation } from "./router.ts";
 import { displayTitle, useTitleVersion } from "./session-titles.ts";
 
+function RedirectTo({ to }: { to: string }) {
+  useEffect(() => {
+    navigate(to, { replace: true });
+  }, [to]);
+  return null;
+}
+
 export function App() {
-  const { pathname, route } = useLocation();
+  const { pathname, search, route } = useLocation();
   const [overview, refreshOverview] = useData("shell:overview", api.overview);
   const [projects, refreshProjects] = useData("projects", api.projects);
   useLiveEvents(() => {
@@ -88,7 +95,7 @@ export function App() {
       >
         {route.name === "home" && <DashboardPage />}
         {route.name === "usage" && <UsagePage />}
-        {route.name === "insights" && <InsightsPage />}
+        {route.name === "insights" && <RedirectTo to={insightsRedirect(search)} />}
         {route.name === "projects" && <ProjectsPage />}
         {route.name === "sessions" && <SessionsPage />}
         {route.name === "settings" && <SettingsPage section={route.section} />}
