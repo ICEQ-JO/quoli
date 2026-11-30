@@ -43,7 +43,7 @@ Quoli is a tool for working, not a showcase. Scanning comes first: a developer n
 ## Components and patterns
 
 - **Session rows.** Each row has a live dot, a title, and a meta line (project, branch, time, calls, failures). Next to them sit the call strip (one bar per tool call, coloured by kind) and the estimated cost. In the meta line, only the branch name truncates.
-- **Segmented controls** switch views inside a lens (Steps/Lanes, Changes/All files, This session/Uncommitted, Direct imports/Two steps).
+- **Segmented controls** switch views inside a lens (Steps/Time chart, Changes/All files, This session/Uncommitted, Direct imports/Two steps).
 - **Canvases** (React Flow) show a dotted background, fixed-size cards, a legend at the bottom left and zoom controls at the bottom right. Declared edges are solid and inferred edges are dashed.
 - **The inspector** is the details panel on the right. In the Agents Steps view, a call's details open in place instead.
 - **Empty states** say what is missing and why, plus what makes it appear. Nothing is invented to fill a canvas.
