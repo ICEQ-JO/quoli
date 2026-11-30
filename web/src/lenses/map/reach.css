@@ -89,3 +89,40 @@
     min-height: 900px;
   }
 }
+.reach-msg {
+  margin: 8px 0;
+  line-height: 1.6;
+}
+.reach-msg--warn {
+  color: var(--text);
+}
+.reach-note--strong {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.reach-breakdown {
+  margin: 8px 0 4px;
+}
+.reach-breakdown .reach-note {
+  margin: 4px 0;
+}
+.reach-evidence {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.btn--inline {
+  margin-left: 4px;
+  vertical-align: baseline;
+}
+
+.session-reach :focus-visible {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-reach * {
+    scroll-behavior: auto;
+  }
+}

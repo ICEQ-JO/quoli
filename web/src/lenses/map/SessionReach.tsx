@@ -13,67 +13,152 @@ import "./reach.css";
 
 const MAX_EDIT_FILES = 24;
 
+export type FileEditKind =
+  | "matched"
+  | "whole"
+  | "no-added-text"
+  | "over-cap"
+  | "read-failed"
+  | "no-match";
+
+export interface FileEditStatus {
+  file: string;
+  kind: FileEditKind;
+  whole: boolean;
+  addedCount: number;
+}
+
 /** Match only successful recorded replacements against current local source, never Git attribution. */
 export function useSessionReach(root: string | null, calls: ToolCall[], graph: CodeGraph | null) {
   const idx = useMemo(() => (graph ? indexGraph(graph) : null), [graph]);
   const [hops, setHops] = useState(2);
-  const pieces = useMemo(() => {
-    const files = new Map<string, string[]>();
+
+  const fileEdits = useMemo(() => {
+    const m = new Map<string, { added: string[]; whole: boolean }>();
     for (const call of calls) {
       const edit = editOf(call);
-      if (edit) files.set(edit.file, [...(files.get(edit.file) ?? []), ...edit.added]);
+      if (!edit) continue;
+      const prev = m.get(edit.file) ?? { added: [], whole: false };
+      prev.added = prev.added.concat(edit.added);
+      prev.whole = prev.whole || edit.whole;
+      m.set(edit.file, prev);
     }
-    return files;
+    return m;
   }, [calls]);
+
+  const fetchable = useMemo(
+    () =>
+      [...fileEdits.entries()].filter(([, v]) => !v.whole && v.added.length > 0).map(([f]) => f),
+    [fileEdits],
+  );
+  const attempted = useMemo(() => fetchable.slice(0, MAX_EDIT_FILES), [fetchable]);
+  const omittedByCap = useMemo(() => fetchable.slice(MAX_EDIT_FILES), [fetchable]);
+
   const [loaded, setLoaded] = useState<{
     root: string;
-    pieces: typeof pieces;
+    attemptedKey: string;
     graph: CodeGraph;
     texts: Map<string, string>;
+    failed: Set<string>;
   } | null>(null);
+
   useEffect(() => {
     if (!root || !graph) return;
+    const projectRoot: string = root;
+    const g: CodeGraph = graph;
     let live = true;
-    const files = [...pieces].filter(([, text]) => text.length).slice(0, MAX_EDIT_FILES);
+    const attemptedKey = attempted.join("\0");
     Promise.all(
-      files.map(([file]) =>
-        api.file(root, file).then(
-          (r) => [file, r.content] as const,
-          () => [file, null] as const,
+      attempted.map((file) =>
+        api.file(projectRoot, file).then(
+          (res) => ({ file, ok: true as const, content: res.content }),
+          () => ({ file, ok: false as const, content: null }),
         ),
       ),
-    ).then((texts) => {
-      if (live)
-        setLoaded({
-          root,
-          pieces,
-          graph,
-          texts: new Map(texts.filter((t) => t[1] !== null) as [string, string][]),
-        });
+    ).then((results) => {
+      if (!live) return;
+      const texts = new Map<string, string>();
+      const failed = new Set<string>();
+      for (const r of results) {
+        if (r.ok && r.content != null) texts.set(r.file, r.content);
+        else failed.add(r.file);
+      }
+      setLoaded({ root: projectRoot, attemptedKey, graph: g, texts, failed });
     });
     return () => {
       live = false;
     };
-  }, [root, graph, pieces]);
-  const ready = loaded?.root === root && loaded?.pieces === pieces && loaded?.graph === graph;
+  }, [root, graph, attempted]);
+
+  const attemptedKey = attempted.join("\0");
+  const ready =
+    !!loaded &&
+    loaded.root === root &&
+    loaded.attemptedKey === attemptedKey &&
+    loaded.graph === graph;
+
   const edits = useMemo(() => {
     const symbols = new Set<string>();
     const byFile = new Map<string, Set<string>>();
     if (ready && idx && loaded) {
-      for (const [file, added] of pieces) {
+      for (const file of attempted) {
+        const info = fileEdits.get(file);
+        if (!info || info.whole || info.added.length === 0) continue;
         const text = loaded.texts.get(file);
-        if (text === undefined) continue;
-        const found = editedSymbols(text, idx.byFile.get(file) ?? [], added);
+        if (text === undefined) continue; // read failed
+        const found = editedSymbols(text, idx.byFile.get(file) ?? [], info.added);
         if (found.size) byFile.set(file, found);
         for (const id of found) symbols.add(id);
       }
     }
     return { symbols, byFile };
-  }, [ready, idx, loaded, pieces]);
+  }, [ready, idx, loaded, attempted, fileEdits]);
+
   const reach = useMemo(
     () => (idx ? sessionReach(idx, edits.symbols, hops) : null),
     [idx, edits, hops],
   );
+
+  const fileStatuses: FileEditStatus[] = useMemo(() => {
+    const out: FileEditStatus[] = [];
+    for (const [file, info] of fileEdits) {
+      if (info.whole) {
+        out.push({ file, kind: "whole", whole: true, addedCount: info.added.length });
+        continue;
+      }
+      if (info.added.length === 0) {
+        out.push({ file, kind: "no-added-text", whole: false, addedCount: 0 });
+        continue;
+      }
+      if (omittedByCap.includes(file)) {
+        out.push({ file, kind: "over-cap", whole: false, addedCount: info.added.length });
+        continue;
+      }
+      if (ready && loaded?.failed.has(file)) {
+        out.push({ file, kind: "read-failed", whole: false, addedCount: info.added.length });
+        continue;
+      }
+      if (ready && edits.byFile.has(file)) {
+        out.push({ file, kind: "matched", whole: false, addedCount: info.added.length });
+        continue;
+      }
+      if (ready) {
+        out.push({ file, kind: "no-match", whole: false, addedCount: info.added.length });
+      } else {
+        // pending: treat as not-yet-classified but we still list; kind can be shown as pending in UI
+        out.push({ file, kind: "no-match", whole: false, addedCount: info.added.length });
+      }
+    }
+    return out;
+  }, [fileEdits, omittedByCap, ready, loaded, edits]);
+
+  const matchedFiles = fileStatuses.filter((f) => f.kind === "matched").length;
+  const wholeFiles = fileStatuses.filter((f) => f.kind === "whole");
+  const noAddedTextFiles = fileStatuses.filter((f) => f.kind === "no-added-text");
+  const overCapFiles = fileStatuses.filter((f) => f.kind === "over-cap");
+  const readFailedFiles = fileStatuses.filter((f) => f.kind === "read-failed");
+  const noMatchFiles = fileStatuses.filter((f) => f.kind === "no-match");
+
   return {
     idx,
     edits,
@@ -81,7 +166,16 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
     hops,
     setHops,
     pending: !ready,
-    unmatched: pieces.size - edits.byFile.size,
+    fileEdits,
+    fileStatuses,
+    recordedCount: fileEdits.size,
+    matchedFiles,
+    wholeFiles,
+    noAddedTextFiles,
+    overCapFiles,
+    readFailedFiles,
+    noMatchFiles,
+    maxEditFiles: MAX_EDIT_FILES,
   };
 }
 
@@ -100,7 +194,7 @@ export function SessionReach({
   sessionId: string;
   reveal?: () => void;
 }) {
-  const { idx, edits, reach, hops, setHops } = impact;
+  const { idx, edits, reach, hops, setHops, pending } = impact;
   const link = (id: string) => {
     const d = idx && describeNode(idx, id);
     return d ? (
@@ -118,10 +212,11 @@ export function SessionReach({
   };
   return (
     // biome-ignore lint/a11y/noNoninteractiveTabindex: bounded scroll region needs keyboard access
-    <section className="session-reach" aria-label="Session reach" tabIndex={0}>
+    <section className="session-reach" aria-label="Impact and reach for this session" tabIndex={0}>
       <div className="reach-heading">
         <h3>
-          What this session reaches <small>Derived from current source</small>
+          What this session reaches{" "}
+          <small>Derived from current source (recorded edits matched to files on disk)</small>
         </h3>
         <label>
           Within{" "}
@@ -135,40 +230,90 @@ export function SessionReach({
         </label>
       </div>
       {graphState.error ? (
-        <p>
+        <p className="reach-msg reach-msg--warn">
           Could not load code relationships.{" "}
           <button type="button" className="btn" onClick={graphState.retry}>
             Retry
           </button>
         </p>
-      ) : !idx || impact.pending ? (
-        <p role="status">Matching recorded edits to current source…</p>
+      ) : !idx || pending ? (
+        <p role="status" className="reach-msg">
+          Matching recorded edits to current source…
+        </p>
       ) : (
         reach && (
           <>
-            <p role="status">
-              {edits.symbols.size} matched {edits.symbols.size === 1 ? "symbol" : "symbols"} ·
-              reaches {plural(reach.callers, "caller")}, {plural(reach.routes, "route")},{" "}
-              {plural(reach.components, "component")}, {plural(reach.tables, "table")},{" "}
-              {plural(reach.tests, "test file")}.
-            </p>
-            <p className="reach-note">
-              Resolved callers and route handlers are followed backwards; tables are queries made by
-              those symbols. Components and test files can overlap callers. This is a static
-              relationship, not proof of runtime impact or a test run.
-            </p>
-            {impact.unmatched > 0 && (
-              <p className="reach-note">
-                {impact.unmatched} edited files have no matched symbol. Whole-file writes,
-                deletions, ambiguous or missing text and unsupported edits may be absent. At most{" "}
-                {MAX_EDIT_FILES} files are read.
+            {impact.recordedCount === 0 ? (
+              <p role="status" className="reach-msg">
+                No recorded edit actions in this view. Files changed only by commands or other tools
+                may not appear here.
               </p>
+            ) : (
+              <>
+                <p role="status" className="reach-msg">
+                  <strong>{edits.symbols.size}</strong> matched{" "}
+                  {edits.symbols.size === 1 ? "symbol" : "symbols"} from{" "}
+                  <strong>{impact.matchedFiles}</strong>{" "}
+                  {impact.matchedFiles === 1 ? "file" : "files"} with matched edit text · reaches{" "}
+                  {plural(reach.callers, "caller")}, {plural(reach.routes, "route")},{" "}
+                  {plural(reach.components, "component")}, {plural(reach.tables, "table")},{" "}
+                  {plural(reach.tests, "test file")}.
+                </p>
+                <p className="reach-note">
+                  Reach follows resolved static relationships in current source. This is not proof
+                  of runtime impact, a test run, or exclusive authorship.
+                </p>
+                {edits.symbols.size === 0 && impact.matchedFiles === 0 && (
+                  <p className="reach-note reach-note--strong">
+                    No symbols matched from edit text yet — possible impact may still exist (see
+                    file notes below).
+                  </p>
+                )}
+                <section className="reach-breakdown" aria-label="Edit coverage breakdown">
+                  {impact.wholeFiles.length > 0 && (
+                    <p className="reach-note">
+                      <strong>File-level only (whole file writes):</strong>{" "}
+                      {impact.wholeFiles.length} {impact.wholeFiles.length === 1 ? "file" : "files"}{" "}
+                      — symbol reach is not attributed from a whole replacement.
+                    </p>
+                  )}
+                  {impact.noAddedTextFiles.length > 0 && (
+                    <p className="reach-note">
+                      <strong>No added text to match:</strong> {impact.noAddedTextFiles.length}{" "}
+                      {impact.noAddedTextFiles.length === 1 ? "file" : "files"} (e.g. deletions or
+                      empty edits) — cannot match symbols from recorded text.
+                    </p>
+                  )}
+                  {impact.readFailedFiles.length > 0 && (
+                    <p className="reach-note">
+                      <strong>Couldn’t read current file:</strong> {impact.readFailedFiles.length}{" "}
+                      {impact.readFailedFiles.length === 1 ? "file" : "files"} — source may be
+                      missing, moved, or unreadable on disk.
+                    </p>
+                  )}
+                  {impact.overCapFiles.length > 0 && (
+                    <p className="reach-note">
+                      <strong>Not scanned (limit):</strong> {impact.overCapFiles.length} more{" "}
+                      {impact.overCapFiles.length === 1 ? "file" : "files"} beyond the first{" "}
+                      {impact.maxEditFiles} with matchable edit text were not read.
+                    </p>
+                  )}
+                  {impact.noMatchFiles.length > 0 && (
+                    <p className="reach-note">
+                      <strong>No symbol match in current source:</strong>{" "}
+                      {impact.noMatchFiles.length}{" "}
+                      {impact.noMatchFiles.length === 1 ? "file" : "files"} — edit text not found
+                      uniquely (moved, changed again, or ambiguous).
+                    </p>
+                  )}
+                </section>
+              </>
             )}
             {(graphState.building ||
               graphState.graph?.truncated ||
               (graphState.graph?.stats.skipped ?? 0) > 0) && (
               <p className="reach-note">
-                The index is rebuilding or has skipped source; this reach view is partial.
+                The code index is rebuilding or skipped some source; reach may be partial.
               </p>
             )}
             {edits.symbols.size > 0 && (
@@ -177,13 +322,16 @@ export function SessionReach({
                 <ul>
                   {[...edits.symbols].slice(0, EXPLORATION_LIMIT).map((id) => (
                     <li key={id}>
-                      {link(id)} <span>edit text matched · derived</span>
+                      {link(id)}{" "}
+                      <span className="reach-evidence">
+                        Matched edit text · derived from current source
+                      </span>
                     </li>
                   ))}
                   {[...reach.nodes].slice(0, EXPLORATION_LIMIT).map(([id, step]) => (
                     <li key={id}>
                       {link(id)}{" "}
-                      <span>
+                      <span className="reach-evidence">
                         {step.hops} {step.hops === 1 ? "hop" : "hops"} · {step.edge.kind} · via{" "}
                         {link(step.via)}
                         {step.edge.file
