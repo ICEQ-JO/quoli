@@ -1,6 +1,6 @@
 # Design
 
-Recorded from the built system after the 2026-11 redesign and the review-first V2 foundation (#112–#114). Tokens live in `web/src/styles.css`; `web/src/app-shell.css` stabilizes shell geometry after `web/src/redesign.css`, with scoped Home and session styles. This file records the implemented app; the owner maintains the landing page separately. Product context is in PRODUCT.md.
+Recorded from the built system after the 2026-11 redesign and the review-first V2 foundation (#112–#114, #116). Tokens live in `web/src/styles.css`; `web/src/app-shell.css` stabilizes shell geometry after `web/src/redesign.css`, with scoped Home and session styles. This file records the implemented app; the owner maintains the landing page separately. Product context is in PRODUCT.md.
 
 ## Character
 
@@ -62,12 +62,14 @@ Quoli is a tool for working, not a showcase. Scanning comes first: a developer n
 - All controls are keyboard reachable: a skip link, visible focus rings, roving focus on canvas cards, and `?` for the shortcuts.
 - Colour is never the only signal: kinds have icons and labels, failures have text, legends name every mark.
 
-## Code lens exploration (#50, #52, #53)
+## Code lens exploration (#50, #52, #53, #116)
 
 The production Code lens uses the existing neutral surfaces, semantic colours, Inter and
-JetBrains Mono. It starts with HTTP entry points, tables, exported functions and files;
-**Find code** searches indexed source. No session is needed. The isolated synthetic
-prototype remains a design reference, not the production experience.
+JetBrains Mono. Session context starts with guided changed-file actions and a compact
+review brief; project context starts with routes, tables, exported functions and files.
+**Find code** searches indexed source. The source reader is read-only; selected-file hints
+use inspect/read wording. Browser Back/Forward resets clear stale trail/selection state.
+The isolated synthetic prototype remains a design reference, not the production experience.
 
 A deliberate working set stays beside the real source reader. The exploration trail
 preserves visited selections; **Who uses this** and **What this uses** show counts of
@@ -81,7 +83,8 @@ reserved for recorded file edits. Relationship arrows carry verbs; possible rela
 are dashed and labelled. **Connections in source** repeats connections as keyboard-reachable
 buttons with source locations, providing an alternative to canvas navigation. The source
 reader sits alongside on wide screens and below the exploration at 1100px and narrower;
-at 700px and narrower, starting-point navigation stacks above it.
+at 700px and narrower, Browse code navigation defaults collapsed so guided actions stay
+reachable, and `/` opens/focuses search for keyboard access.
 
 Evidence labels distinguish **File edited · recorded** and **File read · recorded** from
 **Edit text matched here · derived**. The legend and status explain that relationships
@@ -106,4 +109,4 @@ Home leads with at most four ended sessions needing review, each with recorded s
 
 Session Overview starts with a review brief, a changed-file action, check results and attention items. Changes and classified test/build/lint/typecheck commands precede expandable prompts, replies, all commands and timing. Long lists have local scroll regions; the full recorded request remains in the transcript disclosure. Changes provides the file checklist and diff, while optional static connections remain collapsed. Existing URL lens IDs remain compatible.
 
-Independent finish review led to foundation fixes: mobile “This computer” connection/sync access remains reachable in the compact nav, and the open source-reach panel uses a focusable keyboard-scroll region. Earlier mobile screenshots were not accepted as synthetic evidence because the fixture/session setup mismatched demo data; synthetic mobile-visual claims remain unverified until recaptured against isolated demo-only data.
+Independent finish review led to foundation fixes: mobile “This computer” connection/sync access remains reachable in the compact nav, and the open source-reach panel uses a focusable keyboard-scroll region. Code #116 review/validation added guided starts, Back/Forward reset, read-only hints, default-collapsed mobile Browse code with `/` keyboard access, and a 390x844 recapture confirming the first changed-file action is unobstructed by footer chrome via elementFromPoint hit tests. Earlier mobile screenshots were not accepted as synthetic evidence because the fixture/session setup mismatched demo data; later isolated demo-only mobile recaptures corrected that evidence for specific reviewed flows, but no general mobile visual, screen-reader, physical-device, non-Chromium or human comprehension certification is claimed.

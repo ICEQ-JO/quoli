@@ -2,7 +2,7 @@
 
 Quoli is one small Node + React app. One process, one port, one SQLite file.
 
-### App UX V2 (Phase 1.5, #112–#114)
+### App UX V2 (Phase 1.5, #112–#114, #116)
 
 The app keeps existing routes and evidence APIs. The global navigation is Home, Sessions,
 Projects and Analytics (`/usage`), with Settings below. Board context and view tabs occupy
@@ -10,11 +10,15 @@ separate rows; view labels are Overview, Changes, Activity, Code, Git and Infras
 while URL ids remain `summary`, `review`, `agents`, `map`, `git`, `infra` for old links.
 Worktree groups and local/team connection details are native disclosures, opened by the
 user rather than expanded on session entry. The session title keeps status/cost and
-metadata without the repeated activity trace. The app-only layout is in `app-shell.css`;
+metadata without the repeated activity trace. Code includes session/project guided starts,
+a read-only source reader, Back/Forward selection reset clearing stale trail/selection state,
+and on narrow viewports a default-collapsed Browse code navigation with `/` keyboard access;
+selected-file hints stay read-only (`inspect/read`). The app-only layout is in `app-shell.css`;
 tokens and other incumbent layouts remain in `styles.css` and `redesign.css`.
-The [UX assessment](app-ux-v2.md) records the approved review-first direction and limits.
+The [UX assessment](app-ux-v2.md) records the approved review-first direction, validation and limits.
 GitHub PR/CI state, remote deployment state and automatic correctness remain unavailable
-from these local views; this increment does not add capture or synchronization behavior.
+from these local views; Git #117 is not integrated and deeper Infra/PR/CI workflow redesign
+remains deferred. This increment does not add capture or synchronization behavior.
 
 ```text
 Claude Code ──hook (stdin JSON)──▶ server/hook.mjs ──POST /ingest──▶ server/main.ts
