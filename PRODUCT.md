@@ -74,9 +74,11 @@ The landing design system lives in `docs/landing-design.md`; `DESIGN.md` is the 
 
 ## Owner content and artwork correction — 2026-11-12
 
-Lead with review context, agent effort/spend and team visibility. Do not make the
-source repository the primary marketing call to action. Use a square animated
-workspace with an outdoor view, and the requested rounded
+Lead with review context, agent effort/spend and team visibility. The landing page
+must not link to the source repository. MIT licensing (owner decision 2026-11-14)
+supersedes the earlier prohibition on presenting Quoli as open source, but does not
+change the no-source-repository-link direction. Use a square animated workspace
+with an outdoor view, and the requested rounded
 contour-art footer and large mission link in the established blue identity. This
 supersedes the previous flat footer and small mission-link direction.
 
