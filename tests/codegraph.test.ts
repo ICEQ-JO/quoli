@@ -1011,3 +1011,42 @@ test("code discovery does not follow source or SQL symlinks outside the project"
     rmSync(cache, { recursive: true, force: true });
   }
 });
+
+test("incompatible cached TS facts (missing call offsets) are reparsed", async () => {
+  const dir = repo({
+    "app.ts": "export function save() { return 1; }\nexport function run() { return save(); }",
+  });
+  const cache = mkdtempSync(join(tmpdir(), "quoli-graph-cache-"));
+  try {
+    const first = await buildCodeGraph(options(dir, cache));
+    assert.equal(first.stats.parsed, 1);
+    assert.ok(calls(first).some((c) => c.includes("app.ts#run -> app.ts#save")));
+    // Simulate old cached facts missing offsets.
+    const cacheFiles = readdirSync(cache).filter((f) => f.endsWith(".json"));
+    const cacheFile = cacheFiles[0] ? join(cache, cacheFiles[0]) : "";
+    assert.ok(cacheFile);
+    const stored = JSON.parse(readFileSync(cacheFile, "utf8")) as {
+      files: Record<
+        string,
+        { facts?: { lang?: string; calls?: Array<{ kind?: string; offset?: number }> } }
+      >;
+    };
+    for (const f of Object.values(stored.files)) {
+      if (f.facts?.lang === "typescript" || f.facts?.lang === "tsx") {
+        for (const c of f.facts.calls ?? []) {
+          if (c.kind === "call" || c.kind === "new") delete c.offset;
+        }
+      }
+    }
+    writeFileSync(cacheFile, JSON.stringify(stored));
+    const second = await buildCodeGraph(options(dir, cache));
+    assert.ok(second.stats.parsed >= 1);
+    assert.ok(calls(second).some((c) => c.includes("app.ts#run -> app.ts#save")));
+    const third = await buildCodeGraph(options(dir, cache));
+    assert.ok(third.stats.cached >= 1);
+    assert.ok(calls(third).some((c) => c.includes("app.ts#run -> app.ts#save")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(cache, { recursive: true, force: true });
+  }
+});

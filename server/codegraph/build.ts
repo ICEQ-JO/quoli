@@ -33,7 +33,7 @@ export interface BuildOptions {
 /** Same ideas as the file map in code.ts: bounded file count and file size. */
 export const MAX_SCANNED = 5_000;
 const MAX_BYTES = 512 * 1024;
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const KEEP_CACHES = 3;
 
 const BY_EXT: Record<string, { lang: Lang; name: string }> = {
@@ -98,6 +98,16 @@ function dirtyPaths(root: string): Set<string> {
     if (e[0] === "R" || e[0] === "C") i++; // the next entry is the rename source
   }
   return out;
+}
+
+/** Old cached facts missing call offsets break TS compiler resolution; drop them conservatively. */
+function factsCompatible(f: FileFacts): boolean {
+  if (f.lang === "typescript" || f.lang === "tsx") {
+    for (const c of f.calls) {
+      if ((c.kind === "call" || c.kind === "new") && typeof c.offset !== "number") return false;
+    }
+  }
+  return true;
 }
 
 let ready: Promise<void> | null = null;
@@ -231,7 +241,7 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
       continue; // listed but deleted in the working tree
     }
     const hit = previous?.files[path];
-    if (hit && hit.sig === sig) {
+    if (hit && hit.sig === sig && factsCompatible(hit.facts)) {
       next.files[path] = hit;
       facts.push(hit.facts);
       cached++;
