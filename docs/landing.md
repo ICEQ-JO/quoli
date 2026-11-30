@@ -1,12 +1,17 @@
 # Landing page — Phase 1
 
-Issue [#107](https://github.com/ICEQ-JO/quoli/issues/107), PR [#111](https://github.com/ICEQ-JO/quoli/pull/111).
+Delivered in [#103](https://github.com/ICEQ-JO/quoli/issues/103), PR [#105](https://github.com/ICEQ-JO/quoli/pull/105).
+Visual decisions are in [landing-design.md](landing-design.md); later entries there
+supersede earlier ones.
 
 ## Direction
 
-Owner direction (2026-11-30, [#103](https://github.com/ICEQ-JO/quoli/issues/103)) replaces the prior pixel-screenshot landing with a dither-native presentation. The page uses the vendored dithercn engine (`web/src/landing/dither/`) adapted to Quoli's plain Vite/React/CSS stack. Instead of static product screenshots, capabilities are shown through synthetic dither-built demos: a hero trace, four lens cards, usage/estimated-spend chart, insights signals, and a team summary flow.
-
-The landing keeps Quoli product truth: local-first evidence, opt-in team summaries only, estimated costs, recorded/derived/inferred distinctions, no invented testimonials/benchmarks, and synthetic demos only. Quoli Sans carries body copy; Quoli Pixel remains for the brand mark. The ice/denim/midnight/cream palette is preserved through dither tokens mapped to landing CSS variables. See [landing-design.md](landing-design.md).
+A dither-native page on the vendored dithercn engine (`web/src/landing/dither/`, MIT
+notice beside it), adapted to plain Vite, React and CSS. It keeps Quoli's product
+truth: local-first evidence, opt-in team summaries only, estimated costs, recorded,
+derived and inferred distinctions, no invented testimonials or benchmarks, and
+synthetic demonstrations only. It links to the source repository and asks for a
+star (owner decision 2026-11-30).
 
 ## Run and entries
 
@@ -26,11 +31,14 @@ Build both entries with pnpm build. Production preview after building:
 
 ## Motion and evidence
 
-Dither scenes are built on the vendored dithercn engine (`web/src/landing/dither/`).
-`DitherShader` renders WebGL dither fields, pauses offscreen/in hidden tabs, and holds
-a still frame under `prefers-reduced-motion: reduce`. Synthetic trace, lens, usage,
-insight and team demos are rendered as React/SVG/CSS components with dither fills; no
-real session data or private evidence is used.
+`DitherShader` renders WebGL dither fields, pauses offscreen and in hidden tabs, and
+holds a still frame under `prefers-reduced-motion: reduce`. At most eight canvases
+hold a WebGL context at once. The hero replay can be paused and stepped through;
+there is no page-wide pause control. Section reveals never hide content without
+JavaScript or with reduced motion.
+
+The only third-party request is the GitHub star count from `api.github.com`, made by
+the visitor's browser and stated on the Privacy view. An unknown count shows no number.
 
 ## Journal
 
@@ -40,22 +48,17 @@ Header/footer links and a landing teaser connect them to the product. Journal HT
 is rendered at build time for direct links and no-JavaScript reading; the landing
 client supplies the shared chrome and theme. See [journal.md](journal.md).
 
-## Product proof
+## What the page shows
 
-The landing shows capabilities through synthetic dither-built demos rather than static
-product screenshots. The four-lens section includes Agents/Code/Git/Infra mini demos;
-Usage and Insights sections show synthetic charts and signal cards labeled as demos, not
-invoices or verdicts. The team section shows the local-detail/opt-in-summary boundary.
-No real sessions, user accounts, or private evidence are used.
+1. Hero: a synthetic session replaying across a repository drawn as a city of files.
+2. The trail from prompt to infrastructure.
+3. Four lenses as chapters: Agents, Code, Git and Infra.
+4. Estimated spend and session signals, labelled synthetic.
+5. Team sharing and its evidence boundaries.
+6. Open source: a mark that lights one square per GitHub star.
+7. Setup, FAQ, doors to Research, Roadmap and Mission, and the updates signup.
 
-## Content narrative
-
-The page now explains the problem, recorded review workflow, four lenses, token
-usage/spend, failures and Insights, opt-in team summaries, evidence/privacy boundaries,
-setup and seven practical FAQs. The content is a review draft, not owner-approved
-final copy. The November 13 owner revision replaces the workspace and optical rail
-with signal-valley illustrations, rebuilds the team explanation, and adds an animated
-keyboard-operable FAQ accordion. One answer opens at a time; hidden answers are inert.
+Illustrations are not captured sessions, and no private evidence is read.
 
 ## Developers and engineering teams
 
@@ -88,7 +91,7 @@ The form reports success only after the address is stored; otherwise it shows a 
 
 ## Deploying (Vercel)
 
-- `vercel.json` builds with `QUOLI_BUILD=landing pnpm build`, which uses only the landing entry, serves `dist/` and redirects `/` to `/landing/`. The local app and the evidence server are never deployed.
+- `vercel.json` builds with `pnpm build:site`, which packages the installer, builds the public pages, serves `dist/` and redirects `/` to `/landing/`. The local app and the evidence server are never deployed.
 - No analytics are included, and no automatic email is sent.
 - To use your own domain, add it under the Vercel project's **Settings → Domains**.
 
@@ -182,3 +185,9 @@ reports zero WCAG A/AA violations in either theme at 1440px. Desktop/mobile art
 screenshots were inspected, and the recorder caption was separated from the bench
 to preserve contrast. Physical low-end hardware and real screen readers remain
 untested. No deployment or private evidence access.
+
+## README animation
+
+`docs/assets/replay-{light,dark}.gif` are one loop of the hero's synthetic replay,
+recorded from the local preview at 8 frames a second with the page chrome hidden.
+Re-record them when the hero changes.
