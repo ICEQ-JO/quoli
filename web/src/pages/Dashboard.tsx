@@ -1,15 +1,12 @@
-import {
-  AGENT_NAMES,
-  type Collision,
-  type CollisionSide,
-  type Overview,
-  type Project,
-} from "../../../shared/model.ts";
+import type { Collision, CollisionSide } from "../../../shared/model.ts";
 import { api, useData, useLiveEvents } from "../api.ts";
 import { setFirstRunSkipped } from "../components/FirstRun.tsx";
 import { LiveRow } from "../components/Live.tsx";
+import { SessionName } from "../components/SessionName.tsx";
+import { SpendChart } from "../components/SpendChart.tsx";
 import { TraceLegend } from "../components/Trace.tsx";
 import {
+  AgentTag,
   EmptyState,
   ErrorState,
   LiveDot,
@@ -18,10 +15,11 @@ import {
   SessionRow,
   useNow,
 } from "../components/ui.tsx";
-import { ago, compact, money, plural, tokenSum, usd } from "../format.ts";
+import { ago, plural } from "../format.ts";
 import { Link, paths } from "../router.ts";
+import "./home-v2.css";
 
-/** Where you land: what is running, what needs a look, what it cost. */
+/** Home: review-first view of actionable agent work, live activity, and trends. */
 export function DashboardPage() {
   const [overview, refresh, error] = useData("overview", api.overview);
   const [projects, refreshProjects] = useData("projects", api.projects);
@@ -37,7 +35,7 @@ export function DashboardPage() {
   if (!overview) {
     return (
       <div className="page">
-        <PageHead title="Dashboard" />
+        <PageHead title="Home" />
         {error ? <ErrorState message={error} retry={refresh} /> : <Loading />}
       </div>
     );
@@ -45,7 +43,7 @@ export function DashboardPage() {
   if (overview.counts.projects === 0)
     return (
       <div className="page">
-        <PageHead title="Dashboard" />
+        <PageHead title="Home" />
         <EmptyState title="No sessions yet">
           <p>
             Start your coding agent in a project Quoli records, and its sessions appear here as they
@@ -65,134 +63,233 @@ export function DashboardPage() {
   ]);
   const recent = overview.recent.filter((s) => !attention.has(s.id));
   const budgets = settings?.settings;
+  const reviewPreview = needsReview.slice(0, 6);
+  const reviewOverflow = needsReview.length - reviewPreview.length;
+
   return (
     <div className="page wide">
-      <PageHead title="Dashboard">{headline(overview)}</PageHead>
+      <PageHead title="Home">
+        Review agent work that needs attention, see what is live, and track recent trends.
+      </PageHead>
       {error && <ErrorState title="Showing the last data we had" message={error} retry={refresh} />}
 
-      <div className="dash-grid">
-        <div className="dash-col">
-          {live.length === 0 ? (
-            <section className="panel" aria-labelledby="d-live">
-              <div className="sec-head">
-                <h2 id="d-live">No live agent work</h2>
-              </div>
-              <p className="panel-note">
-                No sessions are reporting live activity. Open a recent session or start your coding
-                agent in a recorded project.
-              </p>
-            </section>
-          ) : (
-            <section className="panel" aria-labelledby="d-live">
-              <div className="sec-head">
-                <h2 id="d-live">Live now</h2>
-                <span className="sec-count">{live.length}</span>
-              </div>
-              <ul className="slist">
-                {live.map((s) => (
-                  <LiveRow key={s.id} s={s} projects={projects} />
-                ))}
-              </ul>
-            </section>
-          )}
-          {overview.collisions.length > 0 && <CollisionsPanel collisions={overview.collisions} />}
-          <section className="panel" aria-labelledby="d-review">
-            <div className="sec-head">
-              <h2 id="d-review">Needs review</h2>
-              {needsReview.length > 0 && <span className="sec-count">{needsReview.length}</span>}
-              <span
-                className="faint"
-                title="Derived from recorded events; never a claim that the work is correct"
-              >
-                Derived · last 7 days
-              </span>
-            </div>
-            {needsReview.length === 0 ? (
-              <EmptyState title="Nothing to review">
-                <span>
-                  No session in the last 7 days flagged derived review reasons like failed calls,
-                  wide edits, loops, missing usage, or long runs.
-                </span>
-              </EmptyState>
-            ) : (
-              <ul className="slist">
-                {needsReview.map(({ session, reasons }) => (
-                  <li key={session.id} className="review">
-                    <ul className="slist inner">
-                      <SessionRow session={session} projects={projects} />
-                    </ul>
-                    <ul className="reasons">
+      <section className="panel home-lead" aria-labelledby="home-review">
+        <div className="home-lead__head">
+          <h2 id="home-review">Work needing review</h2>
+          <span className="sec-count">{needsReview.length}</span>
+          <span
+            className="faint"
+            title="Derived from recorded events; never a claim that the work is correct"
+          >
+            Derived · last 7 days
+          </span>
+        </div>
+        <p className="home-lead__sub">
+          Completed agent sessions flagged by recorded signals (for example failed calls, broad
+          edits, loops, missing usage, or long runs). Open changes to inspect the review lens for
+          that session.
+        </p>
+        {needsReview.length === 0 ? (
+          <EmptyState title="Nothing to review">
+            <span>
+              No session in the last 7 days flagged derived review reasons. New flags appear here
+              when recorded signals meet review criteria.
+            </span>
+          </EmptyState>
+        ) : (
+          <>
+            <ul className="home-review-list">
+              {reviewPreview.map(({ session, reasons }) => {
+                const project =
+                  projects?.find((p) => p.id === session.projectId)?.name ?? "Unknown project";
+                const when = session.live
+                  ? "Live now"
+                  : session.endedAt
+                    ? ago(session.endedAt)
+                    : ago(session.lastAt);
+                return (
+                  <li key={session.id} className="home-review-item">
+                    <div className="home-review-main">
+                      <Link
+                        to={paths.board(session.projectId, session.id)}
+                        className="home-review-title"
+                        title={session.title}
+                      >
+                        <SessionName session={session} />
+                      </Link>
+                      <div className="home-review-meta">
+                        <span title={session.root}>{project}</span>
+                        <AgentTag session={session} />
+                        {session.branch && (
+                          <span className="mono" title={session.branch}>
+                            {session.branch}
+                          </span>
+                        )}
+                        <span>{when}</span>
+                        <span>{plural(session.toolCount, "tool call")}</span>
+                        {session.failures > 0 && (
+                          <span className="fail">{session.failures} failed</span>
+                        )}
+                      </div>
+                    </div>
+                    <ul className="home-review-reasons" aria-label="Review reasons">
                       {reasons.map((r) => (
                         <li key={r}>{r}</li>
                       ))}
                     </ul>
+                    <div className="home-review-action">
+                      <Link
+                        className="btn"
+                        to={paths.board(session.projectId, session.id, {
+                          lens: "review",
+                          selection: null,
+                        })}
+                      >
+                        Open changes
+                      </Link>
+                    </div>
                   </li>
+                );
+              })}
+            </ul>
+            <div className="home-review-foot">
+              <span>
+                Showing {reviewPreview.length} of {needsReview.length} session
+                {needsReview.length === 1 ? "" : "s"} needing review (last 7 days).
+              </span>
+              {reviewOverflow > 0 && (
+                <Link to={paths.sessions()} className="panel-link">
+                  View all sessions
+                </Link>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+
+      <div className="home-columns">
+        <div className="home-stack">
+          <section className="panel home-live-compact" aria-labelledby="home-live">
+            <div className="sec-head">
+              <h2 id="home-live">Live now</h2>
+              {live.length > 0 && <span className="sec-count">{live.length}</span>}
+            </div>
+            {live.length === 0 ? (
+              <p className="panel-note">
+                No sessions are reporting live activity. Open a recent session or start your coding
+                agent in a recorded project.
+              </p>
+            ) : (
+              <ul className="slist">
+                {live.slice(0, 6).map((s) => (
+                  <LiveRow key={s.id} s={s} projects={projects} />
                 ))}
               </ul>
+            )}
+            {live.length > 6 && (
+              <p className="panel-note">
+                <Link to={paths.sessions()} className="panel-link">
+                  View all sessions
+                </Link>
+              </p>
+            )}
+          </section>
+
+          {overview.collisions.length > 0 && <CollisionsPanel collisions={overview.collisions} />}
+
+          <section className="panel home-projects-compact" aria-labelledby="home-projects">
+            <div className="sec-head">
+              <h2 id="home-projects">Projects</h2>
+              <Link to={paths.projects()} className="panel-link">
+                Manage
+              </Link>
+            </div>
+            {!projects ? (
+              <Loading />
+            ) : (
+              <ul className="plist">
+                {projects.slice(0, 6).map((p) => {
+                  const liveHere = overview.live.some((s) => s.projectId === p.id);
+                  return (
+                    <li key={p.id}>
+                      <LiveDot live={liveHere} />
+                      <Link to={paths.board(p.id)} className="plist-name" title={p.root}>
+                        {p.name}
+                      </Link>
+                      <span className="faint">{plural(p.sessions, "session")}</span>
+                      <span className="faint">
+                        {p.lastActivity ? ago(p.lastActivity) : "no events yet"}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {projects && projects.length > 6 && (
+              <p className="panel-note">
+                <Link to={paths.projects()} className="panel-link">
+                  View all projects
+                </Link>
+              </p>
             )}
           </section>
         </div>
 
-        <div className="dash-col">
-          <section className="panel spend spend-compact" aria-labelledby="d-spend">
+        <div className="home-stack">
+          <section className="panel spend" aria-labelledby="home-trends">
             <div className="sec-head">
-              <h2 id="d-spend">Spend · USD</h2>
+              <h2 id="home-trends">Spend trend (14 days)</h2>
               <span className="faint">estimated at list prices</span>
               <Link to={paths.usage()} className="panel-link">
                 Usage details
               </Link>
             </div>
-            <div className="spend-body">
-              <dl className="spend-stats">
-                <Stat
-                  label="Today"
-                  value={money(overview.cost.today, overview.tokens.today)}
-                  detail={`${compact(tokenSum(overview.tokens.today))} tokens`}
-                  spent={usage?.spend.today ?? overview.cost.today.usd}
+            {usage && usage.days.length > 0 ? (
+              <>
+                <SpendChart
+                  days={usage.days}
                   budget={budgets?.budgetDailyUsd ?? null}
-                  budgetLabel="daily budget"
+                  height={140}
                 />
-                <Stat
-                  label="Last 7 days"
-                  value={money(overview.cost.week, overview.tokens.week)}
-                  detail={`${compact(tokenSum(overview.tokens.week))} tokens`}
-                />
-                <Stat
-                  label="This month"
-                  value={usage ? usd(usage.spend.month) : "…"}
-                  spent={usage?.spend.month ?? null}
-                  budget={budgets?.budgetMonthlyUsd ?? null}
-                  budgetLabel="monthly budget"
-                />
-              </dl>
-            </div>
-            {(overview.cost.week.unpriced.length > 0 ||
-              overview.cost.weekSessions.noUsage > 0 ||
-              overview.cost.weekSessions.unpriced > 0) && (
-              <p className="panel-note">
-                {overview.cost.week.unpriced.length > 0 && (
-                  <>
-                    No price for {overview.cost.week.unpriced.join(", ")}; their tokens are not in
-                    these amounts. <Link to={paths.settings("prices")}>Edit prices</Link>
-                  </>
-                )}
-                {overview.cost.week.unpriced.length > 0 &&
-                  (overview.cost.weekSessions.noUsage > 0 ||
-                    overview.cost.weekSessions.unpriced > 0) && <br />}
-                {(overview.cost.weekSessions.noUsage > 0 ||
-                  overview.cost.weekSessions.unpriced > 0) && (
-                  <>
-                    Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
-                    {overview.cost.weekSessions.unpriced} unpriced,{" "}
-                    {overview.cost.weekSessions.noUsage} with no usage reported.
-                  </>
-                )}
-              </p>
+                <p className="home-trends-note">
+                  Daily bars from recorded usage in the last 14 days. Missing prices or missing
+                  usage mean those tokens are not counted in cost. Budgets are local guidance only.
+                </p>
+              </>
+            ) : usage ? (
+              <p className="panel-note">No usage recorded in the last 14 days.</p>
+            ) : error && !overview ? null : (
+              <Loading label="Loading spend trend…" lines={2} />
             )}
+            {usage &&
+              (overview.cost.week.unpriced.length > 0 ||
+                overview.cost.weekSessions.noUsage > 0 ||
+                overview.cost.weekSessions.unpriced > 0) && (
+                <p className="panel-note">
+                  {overview.cost.week.unpriced.length > 0 && (
+                    <>
+                      No price for {overview.cost.week.unpriced.join(", ")}; their tokens are not in
+                      cost totals. <Link to={paths.settings("prices")}>Edit prices</Link>
+                    </>
+                  )}
+                  {overview.cost.week.unpriced.length > 0 &&
+                    (overview.cost.weekSessions.noUsage > 0 ||
+                      overview.cost.weekSessions.unpriced > 0) && <br />}
+                  {(overview.cost.weekSessions.noUsage > 0 ||
+                    overview.cost.weekSessions.unpriced > 0) && (
+                    <>
+                      Last 7 days: {overview.cost.weekSessions.estimated} sessions estimated,{" "}
+                      {overview.cost.weekSessions.unpriced} unpriced,{" "}
+                      {overview.cost.weekSessions.noUsage} with no usage reported.
+                    </>
+                  )}
+                </p>
+              )}
           </section>
-          <section className="panel" aria-labelledby="d-recent">
-            <div className="sec-head">
-              <h2 id="d-recent">Other recent sessions</h2>
+
+          <section className="panel" aria-labelledby="home-recent">
+            <div className="home-recent-head">
+              <h2 id="home-recent">Recent activity</h2>
               <Link to={paths.sessions()} className="panel-link">
                 All sessions
               </Link>
@@ -200,118 +297,29 @@ export function DashboardPage() {
             {recent.length > 0 && <TraceLegend />}
             {recent.length === 0 ? (
               <EmptyState title="No other recent sessions">
-                <span>Live sessions and sessions needing review appear in their own queues.</span>
+                <span>
+                  Live sessions and sessions needing review appear in their own sections above.
+                </span>
               </EmptyState>
             ) : (
               <ul className="slist">
-                {recent.slice(0, 8).map((s) => (
+                {recent.slice(0, 6).map((s) => (
                   <SessionRow key={s.id} session={s} projects={projects} />
                 ))}
               </ul>
             )}
           </section>
-          <ProjectsPanel projects={projects} overview={overview} />
         </div>
       </div>
     </div>
   );
 }
 
-function headline(o: Overview) {
-  const parts = [
-    o.live.length ? `${o.live.length} live` : "Nothing running",
-    o.needsReview.length ? `${o.needsReview.length} to review` : "nothing to review",
-    `${plural(o.counts.sessionsToday, "session")} today`,
-  ];
-  return parts.join(" · ");
-}
-
-function Stat({
-  label,
-  value,
-  detail,
-  spent,
-  budget,
-  budgetLabel,
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  spent?: number | null;
-  budget?: number | null;
-  budgetLabel?: string;
-}) {
-  const share = budget && spent !== undefined && spent !== null ? spent / budget : null;
-  const tone = share === null ? "" : share >= 1 ? "over" : share >= 0.8 ? "near" : "";
-  return (
-    <div className="figure-stat">
-      <dt>{label}</dt>
-      <dd>
-        <b className="num">{value}</b>
-        {detail && <span className="faint">{detail}</span>}
-        {share !== null && budget && (
-          <span className={`budget ${tone}`}>
-            <span className="meter" aria-hidden>
-              <i style={{ width: `${Math.min(100, share * 100)}%` }} />
-            </span>
-            <span>
-              {tone === "over" ? "Over" : `${Math.round(share * 100)}% of`} {usd(budget)}{" "}
-              {budgetLabel}
-            </span>
-          </span>
-        )}
-      </dd>
-    </div>
-  );
-}
-
-function ProjectsPanel({ projects, overview }: { projects: Project[] | null; overview: Overview }) {
-  return (
-    <section className="panel" aria-labelledby="d-projects">
-      <div className="sec-head">
-        <h2 id="d-projects">Projects</h2>
-        <Link to={paths.projects()} className="panel-link">
-          Manage
-        </Link>
-      </div>
-      {!projects ? (
-        <Loading />
-      ) : (
-        <ul className="plist">
-          {projects.map((p) => {
-            const live = overview.live.some((s) => s.projectId === p.id);
-            return (
-              <li key={p.id}>
-                <LiveDot live={live} />
-                <Link to={paths.board(p.id)} className="plist-name" title={p.root}>
-                  {p.name}
-                </Link>
-                <span className="faint">{plural(p.sessions, "session")}</span>
-                <span className="faint">
-                  {p.lastActivity ? ago(p.lastActivity) : "no events yet"}
-                </span>
-                <span className={`hook ${p.hookStatus}`}>
-                  {p.hookStatus === "receiving"
-                    ? "Receiving"
-                    : p.hookStatus === "installed"
-                      ? "Waiting for events"
-                      : "Not connected"}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-/** Parallel agents that edited the same files (#17): recorded overlap, inferred merge conflicts. */
 function CollisionsPanel({ collisions }: { collisions: Collision[] }) {
   return (
-    <section className="panel" aria-labelledby="d-collide">
+    <section className="panel" aria-labelledby="home-collide">
       <div className="sec-head">
-        <h2 id="d-collide">Agents on the same files</h2>
+        <h2 id="home-collide">Agents on the same files</h2>
         <span className="sec-count">{collisions.length}</span>
         <span className="faint" title="Sessions in the same repository, worktrees included">
           Recorded overlap · inferred conflicts · last 24 hours
@@ -362,7 +370,6 @@ function CollisionLink({ c, side }: { c: Collision; side: CollisionSide }) {
   );
 }
 
-/** Up to three repo-relative paths by file name (full path on hover), then how many more. */
 function FileList({ files }: { files: string[] }) {
   const shown = files.slice(0, 3);
   return (
