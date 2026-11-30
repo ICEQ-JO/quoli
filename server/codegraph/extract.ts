@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { CodeSymbol, CodeTable, SymbolKind } from "../../shared/model.ts";
+import { drizzleClients, drizzleQueries } from "./drizzle.ts";
 import { entrypoints } from "./entrypoints.ts";
 import { extractAdditional } from "./languages.ts";
 import { literal, type MountFact, type RouteFact, type RouterFact, routeFacts } from "./routes.ts";
@@ -64,6 +65,8 @@ export interface FileFacts {
   routes: RouteFact[];
   tables: CodeTable[];
   queries: QueryFact[];
+  /** Local identifiers initialized from recognized drizzle() construction. */
+  drizzleClients: string[];
 }
 
 interface Item {
@@ -125,6 +128,7 @@ export function extract(lang: Lang, path: string, text: string, root: Node): Fil
     routes: [],
     tables: [],
     queries: [],
+    drizzleClients: [],
   };
   if (!["typescript", "tsx", "javascript", "python", "go"].includes(lang)) {
     extractAdditional(facts, root);
@@ -555,6 +559,8 @@ export function extract(lang: Lang, path: string, text: string, root: Node): Fil
 
   finish(facts, lang);
   facts.tables.push(...ormTables(root, facts));
+  facts.drizzleClients = drizzleClients(root, facts);
+  facts.queries.push(...drizzleQueries(root, facts));
   return facts;
 }
 
