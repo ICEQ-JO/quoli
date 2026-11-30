@@ -50,7 +50,12 @@ const MAX_NOTE = 4000;
  * block whose text is empty (omitted or redacted by the model) is skipped. Tool use and tool
  * results are not notes; hooks record those.
  */
-export function notesFromLines(lines: string[], sessionId: string, agentId: string): NoteRow[] {
+export function notesFromLines(
+  lines: string[],
+  sessionId: string,
+  agentId: string,
+  shouldRedact = false,
+): NoteRow[] {
   const rows: NoteRow[] = [];
   for (const line of lines) {
     let entry: Record<string, unknown>;
@@ -73,7 +78,9 @@ export function notesFromLines(lines: string[], sessionId: string, agentId: stri
       const b = (block && typeof block === "object" ? block : {}) as Record<string, unknown>;
       const raw = b.type === "text" ? b.text : b.type === "thinking" ? b.thinking : undefined;
       if (typeof raw !== "string" || !raw.trim()) return;
-      const text = raw.trim();
+      let text = raw.trim();
+      if (shouldRedact) text = redact(text);
+      if (text.length > MAX_NOTE) text = `${text.slice(0, MAX_NOTE - 1)}…`;
       rows.push({
         id: `${key}:${i}`,
         sessionId,
@@ -83,7 +90,7 @@ export function notesFromLines(lines: string[], sessionId: string, agentId: stri
             : agentId,
         at: typeof entry.timestamp === "string" ? entry.timestamp : new Date().toISOString(),
         kind: b.type === "thinking" ? "thinking" : "said",
-        text: text.length > MAX_NOTE ? `${text.slice(0, MAX_NOTE - 1)}…` : text,
+        text,
       });
     });
   }
@@ -129,9 +136,7 @@ export function syncTranscript(
         const lines = buffer.subarray(0, end).toString("utf8").split("\n");
         for (const row of usageFromLines(lines, sessionId, agentId)) store.upsertUsage(row);
         const clean = store.settings().redact;
-        for (const note of notesFromLines(lines, sessionId, agentId)) {
-          store.addNote(clean ? { ...note, text: redact(note.text) } : note);
-        }
+        for (const note of notesFromLines(lines, sessionId, agentId, clean)) store.addNote(note);
         offset += end + 1;
       }
       store.setTranscriptOffset(path, sessionId, agentId, offset);
