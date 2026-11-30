@@ -112,7 +112,7 @@ With a person unfamiliar with the repository, ask them to find where an order en
 
 ## Validation
 
-Engine and map regression tests cover route-to-data paths, aliases/mounts, negative SQL cases, cache privacy, nested calls, repository symlink boundaries, stable positions, cycles and cross-links. Local full suite: 232/233 pass; the disconnect-status assertion at `tests/app.test.ts:82` fails here and on unchanged main (`receiving` instead of `not_connected`). Typecheck, lint, production build and browser results are recorded in the pull request. Browser checks use only the local synthetic demo. No real private sessions were uploaded or replayed.
+Engine and map regressions cover route-to-data paths, aliases/mounts, negative SQL/ORM cases, cache privacy and upgrades, nested calls, repository symlink boundaries, stable positions, cycles and cross-links. The integrated #97–#100 suite passes 327/327 tests; typecheck, lint and production build pass. [PR #104](https://github.com/ICEQ-JO/quoli/pull/104) records the final head, platform CI and synthetic Chromium checks. No real private sessions were uploaded or replayed.
 
 
 ## Session reach (Phase 2, #1)
@@ -164,15 +164,9 @@ and real-session evaluation remain outstanding.
 Engine/Map regression tests cover recognized frameworks/ORMs, route-to-data paths,
 aliases/mounts, negative cases, composite SQL keys, schema cache privacy, mapped-name
 changes, repository symlink boundaries, stable positions, cycles and cross-links.
-Focused engine/Map suite: 29/29. Local full suite: 258/259; the disconnect-status
-assertion at `tests/app.test.ts:82` also fails on unchanged main (`receiving` instead
-of `not_connected`). Typecheck, lint and production build pass. Chromium checks on
-the synthetic demo cover route selection/source, declared ER edges and desktop/mobile
-layouts; the PR records exact results and remaining limits. No real private sessions
-were uploaded or replayed. Framework execution, screen readers and other browser
-engines remain unchecked.
+Current combined validation and remaining evaluation limits are recorded above and in PR #104. Screen readers, physical mobile devices, other browser engines and framework execution remain unchecked.
 
 
 Phase 2 #85 invalidates version-3 caches on upgrade so TypeScript calls lacking compiler offsets are reparsed. Phase 2 #98/#99 advances this to version 5 so cached files are reparsed for page and Drizzle query facts, then reused on subsequent builds. Nearest-config and compiler directory checks use platform path containment, including Windows separators.
 
-Phase 2 #97–#100 adds multi-file edit matching, inferred Next app-router pages, direct Drizzle query links and per-file impact coverage/retry. Patch additions/deletions, whole-file writes and uncertain rename targets stay file-level; missing/malformed patch blocks do not seed symbols. Bash edits and historical source remain outside scope. The corresponding PR records combined validation; this branch does not change recording, startup or sharing.
+Phase 2 #97–#100 adds multi-file edit matching, inferred Next app-router pages, direct Drizzle query links and per-file impact coverage/retry. Patch additions/deletions, whole-file writes and uncertain rename targets stay file-level; missing/malformed patch blocks do not seed symbols. Bash edits and historical source remain outside scope. [PR #104](https://github.com/ICEQ-JO/quoli/pull/104) records combined validation; this branch does not change recording, startup or sharing.
