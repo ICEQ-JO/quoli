@@ -9,6 +9,7 @@ import { clock, compact, costKind, fileName, money, span, tokenSum, usd } from "
 import { Link, paths } from "../router.ts";
 import type { Lens, Selection } from "../state.ts";
 import { ContextCard } from "./ContextCard.tsx";
+import "./session-v2.css";
 
 /** Builds a board URL for the current project and session. */
 export type Href = (lens: Lens, selection: Selection) => string;
@@ -46,8 +47,8 @@ function Sec({
 const EXT_KIND = { mcp: "MCP", skill: "Skill", subagent: "Subagent" } as const;
 
 /**
- * The session Summary: what was asked, then what to review (#37), then what changed, ran and
- * cost. Token, context and extension detail come last.
+ * The session Summary: review-first overview. Derived attention, recorded changes and check
+ * results come before raw transcript. All evidence remains accessible.
  */
 export function Summary({
   session,
@@ -59,7 +60,6 @@ export function Summary({
   href: Href;
 }) {
   const { report } = session;
-  // The same files as the header and the Review lens; recorded edits only until those load.
   const fromGit = review?.source === "git";
   const changes: {
     path: string;
@@ -88,78 +88,112 @@ export function Summary({
   );
   const added = changes.reduce((n, c) => n + (c.added ?? 0), 0);
   const removed = changes.reduce((n, c) => n + (c.removed ?? 0), 0);
+  const failedChecks = report.commands.filter((c) => c.status === "failed").length;
   return (
     <div className="summary">
       <div className="sum-inner">
         <p className="sum-note lead">
-          Recorded summary of this session: prompts, changes, commands, cost, and context. Derived
-          review cues are labeled.
+          Recorded overview of this session. Derived review cues are labeled and are not proof that
+          the work is correct.
         </p>
-        <Sec id="sum-asked" title="What you asked" aside={session.turns.length}>
-          {session.turns.length === 0 ? (
-            <p className="faint">No prompts were recorded for this session.</p>
-          ) : (
-            <ol className="sum-prompts">
-              {session.turns.map((t, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: turns are ordered
-                <li key={i}>
-                  <span className="time">{clock(t.at)}</span>
-                  <div>
-                    <p>{t.prompt}</p>
-                    {t.reply && <Reply text={t.reply} agent={AGENT_NAMES[session.agent]} />}
-                  </div>
-                </li>
-              ))}
-            </ol>
-          )}
-        </Sec>
 
-        <Sec id="sum-review" title="What to review" aside={report.checklist.length || undefined}>
-          <p className="sum-note lead">
-            Derived — prompts for your review, not proof anything works.
-          </p>
-          {report.checklist.length === 0 ? (
-            <p className="faint">Nothing stood out. That does not mean the change is correct.</p>
-          ) : (
-            <ul className="sum-review">
-              {report.checklist.map((item) => (
-                <li key={item.id}>
-                  <p>{item.text}</p>
-                  {(item.files.length > 0 || item.toolCallIds.length > 0) && (
-                    <p className="refs">
-                      {item.files.map((f) => (
-                        <Link
-                          key={f}
-                          to={href("map", { kind: "file", id: f })}
-                          className="ref mono"
-                          title={f}
-                        >
-                          {fileName(f)}
-                        </Link>
-                      ))}
-                      {item.toolCallIds.map((id, i) => (
-                        <Link
-                          key={id}
-                          to={href("agents", { kind: "tool", id })}
-                          className="ref"
-                          title={`Open tool call ${id} in the Agents lens`}
-                        >
-                          tool call {i + 1}
-                        </Link>
-                      ))}
-                    </p>
+        <Sec id="sum-review" title="Review brief" aside={report.checklist.length || undefined}>
+          <div className="sv2-brief">
+            <div className="sv2-cta-row">
+              {changes.length > 0 ? (
+                <Link to={href("review", null)} className="btn primary">
+                  Review {changes.length} changed {changes.length === 1 ? "file" : "files"}
+                </Link>
+              ) : (
+                <span className="faint">No changed files to review.</span>
+              )}
+              <p className="sv2-cta-note">
+                {review
+                  ? fromGit
+                    ? "Changes from Git, compared to where the session began."
+                    : "Changes from recorded edits."
+                  : "Loading change details…"}
+              </p>
+            </div>
+
+            <dl className="sv2-stats" aria-label="Session overview">
+              <div className="sv2-stat">
+                <dt>Recorded changes</dt>
+                <dd>
+                  {changes.length} {changes.length === 1 ? "file" : "files"}
+                  {changes.length > 0 && (
+                    <span className="faint">
+                      {" "}
+                      · <span className="add">+{added}</span>{" "}
+                      <span className="del">−{removed}</span>
+                    </span>
                   )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {changes.length > 0 && (
-            <p className="sum-action">
-              <Link to={href("review", null)} className="btn primary">
-                Review {changes.length} changed {changes.length === 1 ? "file" : "files"}
-              </Link>
-            </p>
-          )}
+                </dd>
+              </div>
+              <div className="sv2-stat">
+                <dt>Check results</dt>
+                <dd>
+                  {report.commands.length === 0 ? (
+                    <span className="faint">No commands</span>
+                  ) : failedChecks > 0 ? (
+                    <span className="fail">
+                      {failedChecks} failed / {report.commands.length}
+                    </span>
+                  ) : (
+                    <span>{report.commands.length} recorded</span>
+                  )}
+                </dd>
+              </div>
+              <div className="sv2-stat">
+                <dt>Estimated cost</dt>
+                <dd>{money(totalCost, session.tokens)}</dd>
+              </div>
+            </dl>
+
+            <div>
+              <h3 className="sum-sub">Attention items</h3>
+              <p className="sum-note lead">
+                Derived — prompts for your review, not proof anything works.
+              </p>
+              {report.checklist.length === 0 ? (
+                <p className="faint">
+                  Nothing stood out. That does not mean the change is correct.
+                </p>
+              ) : (
+                <ul className="sum-review">
+                  {report.checklist.map((item) => (
+                    <li key={item.id}>
+                      <p>{item.text}</p>
+                      {(item.files.length > 0 || item.toolCallIds.length > 0) && (
+                        <p className="refs">
+                          {item.files.map((f) => (
+                            <Link
+                              key={f}
+                              to={href("map", { kind: "file", id: f })}
+                              className="ref mono"
+                              title={f}
+                            >
+                              {fileName(f)}
+                            </Link>
+                          ))}
+                          {item.toolCallIds.map((id, i) => (
+                            <Link
+                              key={id}
+                              to={href("agents", { kind: "tool", id })}
+                              className="ref"
+                              title={`Open tool call ${id} in the Agents lens`}
+                            >
+                              tool call {i + 1}
+                            </Link>
+                          ))}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         </Sec>
 
         {report.loops.length > 0 && (
@@ -207,7 +241,7 @@ export function Summary({
 
         <Sec
           id="sum-changed"
-          title="What changed"
+          title="Recorded changes"
           aside={
             changes.length > 0 ? (
               <>
@@ -220,98 +254,176 @@ export function Summary({
           {changes.length === 0 ? (
             <p className="faint">No files were changed.</p>
           ) : (
-            <table className="sum-table">
-              <caption className="sr-only">
-                Files changed, {fromGit ? "lines from Git" : "lines from recorded edits"}
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">File</th>
-                  <th scope="col" className="num">
-                    Lines
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {changes.map((c) => (
-                  <tr key={c.path}>
-                    <td className="ellip" title={c.path}>
-                      <Link to={href("review", { kind: "file", id: c.path })} className="path">
-                        <b>{fileName(c.path)}</b>
-                        <span className="faint">{c.path.slice(0, -fileName(c.path).length)}</span>
-                      </Link>
-                    </td>
-                    <td className="num nowrap">
-                      {c.rewrite ? (
-                        <span
-                          className="faint"
-                          title="The whole file was written; removed lines are unknown"
-                        >
-                          rewritten <span className="add">+{c.added}</span>
-                        </span>
-                      ) : c.added === null && c.removed === null ? (
-                        <span className="faint">binary</span>
-                      ) : (
-                        <>
-                          <span className="add">+{c.added ?? 0}</span>{" "}
-                          <span className="del">−{c.removed ?? 0}</span>
-                        </>
-                      )}
-                    </td>
+            <div className="sv2-bound">
+              <table className="sum-table sv2-compact-table">
+                <caption className="sr-only">
+                  Files changed, {fromGit ? "lines from Git" : "lines from recorded edits"}
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">File</th>
+                    <th scope="col" className="num">
+                      Lines
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {changes.map((c) => (
+                    <tr key={c.path}>
+                      <td className="ellip" title={c.path}>
+                        <Link to={href("review", { kind: "file", id: c.path })} className="path">
+                          <b>{fileName(c.path)}</b>
+                          <span className="faint">{c.path.slice(0, -fileName(c.path).length)}</span>
+                        </Link>
+                      </td>
+                      <td className="num nowrap">
+                        {c.rewrite ? (
+                          <span
+                            className="faint"
+                            title="The whole file was written; removed lines are unknown"
+                          >
+                            rewritten <span className="add">+{c.added}</span>
+                          </span>
+                        ) : c.added === null && c.removed === null ? (
+                          <span className="faint">binary</span>
+                        ) : (
+                          <>
+                            <span className="add">+{c.added ?? 0}</span>{" "}
+                            <span className="del">−{c.removed ?? 0}</span>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
           <p className="sum-note">
             {fromGit
-              ? "Files and lines are what differs in Git from where the session began, so they include changes the agent made through commands. Open Review to read them."
-              : "Counted from the edit inputs the agent recorded, not from Git. Open Review for the details."}
+              ? "Files and lines are what differs in Git from where the session began, so they include changes the agent made through commands. Open Changes to read them."
+              : "Counted from the edit inputs the agent recorded, not from Git. Open Changes for the details."}
           </p>
         </Sec>
 
-        <Sec id="sum-ran" title="What it ran" aside={report.commands.length || undefined}>
+        <Sec id="sum-ran" title="Check results" aside={report.commands.length || undefined}>
           {report.commands.length === 0 ? (
             <p className="faint">No commands were run.</p>
           ) : (
-            <table className="sum-table">
-              <caption className="sr-only">Commands the agent ran</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Kind</th>
-                  <th scope="col">Command</th>
-                  <th scope="col">Status</th>
-                  <th scope="col" className="num">
-                    Time
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.commands.map((c) => (
-                  <tr key={c.toolCallId}>
-                    <td className="c-kind">
-                      <span className={`kind ${c.kind}`}>{KIND_LABEL[c.kind]}</span>
-                    </td>
-                    <td className="ellip" title={c.command}>
-                      <Link
-                        to={href("agents", { kind: "tool", id: c.toolCallId })}
-                        className="mono cmd"
-                      >
-                        {c.command}
-                      </Link>
-                    </td>
-                    <td className="c-status">
-                      <span className={`st ${c.status}`}>{c.status}</span>
-                    </td>
-                    <td className="num nowrap time">{clock(c.at)}</td>
+            <div className="sv2-bound">
+              <table className="sum-table sv2-compact-table">
+                <caption className="sr-only">Commands the agent ran</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Kind</th>
+                    <th scope="col">Command</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" className="num">
+                      Time
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {report.commands.map((c) => (
+                    <tr key={c.toolCallId}>
+                      <td className="c-kind">
+                        <span className={`kind ${c.kind}`}>{KIND_LABEL[c.kind]}</span>
+                      </td>
+                      <td className="ellip" title={c.command}>
+                        <Link
+                          to={href("agents", { kind: "tool", id: c.toolCallId })}
+                          className="mono cmd"
+                        >
+                          {c.command}
+                        </Link>
+                      </td>
+                      <td className="c-status">
+                        <span className={`st ${c.status}`}>{c.status}</span>
+                      </td>
+                      <td className="num nowrap time">{clock(c.at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
+          <p className="sum-note">
+            Command status is recorded evidence, not proof that the change is correct.
+          </p>
         </Sec>
 
-        <TimeAndMoney session={session} href={href} />
+        <Sec id="sum-asked" title="Activity" aside={session.turns.length || undefined}>
+          <p className="sum-note lead">
+            Full prompts, replies, commands, and time details. Long prompts open with native
+            details.
+          </p>
+          <details className="sv2-disclosure">
+            <summary>Prompts and replies ({session.turns.length})</summary>
+            {session.turns.length === 0 ? (
+              <p className="faint">No prompts were recorded for this session.</p>
+            ) : (
+              <ol className="sum-prompts">
+                {session.turns.map((t, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: turns are ordered
+                  <li key={i}>
+                    <span className="time">{clock(t.at)}</span>
+                    <div>
+                      <Prompt text={t.prompt} />
+                      {t.reply && <Reply text={t.reply} agent={AGENT_NAMES[session.agent]} />}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </details>
+          <details className="sv2-disclosure">
+            <summary>Commands ({report.commands.length})</summary>
+            {report.commands.length === 0 ? (
+              <p className="faint">No commands were run.</p>
+            ) : (
+              <div className="sv2-bound">
+                <table className="sum-table sv2-compact-table">
+                  <caption className="sr-only">Commands the agent ran</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Kind</th>
+                      <th scope="col">Command</th>
+                      <th scope="col">Status</th>
+                      <th scope="col" className="num">
+                        Time
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.commands.map((c) => (
+                      <tr key={c.toolCallId}>
+                        <td className="c-kind">
+                          <span className={`kind ${c.kind}`}>{KIND_LABEL[c.kind]}</span>
+                        </td>
+                        <td className="ellip" title={c.command}>
+                          <Link
+                            to={href("agents", { kind: "tool", id: c.toolCallId })}
+                            className="mono cmd"
+                          >
+                            {c.command}
+                          </Link>
+                        </td>
+                        <td className="c-status">
+                          <span className={`st ${c.status}`}>{c.status}</span>
+                        </td>
+                        <td className="num nowrap time">{clock(c.at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </details>
+          <details className="sv2-disclosure">
+            <summary>Time and money details</summary>
+            <TimeAndMoney session={session} href={href} embedded />
+          </details>
+        </Sec>
 
         <Sec id="sum-cost" title="What it cost" aside={money(totalCost, session.tokens)}>
           {totalCost.unpriced.length > 0 && (
@@ -462,25 +574,33 @@ export function Summary({
 
 const TURNS_SHOWN = 12;
 
-/** First line of a prompt, for a table cell. */
 const firstLine = (text: string) =>
   text
     .split("\n")
     .map((l) => l.trim())
     .find(Boolean) ?? "(empty prompt)";
 
-/**
- * Per-prompt time, calls, failures, tokens and cost, and the slowest calls. Tokens and cost are
- * attributed to a prompt by the time each model request was reported, so they are derived.
- */
-function TimeAndMoney({ session, href }: { session: SessionDetail; href: Href }) {
+function TimeAndMoney({
+  session,
+  href,
+  embedded,
+}: {
+  session: SessionDetail;
+  href: Href;
+  embedded?: boolean;
+}) {
   const { turns, slowest } = session.report;
   const [all, setAll] = useState(false);
-  if (!turns.length && !slowest.length) return null;
+  if (!turns.length && !slowest.length) {
+    return embedded ? (
+      <p id="sum-time" className="faint">
+        No time or usage details were recorded.
+      </p>
+    ) : null;
+  }
   const total = turns.reduce((n, t) => n + t.ms, 0);
   const longest = Math.max(1, ...turns.map((t) => t.ms));
   const priced = turns.filter((t) => t.cost.usd !== null);
-  // Marking the top three only means something when there are more than three prompts.
   const costliest = new Set(
     [...(turns.length > 3 ? priced : [])]
       .sort((a, b) => (b.cost.usd ?? 0) - (a.cost.usd ?? 0))
@@ -490,16 +610,8 @@ function TimeAndMoney({ session, href }: { session: SessionDetail; href: Href })
   );
   const calls = new Map(session.toolCalls.map((c) => [c.id, c]));
   const shown = all ? turns : turns.slice(0, TURNS_SHOWN);
-  return (
-    <Sec
-      id="sum-time"
-      title="Where the time and money went"
-      aside={
-        total > 0
-          ? `${span(total)} across ${turns.length} ${turns.length === 1 ? "prompt" : "prompts"}`
-          : undefined
-      }
-    >
+  const content = (
+    <>
       {turns.length > 0 && (
         <>
           <table className="sum-table sum-turns">
@@ -622,7 +734,48 @@ function TimeAndMoney({ session, href }: { session: SessionDetail; href: Href })
           </ol>
         </>
       )}
+    </>
+  );
+  if (embedded) {
+    return (
+      <div id="sum-time">
+        <h3 className="sum-sub" style={{ marginTop: 0 }}>
+          Where the time and money went
+          {total > 0 && (
+            <span className="faint">
+              {" "}
+              · {span(total)} across {turns.length} {turns.length === 1 ? "prompt" : "prompts"}
+            </span>
+          )}
+        </h3>
+        {content}
+      </div>
+    );
+  }
+  return (
+    <Sec
+      id="sum-time"
+      title="Where the time and money went"
+      aside={
+        total > 0
+          ? `${span(total)} across ${turns.length} ${turns.length === 1 ? "prompt" : "prompts"}`
+          : undefined
+      }
+    >
+      {content}
     </Sec>
+  );
+}
+
+/** A recorded prompt. Long prompts collapse with native details. */
+function Prompt({ text }: { text: string }) {
+  const long = text.length > 280 || text.split("\n").length > 4;
+  if (!long) return <p className="sv2-prompt-text">{text}</p>;
+  return (
+    <details className="sv2-prompt-details">
+      <summary className="sv2-prompt-text">{firstLine(text)}</summary>
+      <p className="sv2-prompt-text">{text}</p>
+    </details>
   );
 }
 

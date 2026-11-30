@@ -143,3 +143,22 @@
 .reach-filelist li {
   padding: 2px 0;
 }
+
+.reach-disclosure {
+  margin-top: 6px;
+}
+
+.reach-disclosure > summary {
+  cursor: pointer;
+  padding: 6px 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.reach-disclosure > summary:hover {
+  color: var(--text);
+}
+
+.reach-disclosure[open] > summary {
+  margin-bottom: 4px;
+}

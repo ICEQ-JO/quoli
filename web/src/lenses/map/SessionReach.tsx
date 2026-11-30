@@ -210,20 +210,26 @@ export function SessionReach({
       id
     );
   };
+  const coverageCount =
+    impact.wholeFiles.length +
+    impact.noAddedTextFiles.length +
+    impact.readFailedFiles.length +
+    impact.overCapFiles.length +
+    impact.noMatchFiles.length;
   return (
     // biome-ignore lint/a11y/noNoninteractiveTabindex: bounded scroll region needs keyboard access
     <section className="session-reach" aria-label="Impact and reach for this session" tabIndex={0}>
       <div className="reach-heading">
         <h3>
           What this session reaches{" "}
-          <small>Derived from current source (recorded edits matched to files on disk)</small>
+          <small>Derived from current source; not proof of runtime impact or correctness.</small>
         </h3>
-        <label>
-          Within{" "}
+        <label title="How many connection steps to follow in static code relationships.">
+          Connection steps{" "}
           <select value={hops} onChange={(e) => setHops(Number(e.target.value))}>
             {[1, 2, 3, 4, 5].map((n) => (
               <option key={n} value={n}>
-                {n} {n === 1 ? "hop" : "hops"}
+                {n}
               </option>
             ))}
           </select>
@@ -254,29 +260,35 @@ export function SessionReach({
                   <strong>{edits.symbols.size}</strong> matched{" "}
                   {edits.symbols.size === 1 ? "symbol" : "symbols"} from{" "}
                   <strong>{impact.matchedFiles}</strong>{" "}
-                  {impact.matchedFiles === 1 ? "file" : "files"} with matched edit text · reaches{" "}
+                  {impact.matchedFiles === 1 ? "file" : "files"} · reaches{" "}
                   {plural(reach.callers, "caller")}, {plural(reach.routes, "route")},{" "}
                   {plural(reach.components, "component")}, {plural(reach.tables, "table")},{" "}
                   {plural(reach.tests, "test file")}.
                 </p>
-                <p className="reach-note">
-                  Reach follows resolved static relationships in current source. This is not proof
-                  of runtime impact, a test run, or exclusive authorship.
-                </p>
                 {edits.symbols.size === 0 && impact.matchedFiles === 0 && (
                   <p className="reach-note reach-note--strong">
-                    No symbols matched from edit text yet — possible impact may still exist (see
-                    file notes below).
+                    No symbols matched from edit text yet. Possible impact may still exist; see
+                    coverage details.
                   </p>
                 )}
-                <section className="reach-breakdown" aria-label="Edit coverage breakdown">
+
+                <details className="reach-disclosure">
+                  <summary>
+                    Evidence and coverage{coverageCount > 0 ? ` (${coverageCount} file notes)` : ""}
+                  </summary>
+                  <p className="reach-note">
+                    Reach follows resolved static relationships in current source. This is not proof
+                    of runtime impact, a test run, or exclusive authorship.
+                  </p>
+                  <p className="reach-note">
+                    Connection steps means how many static relationship edges to follow from a
+                    matched symbol. More steps show broader possible reach, not stronger certainty.
+                  </p>
                   {impact.wholeFiles.length > 0 && (
                     <div className="reach-note">
-                      <strong>
-                        File-level only changes (whole file, deletions, or uncertain rename/move):
-                      </strong>{" "}
-                      {impact.wholeFiles.length} {impact.wholeFiles.length === 1 ? "file" : "files"}{" "}
-                      — symbol reach not attributed from this evidence.
+                      <strong>File-level only changes:</strong> {impact.wholeFiles.length}{" "}
+                      {impact.wholeFiles.length === 1 ? "file" : "files"} (whole file, deletions, or
+                      uncertain rename/move) — symbol reach not attributed from this evidence.
                       <FileList
                         files={impact.wholeFiles}
                         projectId={projectId}
@@ -287,8 +299,7 @@ export function SessionReach({
                   {impact.noAddedTextFiles.length > 0 && (
                     <div className="reach-note">
                       <strong>No added text to match:</strong> {impact.noAddedTextFiles.length}{" "}
-                      {impact.noAddedTextFiles.length === 1 ? "file" : "files"} (e.g. deletions or
-                      empty edits) — cannot match symbols from recorded text.
+                      {impact.noAddedTextFiles.length === 1 ? "file" : "files"}.
                       <FileList
                         files={impact.noAddedTextFiles}
                         projectId={projectId}
@@ -299,8 +310,7 @@ export function SessionReach({
                   {impact.readFailedFiles.length > 0 && (
                     <div className="reach-note">
                       <strong>Couldn’t read current file:</strong> {impact.readFailedFiles.length}{" "}
-                      {impact.readFailedFiles.length === 1 ? "file" : "files"} — source may be
-                      missing, moved, or unreadable on disk.{" "}
+                      {impact.readFailedFiles.length === 1 ? "file" : "files"}.{" "}
                       <button type="button" className="btn btn--inline" onClick={retrySource}>
                         Retry loading source files
                       </button>
@@ -328,7 +338,7 @@ export function SessionReach({
                       <strong>No symbol match in current source:</strong>{" "}
                       {impact.noMatchFiles.length}{" "}
                       {impact.noMatchFiles.length === 1 ? "file" : "files"} — edit text not found
-                      uniquely (moved, changed again, or ambiguous).
+                      uniquely.
                       <FileList
                         files={impact.noMatchFiles}
                         projectId={projectId}
@@ -336,18 +346,19 @@ export function SessionReach({
                       />
                     </div>
                   )}
-                </section>
+                  {(graphState.building ||
+                    graphState.graph?.truncated ||
+                    (graphState.graph?.stats.skipped ?? 0) > 0) && (
+                    <p className="reach-note">
+                      The code index is rebuilding or skipped some source; reach may be partial.
+                    </p>
+                  )}
+                </details>
               </>
             )}
-            {(graphState.building ||
-              graphState.graph?.truncated ||
-              (graphState.graph?.stats.skipped ?? 0) > 0) && (
-              <p className="reach-note">
-                The code index is rebuilding or skipped some source; reach may be partial.
-              </p>
-            )}
+
             {edits.symbols.size > 0 && (
-              <details>
+              <details className="reach-disclosure">
                 <summary>Inspect matched symbols and reach paths</summary>
                 <ul>
                   {[...edits.symbols].slice(0, EXPLORATION_LIMIT).map((id) => (
@@ -362,8 +373,8 @@ export function SessionReach({
                     <li key={id}>
                       {link(id)}{" "}
                       <span className="reach-evidence">
-                        {step.hops} {step.hops === 1 ? "hop" : "hops"} · {step.edge.kind} · via{" "}
-                        {link(step.via)}
+                        {step.hops} {step.hops === 1 ? "connection step" : "connection steps"} ·{" "}
+                        {step.edge.kind} · via {link(step.via)}
                         {step.edge.file
                           ? ` · evidence ${step.edge.file}:${step.edge.line ?? "?"}`
                           : ""}
