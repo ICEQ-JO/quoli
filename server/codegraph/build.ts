@@ -100,16 +100,6 @@ function dirtyPaths(root: string): Set<string> {
   return out;
 }
 
-/** Old cached facts missing call offsets break TS compiler resolution; drop them conservatively. */
-function factsCompatible(f: FileFacts): boolean {
-  if (f.lang === "typescript" || f.lang === "tsx") {
-    for (const c of f.calls) {
-      if ((c.kind === "call" || c.kind === "new") && typeof c.offset !== "number") return false;
-    }
-  }
-  return true;
-}
-
 let ready: Promise<void> | null = null;
 const languages = new Map<Lang, Language>();
 
@@ -241,7 +231,7 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
       continue; // listed but deleted in the working tree
     }
     const hit = previous?.files[path];
-    if (hit && hit.sig === sig && factsCompatible(hit.facts)) {
+    if (hit && hit.sig === sig) {
       next.files[path] = hit;
       facts.push(hit.facts);
       cached++;

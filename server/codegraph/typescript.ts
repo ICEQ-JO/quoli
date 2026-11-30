@@ -1,4 +1,4 @@
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import ts from "typescript-compiler";
 import type { CodeEdge } from "../../shared/model.ts";
 import type { FileFacts } from "./extract.ts";
@@ -27,7 +27,8 @@ export function typescriptCalls(
           if (basename(p) !== "tsconfig.json") return false;
           const dir = dirname(p);
           const rel = relative(dir, abs);
-          return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+          if (rel === ".." || rel.startsWith(`..${sep}`)) return false;
+          return !isAbsolute(rel);
         })
         .sort((a, b) => b.length - a.length)[0] ?? "";
     groups.set(config, [...(groups.get(config) ?? []), f]);
@@ -65,7 +66,8 @@ export function typescriptCalls(
       const rp = resolve(p);
       return [...sources.keys()].some((s) => {
         const rel = relative(rp, s);
-        return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+        if (rel === ".." || rel.startsWith(`..${sep}`)) return false;
+        return !isAbsolute(rel);
       });
     };
     host.getDirectories = () => [];
