@@ -112,6 +112,41 @@
 .board-navigation .project-lens-start {
   margin-left: 12px;
 }
+.board-session-context {
+  grid-area: head;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.board-session-context > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+}
+.board-session-context > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1px solid var(--muted);
+  border-bottom: 1px solid var(--muted);
+  transform: rotate(-45deg);
+  flex: none;
+}
+.board-session-context[open] > summary::before {
+  transform: rotate(45deg);
+}
+.board-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-session-context .session-head {
+  border-bottom: 0;
+}
 .sessions-page .filters {
   padding: 14px 0 18px;
   border-block: 1px solid var(--line);

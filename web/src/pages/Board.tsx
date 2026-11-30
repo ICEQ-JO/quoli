@@ -359,7 +359,7 @@ export function BoardPage({
               </>
             )}
             {LENSES.map((l, i) =>
-              !sessionId && (sessionOnly(l.id) || l.id === "agents") ? null : (
+              !sessionId && sessionOnly(l.id) ? null : (
                 <button
                   type="button"
                   role="tab"
