@@ -312,3 +312,5 @@ files, skipped source and index bounds remain explicit. No evidence persistence,
 cloud sharing, ingestion or dependency changes were added. Details and limitations:
 [code-journey.md](code-journey.md#session-reach-phase-2-1).
 
+
+Phase 1.5 #93 keeps Infra card positions in browser-local storage per project. Reset layout clears only the current project's saved coordinates and refits the existing measured automatic layout; it does not alter services or recorded evidence. A keyed project view prevents positions and measurements from crossing projects. Malformed/non-finite coordinates and unavailable browser storage fall back safely to the automatic layout. Effective schema and deployed-version flags remain outside this increment.
