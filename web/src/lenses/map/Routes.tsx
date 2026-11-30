@@ -48,7 +48,7 @@ export function Routes({
         <table>
           <thead>
             <tr>
-              <th scope="col">Method / path</th>
+              <th scope="col">Route / page</th>
               <th scope="col">Framework</th>
               <th scope="col">Source</th>
               <th scope="col">Resolution</th>
@@ -59,7 +59,7 @@ export function Routes({
               <tr key={r.id} aria-selected={selected === r.id}>
                 <td>
                   <button type="button" className="cx-source-link mono" onClick={() => pick(r.id)}>
-                    {r.method} {r.path}
+                    {r.surface === "page" ? `Page ${r.path}` : `${r.method} ${r.path}`}
                   </button>
                 </td>
                 <td>

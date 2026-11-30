@@ -332,9 +332,13 @@ export function ReviewLens(p: Props) {
       if (e.key === "j") move(k.index + 1);
       else if (e.key === "k") move(k.index - 1);
       else if (e.key === "x" && k.current) toggle(k.current.path);
-      else if (e.key === "Enter" && k.current && (e.target as HTMLElement).tagName !== "BUTTON") {
+      else if (e.key === "Enter" && k.current) {
+        const target = e.target as HTMLElement;
+        if (target.closest('a, button, summary, [role="button"], [role="link"]')) return;
         detail.current?.scrollIntoView({ block: "nearest" });
         detail.current?.focus();
+        e.preventDefault();
+        return;
       } else return;
       e.preventDefault();
     };

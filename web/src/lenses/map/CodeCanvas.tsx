@@ -29,7 +29,9 @@ export function describeNode(idx: GraphIndex, id: string) {
       n.type === "symbol"
         ? n.symbol.qualifiedName
         : n.type === "route"
-          ? `${n.route.method} ${n.route.path}`
+          ? n.route.surface === "page"
+            ? `Page ${n.route.path}`
+            : `${n.route.method} ${n.route.path}`
           : n.table.name,
     file: fileOfNode(n),
     line:

@@ -54,14 +54,15 @@ export function searchGraph(graph: CodeGraph, raw: string, limit = 24): GraphHit
     );
   }
   for (const r of graph.routes ?? []) {
+    const label = r.surface === "page" ? `Page ${r.path}` : `${r.method} ${r.path}`;
     add(
       {
         group: "Routes",
         kind: "route",
         id: r.id,
-        label: `${r.method} ${r.path}`,
+        label,
         detail: `${r.framework} · ${r.file}:${r.line}`,
-        score: Math.max(matchScore(`${r.method} ${r.path}`, q), matchScore(r.path, q)),
+        score: Math.max(matchScore(label, q), matchScore(r.path, q)),
       },
       10,
     );

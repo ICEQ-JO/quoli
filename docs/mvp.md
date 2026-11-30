@@ -173,7 +173,7 @@ Status: **in progress (partial on main)**. Source: local design/value audit (202
 
 **Reliability prerequisites:** PR #89 (#86) redacts notes before truncation and isolates recorder tests; PR #90 (#85) invalidates incompatible graph caches and fixes Windows paths. These changes are included in 0.3.10.
 
-**Next roadmap increments:** #97 expands multi-file edit evidence, #98 adds bounded Next page-route discovery, #99 adds explicit Drizzle query links, and #100 makes impact coverage clearer. Umbrella issues #1–#3 remain open; #4's original language/compiler scope is complete. Human comprehension testing remains outstanding.
+**Roadmap increments in review ([PR #104](https://github.com/ICEQ-JO/quoli/pull/104), not released):** #97 expands multi-file edit evidence, #98 adds bounded Next page-route discovery, #99 adds explicit Drizzle query links, and #100 makes impact coverage clearer with per-file notes and source retries. Umbrella issues #1–#3 remain open; #4's original language/compiler scope is complete. Human comprehension testing remains outstanding.
 
 Split remaining work into concrete GitHub issues before implementation; each issue names the phase/track it advances and stays M-sized or smaller.
 

@@ -47,7 +47,7 @@ Microsoft's pinned `@typescript/typescript6` compatibility compiler is bundled u
 the `typescript-compiler` alias because TypeScript 7 exposes no stable compiler API;
 the project's TypeScript 7 checks are unchanged. See the
 [official compiler API guide](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API).
-Version-4 facts caches invalidate older extraction results and retain offsets/names,
+Version-5 facts caches invalidate older extraction results and retain offsets/names,
 never source text. Compiler call resolution reruns on cached facts so config and
 dependency changes cannot leave stale calls. Fixture checks live in
 `tests/fixtures/languages/` and `tests/codegraph.test.ts`.
@@ -56,7 +56,7 @@ dependency changes cannot leave stale calls. Fixture checks live in
 | --- | --- | --- |
 | Express, Hono | Direct ESM constructor imports, literal HTTP registrations, named/imported and inline handlers, direct router mounts | Dynamic paths, complex registration chains and re-exported mounts unresolved or skipped |
 | Fastify | Direct default/named ESM factory imports, shorthand HTTP methods, object `route({ method, url/path, handler })` with literal method strings/arrays | Plugin prefixes and encapsulation not resolved |
-| Next.js | Named HTTP function/arrow exports in `app/**/route.ts` or `.js`, including `src/app`; groups removed, bracket segments preserved | Framework/path **inferred from file convention**, labelled and dashed on Explore; pages API, re-exports, parallel/private/intercepting routes, rewrites and global config skipped |
+| Next.js | Named HTTP function/arrow exports in `app/**/route.ts` or `.js`; default-exported `page.tsx/jsx/ts/js` entries, including `src/app`; route groups removed, dynamic segments preserved | Framework/path **inferred from file convention**; pages labelled Page. Resolvable defaults/local identifiers link to handlers; dynamic/source re-exports stay unresolved. Pages Router, parallel/private/intercepting segments, layouts, rewrites and global config skipped |
 | FastAPI, Flask | Direct constructor imports/aliases and literal decorators, explicit method lists | Python mounts and generated default methods not expanded |
 | Django routes | Direct `django.urls.path` imports/aliases in `urlpatterns`, function views and `as_view()` declarations | Method shown as ALL (not method analysis); include/project prefix and class handler unresolved; `re_path` and includes skipped |
 | gin, chi | Direct imported factories, direct HTTP methods, named/inline handlers; gin `Group` prefixes | Callback chi Route/Group, injected routers and cross-function setup not discovered |
@@ -80,7 +80,7 @@ SQL discovery also reads literal database `exec`, `prepare`, `query` or `execute
 arguments. Literal SQL references link reads/writes to a uniquely declared physical
 table; model identifiers with unknown physical names never become SQL query targets.
 Duplicate declarations stay unlinked; dynamic SQL and queries starting with `WITH`
-are skipped. ORM query-builder access edges are not inferred. Column metadata
+are skipped. Direct Drizzle `select().from(table)` and `insert/update/delete(table)` add read/write edges only for a proven top-level `drizzle()` client (or direct exported client import) and an unambiguous declared table binding. Import aliases and physical table names are retained; shadowed/unknown bindings, wrappers, namespace table access and re-export chains remain unresolved. Column metadata
 describes the declaration, not the live database.
 
 Source files and schema files (`.sql`/`.prisma` combined) each have a 5,000-file scan
@@ -92,7 +92,7 @@ relationship between visible nodes is retained, including cycles and cross-links
 The graph describes current source; successful calls do not prove execution of a
 feature or exclusive file authorship.
 
-All analysis stays local. The version-4 facts cache stores identifiers and source
+All analysis stays local. The version-5 facts cache stores identifiers and source
 locations, never literal SQL values, schema defaults or complete statements.
 Resolution copies declarations so cached model names survive physical-name changes.
 No new dependency, paid API, cloud call or source execution was added.
@@ -112,7 +112,7 @@ With a person unfamiliar with the repository, ask them to find where an order en
 
 ## Validation
 
-Engine and map regression tests cover route-to-data paths, aliases/mounts, negative SQL cases, cache privacy, nested calls, repository symlink boundaries, stable positions, cycles and cross-links. Local full suite: 232/233 pass; the disconnect-status assertion at `tests/app.test.ts:82` fails here and on unchanged main (`receiving` instead of `not_connected`). Typecheck, lint, production build and browser results are recorded in the pull request. Browser checks use only the local synthetic demo. No real private sessions were uploaded or replayed.
+Engine and map regressions cover route-to-data paths, aliases/mounts, negative SQL/ORM cases, cache privacy and upgrades, nested calls, repository symlink boundaries, stable positions, cycles and cross-links. The integrated #97–#100 suite passes 327/327 tests; typecheck, lint and production build pass. [PR #104](https://github.com/ICEQ-JO/quoli/pull/104) records the final head, platform CI and synthetic Chromium checks. No real private sessions were uploaded or replayed.
 
 
 ## Session reach (Phase 2, #1)
@@ -128,15 +128,14 @@ expansion then work as usual. Lists show up to 120 matched and 120 reached nodes
 summary counts include the full bounded traversal. Leaving the lens resets the
 hop choice to two; the hop choice and expanded map are not saved in the URL.
 
-Reach is **derived from current source**. Successful recorded replacements seed
+Reach is **derived from current source**. Successful snake/camel-case replacements, replacement lists (including normalized Pi edits), and multi-file Codex patch update hunks seed
 it only when the new text has a unique match inside an indexed symbol. At most
 24 files with replacement text are read locally. The match is not exclusive
 session authorship: replacement context may include unchanged lines. Whole-file
 writes, pure deletions, ambiguous/replaced text, unavailable source and unsupported
 edit formats cannot reliably seed symbols. File activity still comes from recorded
 calls. Review uses the full session; Code filters the seed edits by the replay
-cursor while the code graph and source remain current. Source-read failures leave
-files unmatched; they do not imply no impact.
+cursor while the code graph and source remain current. The coverage panel distinguishes file-level changes, missing added text, source-read failures, the 24-file cap and unmatched current text. Expand each file list to open its Map source; retry failed source reads without rebuilding the graph. These states do not imply no impact.
 
 Each hop follows a resolved incoming call or route-handler edge. Query tables
 attach from a matched/reached symbol if that query fits inside the same hop limit;
@@ -165,13 +164,9 @@ and real-session evaluation remain outstanding.
 Engine/Map regression tests cover recognized frameworks/ORMs, route-to-data paths,
 aliases/mounts, negative cases, composite SQL keys, schema cache privacy, mapped-name
 changes, repository symlink boundaries, stable positions, cycles and cross-links.
-Focused engine/Map suite: 29/29. Local full suite: 258/259; the disconnect-status
-assertion at `tests/app.test.ts:82` also fails on unchanged main (`receiving` instead
-of `not_connected`). Typecheck, lint and production build pass. Chromium checks on
-the synthetic demo cover route selection/source, declared ER edges and desktop/mobile
-layouts; the PR records exact results and remaining limits. No real private sessions
-were uploaded or replayed. Framework execution, screen readers and other browser
-engines remain unchecked.
+Current combined validation and remaining evaluation limits are recorded above and in PR #104. Screen readers, physical mobile devices, other browser engines and framework execution remain unchecked.
 
 
-Phase 2 #85 invalidates version-3 caches on upgrade so TypeScript calls lacking compiler offsets are reparsed. Valid version-4 facts are reused on subsequent builds. Nearest-config and compiler directory checks use platform path containment, including Windows separators.
+Phase 2 #85 invalidates version-3 caches on upgrade so TypeScript calls lacking compiler offsets are reparsed. Phase 2 #98/#99 advances this to version 5 so cached files are reparsed for page and Drizzle query facts, then reused on subsequent builds. Nearest-config and compiler directory checks use platform path containment, including Windows separators.
+
+Phase 2 #97–#100 adds multi-file edit matching, inferred Next app-router pages, direct Drizzle query links and per-file impact coverage/retry. Patch additions/deletions, whole-file writes and uncertain rename targets stay file-level; missing/malformed patch blocks do not seed symbols. Bash edits and historical source remain outside scope. [PR #104](https://github.com/ICEQ-JO/quoli/pull/104) records combined validation; this branch does not change recording, startup or sharing.
