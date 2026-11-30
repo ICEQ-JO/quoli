@@ -113,6 +113,9 @@
   outline: 2px solid var(--text-2);
   outline-offset: 2px;
 }
+.reach-panel-body:focus-visible {
+  outline-offset: -2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .session-reach * {
     scroll-behavior: auto;
@@ -166,7 +169,7 @@
   font-size: 11px;
   font-weight: 400;
 }
-.reach-panel[open] {
+.reach-panel[open] .reach-panel-body {
   max-height: 35vh;
   overflow: auto;
 }

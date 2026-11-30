@@ -208,19 +208,6 @@
     margin: 0;
     flex-wrap: nowrap;
   }
-  .nav-connection {
-    margin: 0;
-    padding: 0;
-    border: 0;
-    align-self: center;
-  }
-  .nav-connection .nav-scope {
-    max-width: 160px;
-  }
-  .nav-connection > summary {
-    min-height: 44px;
-    align-content: center;
-  }
   .nav > .nav-list:not(.nav-bottom):not(.nav-projects) {
     flex-wrap: nowrap;
     justify-content: space-between;
@@ -231,9 +218,46 @@
     gap: 6px;
   }
   .nav-section,
-  .nav-projects,
-  .nav-connection {
+  .nav-projects {
     display: none;
+  }
+  .nav-connection {
+    display: block;
+    position: absolute;
+    top: 4px;
+    right: 106px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    z-index: 20;
+  }
+  .nav-connection > summary {
+    min-height: 44px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+  .nav-connection .nav-scope {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    top: auto;
+    right: 50%;
+    transform: translateX(50%);
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 12px;
+    width: min(280px, calc(100vw - 24px));
+    min-width: 0;
+    background: var(--panel, var(--bg));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
   }
   .nav .nav-bottom {
     position: absolute;
