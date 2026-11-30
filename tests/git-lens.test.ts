@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { attachSessions, gitState, parseLimit, reportedCommits } from "../server/gitstate.ts";
 import type { Commit } from "../shared/model.ts";
 import { assignLanes } from "../web/src/lenses/git/lanes.ts";
-import { recordedSessionCommits } from "../web/src/lenses/git/session.ts";
+import { commitRowTop, recordedSessionCommits } from "../web/src/lenses/git/session.ts";
 
 const c = (sha: string, ...parents: string[]) => ({ sha, parents });
 
@@ -134,4 +134,11 @@ test("session context: recorded commits stay in git order and never invent attri
   );
   assert.deepEqual(recordedSessionCommits(git, "missing"), []);
   assert.deepEqual(recordedSessionCommits(null, "s1"), []);
+});
+
+test("commit reveal: off-screen commit returns virtualized row top", () => {
+  const commits = [{ sha: "c0" }, { sha: "c1" }, { sha: "c2" }, { sha: "c3" }];
+  assert.equal(commitRowTop(commits, "c3", 0, 28), 84);
+  assert.equal(commitRowTop(commits, "c3", 1, 28), 112); // worktree lead row shifts commits down
+  assert.equal(commitRowTop(commits, "missing", 1, 28), null);
 });

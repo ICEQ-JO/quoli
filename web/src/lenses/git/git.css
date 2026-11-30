@@ -437,16 +437,34 @@
 
 .g-entry {
   flex: none;
-  padding: 12px 16px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--panel) 92%, var(--bg));
 }
 
-.g-entry-head {
+.g-entry-compact {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.g-entry-summary {
+  display: flex;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 8px;
+  min-width: 0;
+}
+
+.g-entry-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
 }
 
 .g-kicker {
@@ -456,62 +474,14 @@
   letter-spacing: 0.04em;
 }
 
-.g-entry-title {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: 600;
-}
-
-.g-entry-copy {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  line-height: 1.45;
-  max-width: 72ch;
-}
-
-.g-entry-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.g-entry-card {
-  min-width: 0;
-  padding: 10px 12px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.g-entry-wide {
-  grid-column: span 1;
-}
-
-.g-card-label {
-  display: block;
-  font: var(--fs-xs) var(--mono);
-  color: var(--muted);
-  margin-bottom: 4px;
-}
-
-.g-card-value {
-  font-size: var(--fs-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.g-card-copy {
-  margin: 6px 0 0;
-  font-size: var(--fs-sm);
-  color: var(--muted);
-  line-height: 1.45;
+.g-entry-sep {
+  color: var(--faint);
 }
 
 .g-entry-action {
-  margin-top: 8px;
-  padding: 4px 10px;
+  flex: none;
+  margin-left: auto;
+  padding: 3px 8px;
   font: var(--fs-xs) var(--mono);
   color: var(--text);
   background: var(--bg);
@@ -527,15 +497,49 @@
   outline-offset: 1px;
 }
 
+.g-entry-details {
+  min-width: 0;
+}
+
+.g-entry-more {
+  width: fit-content;
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.g-entry-more:hover,
+.g-entry-more:focus-visible {
+  color: var(--text);
+}
+
+.g-entry-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.g-card-label {
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+}
+
+.g-card-copy {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  line-height: 1.45;
+  max-width: 72ch;
+}
+
 .g-entry-commits {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 2px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 168px;
-  overflow: auto;
 }
 
 .g-entry-commit {
@@ -544,7 +548,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
-  padding: 5px 8px;
+  padding: 4px 8px;
   font: var(--fs-sm) var(--sans);
   color: var(--text);
   text-align: left;
@@ -582,12 +586,15 @@
   font-size: var(--fs-xs);
 }
 
-@container (max-width: 920px) {
-  .g-entry-grid {
-    grid-template-columns: 1fr;
+@container (max-width: 560px) {
+  .g-entry-summary {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
   }
-  .g-entry-wide {
-    grid-column: auto;
+
+  .g-entry-action {
+    margin-left: 0;
   }
 }
 
