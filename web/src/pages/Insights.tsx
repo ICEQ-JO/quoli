@@ -25,7 +25,7 @@ const short = (date: string) => dayLabel(date, { month: "short", day: "numeric" 
 const long = (date: string) => dayLabel(date, { weekday: "short", month: "short", day: "numeric" });
 
 /** Is this getting better or worse? Trends across sessions, each day linked to its sessions. */
-export function InsightsPage() {
+export function SessionTrendsView() {
   const { days, project, agent, model, set } = useAnalysis();
   const [projects] = useData("projects", api.projects);
   const [report, refresh, error] = useData(`insights:${days}:${project}:${agent}:${model}`, () =>
@@ -40,7 +40,7 @@ export function InsightsPage() {
   return (
     <div className="page wide">
       <PageHead
-        title="Insights"
+        title="Usage"
         actions={
           <>
             <label className="sr-only" htmlFor="i-p">
@@ -684,4 +684,9 @@ function DayTable({ days, open }: { days: Day[]; open: (date: string) => string 
       </section>
     </details>
   );
+}
+
+/** Compatibility: /insights bookmarks redirect in App; keep export for direct imports. */
+export function InsightsPage() {
+  return <SessionTrendsView />;
 }
