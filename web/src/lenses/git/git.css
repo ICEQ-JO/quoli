@@ -11,6 +11,130 @@
   margin: 48px auto;
   color: var(--muted);
 }
+.git-v2 .g-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(270px, 0.85fr);
+  flex: 1;
+  min-height: 0;
+}
+.g-history-pane {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+.g-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.g-history-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.g-history-head p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.g-detail-pane {
+  min-width: 0;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  padding: 20px;
+}
+.g-detail-subject,
+.g-detail-empty h3 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.g-detail-meta {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.g-detail-facts {
+  display: grid;
+  gap: 18px;
+  margin: 24px 0;
+  font-size: 12px;
+}
+.g-detail-facts dt {
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.g-detail-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.g-detail-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.g-detail-files h4 {
+  font-size: 13px;
+  margin: 20px 0 10px;
+}
+.g-file-link {
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.g-file-link:hover {
+  text-decoration: underline;
+}
+.g-detail-empty p,
+.g-muted {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 45ch;
+}
+.git-v2 .g-legend {
+  position: static;
+  flex: none;
+  max-width: none;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  font-size: 10px;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+@container (max-width: 720px) {
+  .git-v2 .g-layout {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .g-detail-pane {
+    order: 0;
+    border-left: 0;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    max-height: 45cqh;
+    padding: 16px;
+  }
+  .g-detail-pane:has(.g-detail-empty) {
+    display: none;
+  }
+  .g-history-pane {
+    order: 1;
+    flex: 1;
+    min-height: 230px;
+  }
+  .g-detail-facts {
+    margin: 14px 0;
+    gap: 12px;
+  }
+}
 
 .g-branches {
   position: relative;

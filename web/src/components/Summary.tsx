@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   AGENT_NAMES,
   type CommandRun,
@@ -30,8 +30,8 @@ function Sec({
 }: {
   id: string;
   title: string;
-  aside?: React.ReactNode;
-  children: React.ReactNode;
+  aside?: ReactNode;
+  children: ReactNode;
 }) {
   return (
     <section className="sum-sec" aria-labelledby={`${id}-h`} id={id}>
@@ -47,8 +47,8 @@ function Sec({
 const EXT_KIND = { mcp: "MCP", skill: "Skill", subagent: "Subagent" } as const;
 
 /**
- * The session Summary: review-first overview. Derived attention, recorded changes and check
- * results come before raw transcript. All evidence remains accessible.
+ * Review-first session overview. Brief, attention and check results come before long transcript;
+ * secondary detail stays accessible in disclosures.
  */
 export function Summary({
   session,
@@ -90,14 +90,13 @@ export function Summary({
   const removed = changes.reduce((n, c) => n + (c.removed ?? 0), 0);
   const checks = report.commands.filter((c) => c.kind !== "other");
   const failedChecks = checks.filter((c) => c.status === "failed").length;
+  const checkKinds = (["test", "build", "lint", "typecheck"] as const).filter((k) =>
+    checks.some((c) => c.kind === k),
+  );
+
   return (
     <div className="summary">
       <div className="sum-inner">
-        <p className="sum-note lead">
-          Recorded overview of this session. Derived review cues are labeled and are not proof that
-          the work is correct.
-        </p>
-
         <Sec id="sum-review" title="Review brief" aside={report.checklist.length || undefined}>
           <div className="sv2-brief">
             {session.turns[0] && (
@@ -156,9 +155,7 @@ export function Summary({
 
             <div>
               <h3 className="sum-sub">Attention items</h3>
-              <p className="sum-note lead">
-                Derived — prompts for your review, not proof anything works.
-              </p>
+              <p className="sum-note lead">Derived from recorded activity.</p>
               {report.checklist.length === 0 ? (
                 <p className="faint">
                   Nothing stood out. That does not mean the change is correct.
@@ -195,6 +192,67 @@ export function Summary({
                     </li>
                   ))}
                 </ul>
+              )}
+            </div>
+
+            <div>
+              <h3 className="sum-sub">Check results</h3>
+              <p className="sum-note lead">Recorded command results.</p>
+              {checks.length === 0 ? (
+                <p className="faint">No test, build, lint or typecheck commands recorded.</p>
+              ) : (
+                <>
+                  <p className="sv2-check-kinds">
+                    {checkKinds.map((k) => {
+                      const n = checks.filter((c) => c.kind === k).length;
+                      const fail = checks.filter(
+                        (c) => c.kind === k && c.status === "failed",
+                      ).length;
+                      return (
+                        <span key={k} className={`kind ${k}`}>
+                          {KIND_LABEL[k]} {n}
+                          {fail > 0 ? <span className="fail"> · {fail} failed</span> : ""}
+                        </span>
+                      );
+                    })}
+                  </p>
+                  <div className="sv2-bound">
+                    <table className="sum-table sv2-compact-table">
+                      <caption className="sr-only">Recorded checks</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Kind</th>
+                          <th scope="col">Command</th>
+                          <th scope="col">Status</th>
+                          <th scope="col" className="num">
+                            Time
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {checks.map((c) => (
+                          <tr key={c.toolCallId}>
+                            <td className="c-kind">
+                              <span className={`kind ${c.kind}`}>{KIND_LABEL[c.kind]}</span>
+                            </td>
+                            <td className="ellip" title={c.command}>
+                              <Link
+                                to={href("agents", { kind: "tool", id: c.toolCallId })}
+                                className="mono cmd"
+                              >
+                                {c.command}
+                              </Link>
+                            </td>
+                            <td className="c-status">
+                              <span className={`st ${c.status}`}>{c.status}</span>
+                            </td>
+                            <td className="num nowrap time">{clock(c.at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
           </div>
@@ -310,55 +368,9 @@ export function Summary({
           </p>
         </Sec>
 
-        <Sec id="sum-ran" title="Recorded checks" aside={checks.length || undefined}>
-          {checks.length === 0 ? (
-            <p className="faint">No test, build, lint or typecheck commands recorded.</p>
-          ) : (
-            <div className="sv2-bound">
-              <table className="sum-table sv2-compact-table">
-                <caption className="sr-only">Commands the agent ran</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Kind</th>
-                    <th scope="col">Command</th>
-                    <th scope="col">Status</th>
-                    <th scope="col" className="num">
-                      Time
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {checks.map((c) => (
-                    <tr key={c.toolCallId}>
-                      <td className="c-kind">
-                        <span className={`kind ${c.kind}`}>{KIND_LABEL[c.kind]}</span>
-                      </td>
-                      <td className="ellip" title={c.command}>
-                        <Link
-                          to={href("agents", { kind: "tool", id: c.toolCallId })}
-                          className="mono cmd"
-                        >
-                          {c.command}
-                        </Link>
-                      </td>
-                      <td className="c-status">
-                        <span className={`st ${c.status}`}>{c.status}</span>
-                      </td>
-                      <td className="num nowrap time">{clock(c.at)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <p className="sum-note">
-            Command status is recorded evidence, not proof that the change is correct.
-          </p>
-        </Sec>
-
-        <Sec id="sum-asked" title="Activity" aside={session.turns.length || undefined}>
+        <Sec id="sum-asked" title="Activity details" aside={session.turns.length || undefined}>
           <p className="sum-note lead">
-            Expand the recorded prompts, replies, commands and timing below.
+            Recorded prompts, replies, commands and timing are below when you need them.
           </p>
           <details className="sv2-disclosure">
             <summary>Prompts and replies ({session.turns.length})</summary>

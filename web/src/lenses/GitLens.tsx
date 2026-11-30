@@ -1,8 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Branch, Commit, GitState, Remote, SessionSummary } from "../../../shared/model.ts";
 import { onRoveKey } from "../a11y.ts";
-import { api } from "../api.ts";
+import { api, useData } from "../api.ts";
+import { ErrorState, Loading } from "../components/ui.tsx";
 import { ago, plural } from "../format.ts";
+import { navigate, paths } from "../router.ts";
 import { isSelected, type LensContext } from "../state.ts";
 import "./git/git.css";
 import { assignLanes, type LaneRow, reachable } from "./git/lanes.ts";
@@ -27,7 +29,6 @@ const hasBranches = (g: GitState | null) => (g?.branches.length ?? 0) > 0;
 export function GitLens(ctx: LensContext) {
   const { git: base, sessions, session, selection, select, openSession, root } = ctx;
 
-  // Pagination: Board loads the first page; "Load more" asks the API for a larger one.
   const [limit, setLimit] = useState(PAGE);
   const [ext, setExt] = useState<GitState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -95,9 +96,12 @@ export function GitLens(ctx: LensContext) {
     }
   }, [selection, git]);
 
+  const selectedCommit = selection?.kind === "commit" ? selection.id : null;
+  const selectedBranch = selection?.kind === "branch" ? selection.id : null;
+
   if (!git?.branches.length) {
     return (
-      <div className="git-lens">
+      <div className="git-lens git-v2">
         <p className="git-empty">
           {git
             ? "No Git history yet. When this repository has commits, the branch graph will appear here."
@@ -162,7 +166,7 @@ export function GitLens(ctx: LensContext) {
   }
 
   return (
-    <div className="git-lens">
+    <div className="git-lens git-v2">
       <RepoHeader root={root} remotes={git.remotes} lastFetch={git.lastFetch} />
       <GitEntry
         session={session}
@@ -180,56 +184,268 @@ export function GitLens(ctx: LensContext) {
         activeBranch={session?.branch ?? null}
         onSelect={(name) => select({ kind: "branch", id: name })}
       />
-      <div
-        className="g-scroll"
-        ref={scroller}
-        onScroll={(e) =>
-          setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })
-        }
-      >
-        <div className="g-body" style={{ height: total * ROW + 110 }}>
-          {rows}
-          <div className="g-more" style={{ top: total * ROW + 8 }}>
-            {git.hasMore ? (
-              <button
-                type="button"
-                className="g-more-btn"
-                disabled={loading}
-                onClick={() => setLimit((l) => l + PAGE)}
-              >
-                {loading ? "Loading…" : `Load more (showing ${git.commits.length})`}
-              </button>
-            ) : (
-              <span className="g-end">Full history · {plural(git.commits.length, "commit")}</span>
+      <div className="g-layout">
+        <div className="g-history-pane">
+          <div className="g-history-head">
+            <h3>History</h3>
+            <p>
+              {plural(git.commits.length, "commit")} loaded{git.hasMore ? " · more available" : ""}
+            </p>
+          </div>
+          <div
+            className="g-scroll"
+            ref={scroller}
+            onScroll={(e) =>
+              setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })
+            }
+          >
+            <div className="g-body" style={{ height: total * ROW + 110 }}>
+              {rows}
+              <div className="g-more" style={{ top: total * ROW + 8 }}>
+                {git.hasMore ? (
+                  <button
+                    type="button"
+                    className="g-more-btn"
+                    disabled={loading}
+                    onClick={() => setLimit((l) => l + PAGE)}
+                  >
+                    {loading ? "Loading…" : `Load more (showing ${git.commits.length})`}
+                  </button>
+                ) : (
+                  <span className="g-end">
+                    Full history · {plural(git.commits.length, "commit")}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="legend g-legend">
+            <span className="g-lg">
+              <svg width="10" height="10" aria-hidden="true">
+                <circle cx="5" cy="5" r="4" fill="var(--muted)" />
+              </svg>
+              commit
+            </span>
+            <span className="g-lg">
+              <svg width="10" height="10" aria-hidden="true">
+                <circle cx="5" cy="5" r="3.5" fill="none" stroke="var(--muted)" strokeWidth="2" />
+              </svg>
+              merge
+            </span>
+            <span className="g-ref local">{git.remotes.length ? "local branch" : "branch"}</span>
+            {git.remotes.length > 0 && (
+              <>
+                <span className="g-ref synced">
+                  pushed
+                  <PushedIcon />
+                </span>
+                <span className="g-ref remote">{git.remotes[0]?.name}/… remote only</span>
+              </>
             )}
+            <span className="g-session">commit made by a session</span>
           </div>
         </div>
+        <aside className="g-detail-pane" aria-label="Selected details">
+          {selectedCommit ? (
+            <CommitDetailPane
+              key={`${root}:${selectedCommit}`}
+              root={root}
+              sha={selectedCommit}
+              git={git}
+              sessions={sessions}
+              projectId={ctx.projectId}
+              sessionId={session?.id ?? null}
+              openSession={openSession}
+            />
+          ) : selectedBranch ? (
+            <BranchDetailPane
+              branch={git.branches.find((b) => b.name === selectedBranch) ?? null}
+              sessions={sessions}
+              activeBranch={session?.branch ?? null}
+            />
+          ) : (
+            <div className="g-detail-empty">
+              <h3>Select a commit or branch</h3>
+              <p>
+                Pick a commit to see its files and recorded session links. Recorded session context
+                stays separate from current repository state.
+              </p>
+            </div>
+          )}
+        </aside>
       </div>
-      <div className="legend g-legend">
-        <span className="g-lg">
-          <svg width="10" height="10" aria-hidden="true">
-            <circle cx="5" cy="5" r="4" fill="var(--muted)" />
-          </svg>
-          commit
-        </span>
-        <span className="g-lg">
-          <svg width="10" height="10" aria-hidden="true">
-            <circle cx="5" cy="5" r="3.5" fill="none" stroke="var(--muted)" strokeWidth="2" />
-          </svg>
-          merge
-        </span>
-        <span className="g-ref local">{git.remotes.length ? "local branch" : "branch"}</span>
-        {git.remotes.length > 0 && (
-          <>
-            <span className="g-ref synced">
-              pushed
-              <PushedIcon />
-            </span>
-            <span className="g-ref remote">{git.remotes[0]?.name}/… remote only</span>
-          </>
+    </div>
+  );
+}
+
+function CommitDetailPane({
+  root,
+  sha,
+  git,
+  sessions,
+  projectId,
+  sessionId,
+  openSession,
+}: {
+  root: string | null;
+  sha: string;
+  git: GitState;
+  sessions: SessionSummary[];
+  projectId: string;
+  sessionId: string | null;
+  openSession: (id: string) => void;
+}) {
+  const commit = git.commits.find((c) => c.sha === sha) ?? null;
+  const [detail, retry, error] = useData(root && `commit:${root}:${sha}`, () =>
+    api.commit(root as string, sha),
+  );
+
+  if (!commit) {
+    return (
+      <div className="g-detail-empty">
+        <h3>Commit not in loaded history</h3>
+        <p>Load more history to inspect older commits.</p>
+      </div>
+    );
+  }
+
+  const linked = (commit.sessions ?? [])
+    .map((id) => sessions.find((s) => s.id === id))
+    .filter((s): s is SessionSummary => !!s);
+
+  return (
+    <div className="g-detail">
+      <h3 className="g-detail-subject">{commit.subject}</h3>
+      <p className="g-detail-meta mono">
+        {commit.sha} · {commit.author} · {ago(commit.at)}
+      </p>
+      <dl className="g-detail-facts">
+        <div>
+          <dt>Recorded session</dt>
+          <dd>
+            {linked.length ? (
+              <div className="g-detail-links">
+                {linked.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="btn sm"
+                    onClick={() => openSession(s.id)}
+                  >
+                    {s.title}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              "No recorded session in loaded data"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Refs</dt>
+          <dd>
+            {commit.refs.length ? <span className="mono">{commit.refs.join(", ")}</span> : "None"}
+          </dd>
+        </div>
+      </dl>
+      <div className="g-detail-files">
+        <h4>Files</h4>
+        <p className="g-muted">Files in this commit. Open a file to read its current source.</p>
+        {!detail && !error && <Loading label="Loading commit details…" />}
+        {error && <ErrorState title="Could not load this commit" message={error} retry={retry} />}
+        {detail?.files.length ? (
+          <ul className="commit-files">
+            {detail.files.map((f) => (
+              <li key={f.path}>
+                <button
+                  type="button"
+                  className="g-file-link mono"
+                  onClick={() =>
+                    navigate(
+                      paths.board(projectId, sessionId, {
+                        lens: "map",
+                        selection: { kind: "file", id: f.path },
+                      }),
+                    )
+                  }
+                >
+                  {f.path}
+                </button>
+                <span className="cf-n mono">
+                  {f.added === null ? (
+                    "binary"
+                  ) : (
+                    <>
+                      <span className="add">+{f.added}</span>{" "}
+                      <span className="del">-{f.removed}</span>
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : detail && !error ? (
+          <p className="g-muted">No file details available.</p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function BranchDetailPane({
+  branch,
+  sessions,
+  activeBranch,
+}: {
+  branch: Branch | null;
+  sessions: SessionSummary[];
+  activeBranch: string | null;
+}) {
+  if (!branch) {
+    return (
+      <div className="g-detail-empty">
+        <h3>Branch not found</h3>
+      </div>
+    );
+  }
+  const related = sessions.filter((s) => s.branch === branch.name).slice(0, 8);
+  return (
+    <div className="g-detail">
+      <h3 className="g-detail-subject mono">{branch.name}</h3>
+      <dl className="g-detail-facts">
+        <div>
+          <dt>State</dt>
+          <dd>{branch.current ? "Checked out now" : "Not checked out"}</dd>
+        </div>
+        <div>
+          <dt>Upstream</dt>
+          <dd>
+            {branch.upstream ? <span className="mono">{branch.upstream}</span> : "No upstream"}
+          </dd>
+        </div>
+        <div>
+          <dt>Ahead / behind</dt>
+          <dd>
+            {branch.ahead} ahead · {branch.behind} behind
+          </dd>
+        </div>
+        <div>
+          <dt>Last commit</dt>
+          <dd>{ago(branch.lastCommitAt)}</dd>
+        </div>
+        <div>
+          <dt>Recorded sessions</dt>
+          <dd>
+            {related.length ? related.map((s) => s.title).join(" · ") : "None in loaded sessions"}
+          </dd>
+        </div>
+        {activeBranch && (
+          <div>
+            <dt>Selected session branch</dt>
+            <dd className="mono">{activeBranch}</dd>
+          </div>
         )}
-        <span className="g-session">commit made by a session</span>
-      </div>
+      </dl>
     </div>
   );
 }
@@ -266,8 +482,8 @@ function GitEntry(p: {
       : "Recorded when the session started. It is not in the current local branch list.";
   const commitFact =
     sessionCommits.length > 0
-      ? `Based on recorded git commit command output in loaded history.${git.hasMore ? " Load more history below if an older commit is missing." : ""}`
-      : `No commits were recorded as created by this session in loaded history. Commit attribution appears only when a recorded git commit command reports a commit sha.${git.hasMore ? " Load more history below to check older commits." : ""}`;
+      ? `Based on recorded git commit command output in loaded history.${git.hasMore ? " Load more history if an older commit is missing." : ""}`
+      : `No commits were recorded as created by this session in loaded history.${git.hasMore ? " Load more history to check older commits." : ""}`;
   return (
     <section className="g-entry g-entry-compact" aria-label="Session Git context">
       <div className="g-entry-summary">
@@ -280,7 +496,7 @@ function GitEntry(p: {
             ·
           </span>
           <span>
-            Repo now <span className="mono">{current?.name ?? "no branch checked out"}</span>
+            Repository now <span className="mono">{current?.name ?? "no branch checked out"}</span>
           </span>
           <span className="g-entry-sep" aria-hidden="true">
             ·
@@ -309,8 +525,7 @@ function GitEntry(p: {
             evidence.
           </p>
           <p className="g-card-copy">
-            <span className="g-card-label">Recorded commits</span> {commitFact} Use the full history
-            below to inspect repository commits.
+            <span className="g-card-label">Recorded commits</span> {commitFact}
           </p>
           {sessionCommits.length > 0 && (
             <ul className="g-entry-commits">
@@ -571,7 +786,6 @@ function BranchList(p: {
   const row = useRef<HTMLDivElement>(null);
   const moreBtn = useRef<HTMLButtonElement>(null);
   const opts = useRef<(HTMLButtonElement | null)[]>([]);
-  // Every chip stays rendered so its width can be read; chips past `fit` are hidden and clipped.
   const [fit, setFit] = useState(ordered.length);
   const [, setWidth] = useState(0);
   const [open, setOpen] = useState(false);
@@ -584,13 +798,12 @@ function BranchList(p: {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // Runs after every render (one cheap pass over the chips); setFit bails out when unchanged.
   useLayoutEffect(() => {
     const el = row.current;
     if (!el) return;
     const kids = [...el.querySelectorAll<HTMLElement>(".g-branch")];
     const gap = 6;
-    const reserve = 104; // room for the "+N more" button
+    const reserve = 104;
     let used = 0;
     let n = 0;
     for (const k of kids) {
@@ -665,13 +878,9 @@ function BranchList(p: {
               type="button"
               key={b.name}
               inert={bi >= fit}
-              className={`g-branch ${bi >= fit ? "off" : ""} ${isSelected(p.selection, "branch", b.name) ? "selected" : ""} ${
-                b.name === p.activeBranch ? "active" : ""
-              }`}
+              className={`g-branch ${bi >= fit ? "off" : ""} ${isSelected(p.selection, "branch", b.name) ? "selected" : ""} ${b.name === p.activeBranch ? "active" : ""}`}
               onClick={() => p.onSelect(b.name)}
-              title={`${b.name}${b.upstream ? ` tracks ${b.upstream}${b.ahead ? `, ${b.ahead} not pushed` : ""}${b.behind ? `, ${b.behind} not pulled` : ""}` : ": local only, never pushed"}${
-                ran.length ? `\nSessions: ${ran.map((s) => s.title).join("; ")}` : ""
-              }`}
+              title={`${b.name}${b.upstream ? ` tracks ${b.upstream}${b.ahead ? `, ${b.ahead} not pushed` : ""}${b.behind ? `, ${b.behind} not pulled` : ""}` : ": local only, never pushed"}${ran.length ? `\nSessions: ${ran.map((s) => s.title).join("; ")}` : ""}`}
             >
               <span
                 className="swatch"
@@ -717,32 +926,30 @@ function BranchList(p: {
               role="listbox"
               aria-label={`All ${p.branches.length} branches`}
             >
-              {ordered.map((b, i) => {
-                return (
-                  <button
-                    type="button"
-                    role="option"
-                    key={b.name}
-                    ref={(el) => {
-                      opts.current[i] = el;
+              {ordered.map((b, i) => (
+                <button
+                  type="button"
+                  role="option"
+                  key={b.name}
+                  ref={(el) => {
+                    opts.current[i] = el;
+                  }}
+                  tabIndex={-1}
+                  aria-selected={isSelected(p.selection, "branch", b.name)}
+                  className={`g-opt ${isSelected(p.selection, "branch", b.name) ? "selected" : ""}`}
+                  onClick={() => choose(b.name)}
+                  onKeyDown={(e) => onListKey(e, i)}
+                >
+                  <span
+                    className="swatch"
+                    style={{
+                      background: LANE_COLORS[(p.colors.get(b.head) ?? 0) % LANE_COLORS.length],
                     }}
-                    tabIndex={-1}
-                    aria-selected={isSelected(p.selection, "branch", b.name)}
-                    className={`g-opt ${isSelected(p.selection, "branch", b.name) ? "selected" : ""}`}
-                    onClick={() => choose(b.name)}
-                    onKeyDown={(e) => onListKey(e, i)}
-                  >
-                    <span
-                      className="swatch"
-                      style={{
-                        background: LANE_COLORS[(p.colors.get(b.head) ?? 0) % LANE_COLORS.length],
-                      }}
-                    />
-                    <span className="g-bname">{b.name}</span>
-                    {b.current && <span className="g-tag">HEAD</span>}
-                  </button>
-                );
-              })}
+                  />
+                  <span className="g-bname">{b.name}</span>
+                  {b.current && <span className="g-tag">HEAD</span>}
+                </button>
+              ))}
             </div>
           )}
         </>

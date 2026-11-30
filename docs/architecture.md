@@ -1,5 +1,13 @@
 # Architecture
 
+## Production V2 workflow (#119–#122)
+
+V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.
+
+Session Overview combines review cues and recorded checks before optional transcript details. Changes keeps personal review marks per session, uses a compact file selector on narrow screens, and shows diff evidence before expandable review context. Activity retains recorded Steps, subagent grouping, filtering, replay and the Time chart. Code defaults to a source reader after selecting a file; source connections are an explicit alternative. Git and Infrastructure own their selected-details panes rather than opening a competing inspector: Git exposes commit files and links to current source; Infrastructure leads with services and config, with its existing draggable map available on demand. Config evidence and Docker measurements retain their original basis; no deployed-state or PR/CI connector was added.
+
+The production browser check is `scripts/check-v2.mjs`. It refuses non-loopback targets, requires an isolated temporary Quoli home with demo-only session/project assertions and live pricing disabled, and blocks external browser requests. It exercises real APIs rather than prototype fixtures. Capture output defaults to a fresh temporary directory. See [V2 migration and validation](app-ux-v2-production.md) for scope and test limits.
+
 Quoli is one small Node + React app. One process, one port, one SQLite file.
 
 ### App UX V2 (Phase 1.5, #112–#114, #116, #117)

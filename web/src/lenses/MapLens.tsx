@@ -40,6 +40,7 @@ export function MapLens(ctx: LensContext) {
     typeof window === "undefined" ? true : window.innerWidth > 700,
   );
   const [readerOpen, setReaderOpen] = useState(true);
+  const [showMap, setShowMap] = useState(false);
   const [fit, setFit] = useState(0);
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<"explore" | "routes" | "database">("explore");
@@ -216,8 +217,19 @@ export function MapLens(ctx: LensContext) {
   const selectedNode = sel && sel.kind !== "file" ? nodeOf(idx, sel.id) : null;
   const endpoint = selectedNode?.type === "route" ? selectedNode.route : null;
   return (
-    <div className="map code-exploration" ref={rootRef}>
-      <StackBar graph={graph} building={building} />
+    <div
+      className={`map code-exploration ${target && view === "explore" && !showMap ? "source-first" : ""}`}
+      ref={rootRef}
+    >
+      <div className="cx-index">
+        <StackBar graph={graph} building={building} />
+      </div>
+      <details className="cx-index-details">
+        <summary>
+          Source index · {graph.stats.files} files{building ? " · updating" : ""}
+        </summary>
+        <StackBar graph={graph} building={building} />
+      </details>
       <div className="cx-toolbar">
         <fieldset className="segmented" aria-label="Map views">
           {(
@@ -249,11 +261,23 @@ export function MapLens(ctx: LensContext) {
             {Icon.panel}
           </button>
         )}
-        <button type="button" className="btn" onClick={overview}>
-          Project overview
-        </button>
+        {sel && (
+          <button type="button" className="btn cx-reset" onClick={overview}>
+            Start over
+          </button>
+        )}
         <h2>Understand this code</h2>
-        {view === "explore" && placed.length > 0 && (
+        {view === "explore" && target && (
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={showMap}
+            onClick={() => setShowMap((v) => !v)}
+          >
+            {showMap ? "Read source" : "Explore connections"}
+          </button>
+        )}
+        {view === "explore" && showMap && placed.length > 0 && (
           <>
             <button type="button" className="btn" onClick={() => window.history.back()}>
               Back
@@ -263,9 +287,11 @@ export function MapLens(ctx: LensContext) {
             </button>
           </>
         )}
-        <button type="button" className="btn" onClick={() => setReaderOpen(!readerOpen)}>
-          {readerOpen ? "Hide source" : "Show source"}
-        </button>
+        {(showMap || view !== "explore" || !readerOpen) && (
+          <button type="button" className="btn" onClick={() => setReaderOpen(!readerOpen)}>
+            {readerOpen ? "Hide source" : "Show source"}
+          </button>
+        )}
       </div>
       {ctx.session && (
         <SessionReach
@@ -274,6 +300,7 @@ export function MapLens(ctx: LensContext) {
           projectId={ctx.projectId}
           sessionId={ctx.session.id}
           reveal={() => {
+            setShowMap(true);
             const ids = [...edits.symbols, ...(reach?.nodes.keys() ?? [])];
             if (reach) setPlaced(placeReach(edits.symbols, reach.nodes));
             if (ids[0]) pick(ids[0]);
@@ -413,6 +440,11 @@ export function MapLens(ctx: LensContext) {
               pick={pick}
               flagsOf={flagsOf}
             />
+          ) : target && !showMap ? (
+            <div className="cx-source-heading">
+              <h2>{target.title}</h2>
+              <p>Read the source, inspect recorded edits or compare the current Git diff.</p>
+            </div>
           ) : overviewVisible ? (
             <div className="cx-overview">
               {ctx.session ? (

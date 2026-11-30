@@ -1,7 +1,35 @@
 /* Compact review-first summary (Phase 1.5, #113). Reuses existing tokens/classes. */
 .sv2-brief {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px 32px;
+}
+.sv2-brief > .sv2-request,
+.sv2-brief > .sv2-cta-row,
+.sv2-brief > .sv2-stats {
+  grid-column: 1 / -1;
+}
+.summary .sum-inner {
+  max-width: 1100px;
+  padding: 28px 32px 56px;
+  gap: 24px;
+}
+.summary .sum-sec {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  padding: 0 0 24px;
+}
+.summary .sum-sec h2 {
+  font-size: 16px;
+  letter-spacing: -0.015em;
+  margin-bottom: 16px;
+}
+.sv2-check-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .sv2-stats {
@@ -137,8 +165,80 @@
   font-size: var(--fs-sm);
 }
 
+/* Compact session header: identity first, metadata secondary and brief. */
+.sv2-head {
+  gap: 4px;
+}
+.sv2-head-row {
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sv2-head-row h1 {
+  min-width: 0;
+  flex: 1;
+}
+.sv2-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.5;
+  min-width: 0;
+}
+.sv2-head-meta > span {
+  min-width: 0;
+  max-width: 100%;
+}
+.sv2-head-meta .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(100%, 28ch);
+}
+.sv2-dot {
+  margin: 0 6px;
+  color: var(--faint);
+}
+.sv2-head-warn {
+  font-size: var(--fs-xs);
+}
+.sv2-session-details {
+  display: none;
+}
+
 @media (max-width: 700px) {
+  .sv2-head-meta .sh-meta-branch,
+  .sv2-head-meta .sh-meta-models,
+  .sv2-head-meta .sh-meta-project {
+    display: none;
+  }
+  .sv2-session-details {
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .sv2-session-details > summary {
+    cursor: pointer;
+  }
+  .sv2-session-details p {
+    overflow-wrap: anywhere;
+    margin: 6px 0 0;
+  }
+  .summary .sum-inner {
+    padding: 20px 16px 36px;
+  }
+  .sv2-brief {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
   .sv2-bound {
     max-height: 22rem;
+  }
+  .sv2-head-meta .mono {
+    max-width: min(100%, 18ch);
   }
 }

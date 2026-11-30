@@ -1,6 +1,6 @@
 # Design
 
-Recorded from the built system after the 2026-11 redesign and the review-first V2 foundation (#112–#114, #116, #117). Tokens live in `web/src/styles.css`; `web/src/app-shell.css` stabilizes shell geometry after `web/src/redesign.css`, with scoped Home and session styles. This file records the implemented app; the owner maintains the landing page separately. Product context is in PRODUCT.md.
+The production V2 rebuild (#119–#122) builds on the review-first foundation (#112–#117). It replaces the main workflow composition while retaining real local APIs, pairing and evidence. Tokens live in `web/src/styles.css`; `web/src/app-shell.css` owns shared shell geometry, with scoped Home, session, collection and lens styles. The synthetic prototype (#118) was a design reference; it is not the production app. The owner maintains the landing page separately. Product context is in PRODUCT.md.
 
 ## Character
 

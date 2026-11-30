@@ -6,6 +6,7 @@ import { Inspector } from "../components/Inspector.tsx";
 import { LiveAnnouncer } from "../components/LiveAnnouncer.tsx";
 import { Palette } from "../components/Palette.tsx";
 import { SessionHeader } from "../components/SessionHeader.tsx";
+import { SessionName } from "../components/SessionName.tsx";
 import { Sidebar } from "../components/Sidebar.tsx";
 import { Summary } from "../components/Summary.tsx";
 import { Timeline } from "../components/Timeline.tsx";
@@ -41,7 +42,7 @@ const remember = (key: string, value?: string | null) => {
 };
 
 /** Lenses about one session: they need a session and are not offered without one. */
-const sessionOnly = (l: Lens) => l === "summary" || l === "review";
+const sessionOnly = (l: Lens) => l === "summary" || l === "review" || l === "agents";
 
 const isLens = (v: string | null): v is Lens => LENSES.some((l) => l.id === v);
 
@@ -252,7 +253,18 @@ export function BoardPage({
   // In the Agents lens' Steps view a selected call opens in place, so it needs no side panel.
   const inPlace = lens === "agents" && agentsView === "timeline" && selection?.kind === "tool";
   // Review and Summary use the full width; the Map has its own explorer and code reader.
-  const panelOpen = !wide && lens !== "map" && (details || (!!selection && !inPlace));
+  const internalDetails = lens === "map" || lens === "git" || lens === "infra";
+  const panelOpen = !wide && !internalDetails && (details || (!!selection && !inPlace));
+  const sessionHeader =
+    sessionId && session ? (
+      <SessionHeader
+        session={session}
+        projectName={projectName(projects, projectId)}
+        summaryHref={href("summary", null)}
+        review={review}
+        reviewHref={href("review", null)}
+      />
+    ) : null;
 
   return (
     <div
@@ -391,7 +403,7 @@ export function BoardPage({
                 {Icon.play}
               </button>
             )}
-            {!wide && lens !== "map" && (
+            {!wide && !internalDetails && (
               <button
                 type="button"
                 className={`icon-btn ${panelOpen ? "on" : ""}`}
@@ -425,15 +437,20 @@ export function BoardPage({
         />
       )}
 
-      {sessionId && session && (
-        <SessionHeader
-          session={session}
-          projectName={projectName(projects, projectId)}
-          summaryHref={href("summary", null)}
-          review={review}
-          reviewHref={href("review", null)}
-        />
-      )}
+      {sessionHeader &&
+        (internalDetails && session ? (
+          <details className="board-session-context">
+            <summary>
+              <span className="faint">Session</span>
+              <span className="board-session-title" title={session.title}>
+                <SessionName session={session} />
+              </span>
+            </summary>
+            {sessionHeader}
+          </details>
+        ) : (
+          sessionHeader
+        ))}
 
       <main className="canvas" id="main" tabIndex={-1}>
         {landing && (

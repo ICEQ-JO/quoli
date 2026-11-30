@@ -16,7 +16,7 @@ interface Props {
   overview: Overview | null;
 }
 
-/** Stable global navigation; worktrees and connection details are opt-in. */
+/** Stable workspace shell: calm navigation, project context, optional local details. */
 export function NavSidebar({ pathname, projects, overview }: Props) {
   const [sync, refreshSync, syncError] = useData(`shell:sync:${pathname}`, api.sync);
   useEffect(() => {
@@ -31,6 +31,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
   const live = overview?.live ?? [];
   const liveIn = (id: string) => live.filter((s) => s.projectId === id).length;
   const [showInternal, setShowInternal] = useState(false);
+
   const projectLink = (p: Project, worktrees: number) => {
     const n = liveIn(p.id);
     const active = pathname.startsWith(`/projects/${p.id}`);
@@ -39,7 +40,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
         to={paths.board(p.id)}
         className={`nav-item nav-project ${active ? "active" : ""}`}
         aria-current={active ? "page" : undefined}
-        title={worktrees ? `${p.root} · ${worktrees} worktrees` : p.root}
+        title={worktrees ? `${p.root} · ${plural(worktrees, "worktree")}` : p.root}
       >
         <span className={`nav-dot ${n ? "live" : p.hookStatus}`} aria-hidden />
         <span className="nav-label">{p.name}</span>
@@ -50,6 +51,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
       </Link>
     );
   };
+
   const item = (
     to: string,
     label: string,
@@ -69,12 +71,13 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
       </Link>
     </li>
   );
+
   return (
-    <nav className="nav" aria-label="Main">
+    <nav className="nav" aria-label="Workspace">
       <div className="nav-top">
         <Link to={paths.home()} className="nav-brand" aria-label="Quoli home">
           <Mark small />
-          <span>Quoli</span>
+          <span className="nav-wordmark">Quoli</span>
         </Link>
         <button
           type="button"
@@ -87,7 +90,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
         </button>
       </div>
 
-      <ul className="nav-list">
+      <ul className="nav-list nav-primary">
         {item(paths.home(), "Home", Icon.home, pathname === "/")}
         {item(
           paths.sessions(),
@@ -121,8 +124,9 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
           {Icon.plus}
         </Link>
       </div>
+
       <ul className="nav-list nav-projects">
-        {projects === null && <li className="nav-note">Loading…</li>}
+        {projects === null && <li className="nav-note">Loading repositories…</li>}
         {projects?.length === 0 && (
           <li className="nav-note">
             <Link to={paths.projects()}>Connect a repository</Link>
@@ -149,7 +153,9 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
                       {projectLink(p, worktrees.length)}
                       {worktrees.length > 0 && (
                         <details className="nav-worktree-group">
-                          <summary>{plural(worktrees.length, "worktree")}</summary>
+                          <summary>
+                            <span>{plural(worktrees.length, "worktree")}</span>
+                          </summary>
                           <ul className="nav-worktrees" aria-label={`Worktrees of ${p.name}`}>
                             {worktrees.map((w) => (
                               <li key={w.id}>{projectLink(w, 0)}</li>
@@ -182,6 +188,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
       </ul>
 
       <LiveStrip live={live} />
+
       <ul className="nav-list nav-bottom">
         {item(paths.settings(), "Settings", Icon.settings, pathname.startsWith("/settings"))}
         <li>
@@ -196,13 +203,14 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
           </button>
         </li>
       </ul>
+
       <details className="nav-connection">
         <summary>
           <span
             className={`nav-dot ${syncError || sync?.lastError ? "connection-warning" : ""}`}
             aria-hidden
           />
-          This computer
+          <span className="nav-label">This computer</span>
           {(syncError || sync?.lastError) && (
             <span className="sr-only"> — sync needs attention</span>
           )}

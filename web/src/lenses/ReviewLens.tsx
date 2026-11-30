@@ -357,16 +357,21 @@ export function ReviewLens(p: Props) {
 
   const done = review.files.filter((f) => reviewed.has(f.path)).length;
   const copy = () => writeClipboard(prSummary(session.title, review, session.report.commands));
+  const prevFile = index > 0 ? flat[index - 1] : null;
+  const nextFile = index >= 0 && index < flat.length - 1 ? flat[index + 1] : null;
 
   return (
     <div className="review-lens">
       <BranchPanel review={review} copy={copy} />
-      <SessionReach
-        impact={impact}
-        graphState={p.codeGraph}
-        projectId={p.projectId}
-        sessionId={sid}
-      />
+      <details className="rv-reach">
+        <summary>Possible connections in current source</summary>
+        <SessionReach
+          impact={impact}
+          graphState={p.codeGraph}
+          projectId={p.projectId}
+          sessionId={sid}
+        />
+      </details>
       {review.note && <p className="rv-note">{review.note}</p>}
       {review.noNetChange.length > 0 && (
         <p className="rv-note">
@@ -385,6 +390,58 @@ export function ReviewLens(p: Props) {
         </EmptyState>
       ) : (
         <div className="rv-body">
+          <fieldset className="rv-mobile">
+            <legend className="sr-only">File review controls</legend>
+            <div className="rv-mobile-row">
+              <label className="rv-mobile-pick">
+                <span className="sr-only">Current file</span>
+                <select
+                  value={current?.path ?? ""}
+                  onChange={(e) => p.select({ kind: "file", id: e.target.value }, true)}
+                >
+                  {flat.map((f, i) => (
+                    <option key={f.path} value={f.path}>
+                      {i + 1}/{flat.length} {f.path}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="rv-mobile-progress">
+                <b>
+                  {done}/{review.files.length}
+                </b>{" "}
+                reviewed
+              </span>
+            </div>
+            <div className="rv-mobile-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={!prevFile}
+                onClick={() => prevFile && p.select({ kind: "file", id: prevFile.path }, true)}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!nextFile}
+                onClick={() => nextFile && p.select({ kind: "file", id: nextFile.path }, true)}
+              >
+                Next
+              </button>
+              {current && (
+                <label className="rv-check rv-mobile-check">
+                  <input
+                    type="checkbox"
+                    checked={reviewed.has(current.path)}
+                    onChange={() => toggle(current.path)}
+                  />
+                  Reviewed
+                </label>
+              )}
+            </div>
+          </fieldset>
           <nav className="rv-list" aria-label="Changed files">
             <div className="rv-listhead">
               <span className="rv-progress">
@@ -657,97 +714,105 @@ const FileDetail = forwardRef<
         </p>
       </header>
 
-      <dl className="rv-why">
-        {file.reasons.length > 0 && (
-          <>
-            <dt>Risk</dt>
-            <dd>
-              <ul>
-                {file.reasons.map((r) => (
-                  <li key={r.label}>{r.text}</li>
-                ))}
-              </ul>
-            </dd>
-          </>
-        )}
-        {prompts.length > 0 && (
-          <>
-            <dt>Asked</dt>
-            <dd>
-              <ul>
-                {prompts.slice(0, 2).map((t) => (
-                  <li key={t} className="clamp">
-                    {t}
-                  </li>
-                ))}
-                {prompts.length > 2 && (
-                  <li className="faint">and {prompts.length - 2} more prompts</li>
-                )}
-              </ul>
-            </dd>
-          </>
-        )}
-        {calls.length > 0 && (
-          <>
-            <dt>Edits</dt>
-            <dd className="rv-calls">
-              {calls.slice(0, 6).map((c) => (
-                <Link key={c.id} to={href(c)} className="rv-call" title={c.summary}>
-                  {c.name} <span className="faint">{clock(c.startedAt)}</span>
-                </Link>
-              ))}
-              {calls.length > 6 && <span className="faint">+{calls.length - 6} more</span>}
-            </dd>
-          </>
-        )}
-        {calls.length > 0 && (
-          <>
-            <dt>Then ran</dt>
-            <dd>
-              {file.after.length === 0 ? (
-                <span className="faint">No command ran after the last edit.</span>
-              ) : (
-                <ul>
-                  {file.after.map((c) => (
-                    <li key={c.toolCallId} className="rv-ran">
-                      <span className={`rv-res ${c.status}`}>
-                        {c.status === "ok" ? "ok" : c.status}
-                      </span>
-                      <Link
-                        to={paths.board(projectId, session.id, {
-                          lens: "agents",
-                          selection: { kind: "tool", id: c.toolCallId },
-                        })}
-                        className="mono ellip"
-                        title={c.command}
-                      >
-                        {c.command.split("\n")[0]}
-                      </Link>
-                    </li>
+      {(file.reasons.length > 0 ||
+        prompts.length > 0 ||
+        calls.length > 0 ||
+        (file.functions?.length ?? 0) > 0) && (
+        <details className="rv-why-wrap">
+          <summary>Review details</summary>
+          <dl className="rv-why">
+            {file.reasons.length > 0 && (
+              <>
+                <dt>Risk</dt>
+                <dd>
+                  <ul>
+                    {file.reasons.map((r) => (
+                      <li key={r.label}>{r.text}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </>
+            )}
+            {prompts.length > 0 && (
+              <>
+                <dt>Asked</dt>
+                <dd>
+                  <ul>
+                    {prompts.slice(0, 2).map((t) => (
+                      <li key={t} className="clamp">
+                        {t}
+                      </li>
+                    ))}
+                    {prompts.length > 2 && (
+                      <li className="faint">and {prompts.length - 2} more prompts</li>
+                    )}
+                  </ul>
+                </dd>
+              </>
+            )}
+            {calls.length > 0 && (
+              <>
+                <dt>Edits</dt>
+                <dd className="rv-calls">
+                  {calls.slice(0, 6).map((c) => (
+                    <Link key={c.id} to={href(c)} className="rv-call" title={c.summary}>
+                      {c.name} <span className="faint">{clock(c.startedAt)}</span>
+                    </Link>
                   ))}
-                </ul>
-              )}
-            </dd>
-          </>
-        )}
-        {file.functions && file.functions.length > 0 && (
-          <>
-            <dt>Functions</dt>
-            <dd>
-              <ul>
-                {file.functions.map((f) => (
-                  <li key={f.name}>
-                    <span className="mono">{f.name}</span>{" "}
-                    <span className="faint">
-                      {f.kind}, {f.change}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </dd>
-          </>
-        )}
-      </dl>
+                  {calls.length > 6 && <span className="faint">+{calls.length - 6} more</span>}
+                </dd>
+              </>
+            )}
+            {calls.length > 0 && (
+              <>
+                <dt>Then ran</dt>
+                <dd>
+                  {file.after.length === 0 ? (
+                    <span className="faint">No command ran after the last edit.</span>
+                  ) : (
+                    <ul>
+                      {file.after.map((c) => (
+                        <li key={c.toolCallId} className="rv-ran">
+                          <span className={`rv-res ${c.status}`}>
+                            {c.status === "ok" ? "ok" : c.status}
+                          </span>
+                          <Link
+                            to={paths.board(projectId, session.id, {
+                              lens: "agents",
+                              selection: { kind: "tool", id: c.toolCallId },
+                            })}
+                            className="mono ellip"
+                            title={c.command}
+                          >
+                            {c.command.split("\n")[0]}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </dd>
+              </>
+            )}
+            {file.functions && file.functions.length > 0 && (
+              <>
+                <dt>Functions</dt>
+                <dd>
+                  <ul>
+                    {file.functions.map((f) => (
+                      <li key={f.name}>
+                        <span className="mono">{f.name}</span>{" "}
+                        <span className="faint">
+                          {f.kind}, {f.change}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </>
+            )}
+          </dl>
+        </details>
+      )}
 
       <div className="rv-tabs">
         <fieldset className="segmented">

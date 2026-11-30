@@ -68,31 +68,28 @@ export function DashboardPage() {
   return (
     <div className="page wide home-page">
       <PageHead title="Home">
-        Review agent work that needs attention, see what is live, and track recent trends.
+        Review completed agent work first. Live activity and spend trends stay close by.
       </PageHead>
       {error && <ErrorState title="Showing the last data we had" message={error} retry={refresh} />}
 
       <div className="home-main-grid">
         <section className="panel home-lead" aria-labelledby="home-review">
           <div className="home-lead__head">
-            <h2 id="home-review">Work needing review</h2>
-            <span className="sec-count">{needsReview.length}</span>
-            <span
-              className="faint"
-              title="Derived from recorded events; never a claim that the work is correct"
-            >
-              Derived · last 7 days
-            </span>
+            <div className="home-lead__title">
+              <h2 id="home-review">Work needing review</h2>
+              <span className="home-count">{needsReview.length}</span>
+            </div>
+            <p className="home-lead__meta">Derived from recorded signals · last 7 days</p>
           </div>
           <p className="home-lead__sub">
-            Recorded signals worth a closer look. These are review prompts, not a correctness
-            assessment.
+            Review prompts from recorded evidence. They flag what to inspect, not what is correct.
           </p>
+
           {needsReview.length === 0 ? (
             <EmptyState title="Nothing to review">
               <span>
-                No session in the last 7 days flagged derived review reasons. New flags appear here
-                when recorded signals meet review criteria.
+                No session in the last 7 days met review criteria. New recorded signals will appear
+                here.
               </span>
             </EmptyState>
           ) : (
@@ -127,7 +124,7 @@ export function DashboardPage() {
                           <span>{when}</span>
                           <span>{plural(session.toolCount, "tool call")}</span>
                           {session.failures > 0 && (
-                            <span className="fail">{session.failures} failed</span>
+                            <span className="fail">{plural(session.failures, "failed call")}</span>
                           )}
                         </div>
                       </div>
@@ -138,7 +135,7 @@ export function DashboardPage() {
                       </ul>
                       <div className="home-review-action">
                         <Link
-                          className="btn"
+                          className="btn home-review-cta"
                           to={paths.board(session.projectId, session.id, {
                             lens: "review",
                             selection: null,
@@ -153,8 +150,7 @@ export function DashboardPage() {
               </ul>
               <div className="home-review-foot">
                 <span>
-                  Showing {reviewPreview.length} of {needsReview.length} needing review (last 7
-                  days).
+                  Showing {reviewPreview.length} of {needsReview.length} needing review
                 </span>
                 <Link to={paths.sessions()} className="panel-link">
                   All sessions
@@ -165,13 +161,62 @@ export function DashboardPage() {
         </section>
 
         <div className="home-stack">
-          <section className="panel" aria-labelledby="home-costs">
+          <section className="panel spend" aria-labelledby="home-trends">
             <div className="sec-head">
-              <h2 id="home-costs">Estimated spend</h2>
-              <span className="faint">estimated at list prices</span>
+              <h2 id="home-trends">Spend trend</h2>
+              <span className="faint">14 days · estimated list prices</span>
               <Link to={paths.usage()} className="panel-link">
                 Analytics
               </Link>
+            </div>
+            {usageError ? (
+              <ErrorState message={usageError} retry={refreshUsage} />
+            ) : usage && usage.days.length > 0 ? (
+              <>
+                <SpendChart
+                  days={usage.days}
+                  budget={budgets?.budgetDailyUsd ?? null}
+                  height={132}
+                />
+                <p className="home-trends-note">
+                  Recorded usage only. Missing prices or missing usage are not counted as $0 spend.
+                </p>
+              </>
+            ) : usage ? (
+              <p className="panel-note">No usage recorded in the last 14 days.</p>
+            ) : (
+              <Loading label="Loading spend trend…" lines={2} />
+            )}
+            {usage &&
+              (overview.cost.week.unpriced.length > 0 ||
+                overview.cost.weekSessions.noUsage > 0 ||
+                overview.cost.weekSessions.unpriced > 0) && (
+                <p className="panel-note home-cost-provenance">
+                  {overview.cost.week.unpriced.length > 0 && (
+                    <>
+                      No price for {overview.cost.week.unpriced.join(", ")}; tokens excluded from
+                      cost totals. <Link to={paths.settings("prices")}>Edit prices</Link>
+                    </>
+                  )}
+                  {overview.cost.week.unpriced.length > 0 &&
+                    (overview.cost.weekSessions.noUsage > 0 ||
+                      overview.cost.weekSessions.unpriced > 0) && <br />}
+                  {(overview.cost.weekSessions.noUsage > 0 ||
+                    overview.cost.weekSessions.unpriced > 0) && (
+                    <>
+                      Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
+                      {overview.cost.weekSessions.unpriced} unpriced,{" "}
+                      {overview.cost.weekSessions.noUsage} with no usage reported.
+                    </>
+                  )}
+                </p>
+              )}
+          </section>
+
+          <section className="panel home-costs-panel" aria-labelledby="home-costs">
+            <div className="sec-head">
+              <h2 id="home-costs">Estimated spend</h2>
+              <span className="faint">recorded usage</span>
             </div>
             <dl className="home-costs">
               <div className="home-cost-row">
@@ -202,71 +247,18 @@ export function DashboardPage() {
                 Budgets: {budgets?.budgetDailyUsd ? `daily ${usd(budgets.budgetDailyUsd)}` : null}
                 {budgets?.budgetDailyUsd && budgets?.budgetMonthlyUsd ? " · " : ""}
                 {budgets?.budgetMonthlyUsd ? `monthly ${usd(budgets.budgetMonthlyUsd)}` : null}.
-                Local guidance only.
+                Local guidance only. <Link to={paths.settings()}>Manage budgets</Link>
               </p>
             )}
-            <p className="home-trends-note">
-              <Link to={paths.settings()}>Manage budgets</Link>
-            </p>
-          </section>
-
-          <section className="panel spend" aria-labelledby="home-trends">
-            <div className="sec-head">
-              <h2 id="home-trends">Spend trend (14 days)</h2>
-              <span className="faint">estimated at list prices</span>
-              <Link to={paths.usage()} className="panel-link">
-                Analytics
-              </Link>
-            </div>
-            {usageError ? (
-              <ErrorState message={usageError} retry={refreshUsage} />
-            ) : usage && usage.days.length > 0 ? (
-              <>
-                <SpendChart
-                  days={usage.days}
-                  budget={budgets?.budgetDailyUsd ?? null}
-                  height={140}
-                />
-                <p className="home-trends-note">
-                  Daily bars from recorded usage (last 14 days). Missing prices or missing usage
-                  mean those tokens are not counted in cost. Use Analytics for filters and details.
-                </p>
-              </>
-            ) : usage ? (
-              <p className="panel-note">No usage recorded in the last 14 days.</p>
-            ) : (
-              <Loading label="Loading spend trend…" lines={2} />
-            )}
-            {usage &&
-              (overview.cost.week.unpriced.length > 0 ||
-                overview.cost.weekSessions.noUsage > 0 ||
-                overview.cost.weekSessions.unpriced > 0) && (
-                <p className="panel-note">
-                  {overview.cost.week.unpriced.length > 0 && (
-                    <>
-                      No price for {overview.cost.week.unpriced.join(", ")}; tokens excluded from
-                      cost totals. <Link to={paths.settings("prices")}>Edit prices</Link>
-                    </>
-                  )}
-                  {overview.cost.week.unpriced.length > 0 &&
-                    (overview.cost.weekSessions.noUsage > 0 ||
-                      overview.cost.weekSessions.unpriced > 0) && <br />}
-                  {(overview.cost.weekSessions.noUsage > 0 ||
-                    overview.cost.weekSessions.unpriced > 0) && (
-                    <>
-                      Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
-                      {overview.cost.weekSessions.unpriced} unpriced,{" "}
-                      {overview.cost.weekSessions.noUsage} with no usage reported.
-                    </>
-                  )}
-                </p>
-              )}
           </section>
 
           <section className="panel home-live-compact" aria-labelledby="home-live">
             <div className="sec-head">
               <h2 id="home-live">Live now</h2>
               {live.length > 0 && <span className="sec-count">{live.length}</span>}
+              <Link to={paths.sessions()} className="panel-link">
+                Sessions
+              </Link>
             </div>
             {live.length === 0 ? (
               <p className="panel-note">No sessions reporting live activity.</p>
@@ -276,13 +268,6 @@ export function DashboardPage() {
                   <LiveRow key={s.id} s={s} projects={projects} />
                 ))}
               </ul>
-            )}
-            {live.length > 4 && (
-              <p className="panel-note">
-                <Link to={paths.sessions()} className="panel-link">
-                  All sessions
-                </Link>
-              </p>
             )}
           </section>
         </div>

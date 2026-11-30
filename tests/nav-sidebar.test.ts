@@ -37,7 +37,10 @@ test("sidebar keeps worktrees collapsed on session entry and retains orphan work
       overview: null,
     }),
   );
-  assert.match(html, /<details class="nav-worktree-group"><summary>1 worktree<\/summary>/);
+  assert.match(
+    html,
+    /<details class="nav-worktree-group"><summary><span>1 worktree<\/span><\/summary>/,
+  );
   assert.match(html, /href="\/projects\/child"/);
   assert.match(html, /href="\/projects\/orphan"/);
   assert.match(html, /<details class="nav-connection">/);

@@ -339,13 +339,33 @@
   color: var(--muted);
 }
 
+.rv-why-wrap {
+  margin: 14px 0;
+  border-block: 1px solid var(--line);
+}
+
+.rv-why-wrap > summary {
+  cursor: pointer;
+  padding: 10px 0;
+  font-size: var(--fs-sm);
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.rv-why-wrap > summary:hover {
+  color: var(--text);
+}
+
+.rv-why-wrap[open] > summary {
+  padding-bottom: 0;
+}
+
 .rv-why {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   gap: 8px 12px;
-  margin: 14px 0;
+  margin: 0;
   padding: 10px 0;
-  border-block: 1px solid var(--line);
   font-size: var(--fs-sm);
 }
 
@@ -529,18 +549,94 @@
   overflow-x: auto;
 }
 
+.rv-mobile {
+  display: none;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.rv-reach {
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  padding: 0 16px;
+}
+
+.rv-reach > summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.rv-reach > summary:hover {
+  color: var(--text);
+}
+
+.rv-reach[open] > summary {
+  padding-bottom: 4px;
+}
+
 @media (max-width: 880px) {
   .rv-body {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
+    grid-template-rows: auto minmax(0, 1fr);
     overflow-y: auto;
     align-content: start;
   }
 
-  .rv-list {
-    max-height: 46vh;
-    border-right: 0;
+  .rv-mobile {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
     border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .rv-mobile-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .rv-mobile-pick {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .rv-mobile-pick select {
+    width: 100%;
+    min-height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    font: var(--fs-sm) var(--sans);
+  }
+
+  .rv-mobile-progress {
+    flex: none;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .rv-mobile-progress b {
+    color: var(--text);
+    font-family: var(--mono);
+  }
+
+  .rv-mobile-check {
+    margin-left: auto;
+  }
+
+  .rv-list {
+    display: none;
   }
 
   .rv-detail {
@@ -548,9 +644,14 @@
     padding: 12px 12px 32px;
   }
 
-  .rv-top {
+  .rv-top,
+  .rv-reach {
     flex-wrap: wrap;
     padding: 8px 12px;
+  }
+
+  .rv-reach > summary {
+    padding: 0;
   }
 
   .rv-why {
