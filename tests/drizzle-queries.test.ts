@@ -296,3 +296,130 @@ function wrap<T>(x: T) { return x; }
   });
   assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
 });
+
+test("unrelated imported db client object does not create query edges", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "custom.ts": `export const db = { select: () => ({ from: (_t: unknown) => [] }) };
+`,
+    "app.ts": `import { db } from "./custom";
+import { users } from "./schema";
+export function run() { return db.select().from(users); }
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
+});
+
+test("function parameter shadowing blocks client and table bindings", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "db.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+export const db = drizzle({});
+`,
+    "app.ts": `import { db } from "./db";
+import { users } from "./schema";
+export function shadowTable(users: unknown) { return db.select().from(users); }
+export function shadowDb(db: { select: () => { from: (t: unknown) => unknown } }) {
+  return db.select().from(users);
+}
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
+});
+
+test("local block const shadowing blocks table and client bindings", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "db.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+export const db = drizzle({});
+`,
+    "app.ts": `import { db } from "./db";
+import { users } from "./schema";
+export function shadowTable() {
+  const users = { not: "a table" };
+  return db.select().from(users);
+}
+export function shadowDb() {
+  const db = { select: () => ({ from: (_t: unknown) => [] }) };
+  return db.select().from(users);
+}
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
+});
+
+test("shadowed drizzle constructor import does not create client provenance", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "app.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+import { users } from "./schema";
+export function run(drizzle: (x: unknown) => any) {
+  const db = drizzle({});
+  return db.select().from(users);
+}
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.kind === "query").length, 0);
+});
+
+test("imported tables must resolve through actual exported binding", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+const users = pgTable("users_private", { id: serial("id").primaryKey() });
+export const other = pgTable("other", { id: serial("id").primaryKey() });
+`,
+    "renamed.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+const users = pgTable("users_renamed", { id: serial("id").primaryKey() });
+export { users as people };
+`,
+    "db.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+export const db = drizzle({});
+`,
+    "app.ts": `import { db } from "./db";
+import { users } from "./schema";
+import { users as renamedUsers } from "./renamed";
+export function nonExported() { return db.select().from(users); }
+export function renamedWrongName() { return db.select().from(renamedUsers); }
+`,
+    "ok.ts": `import { db } from "./db";
+import { people } from "./renamed";
+export function renamedOk() { return db.select().from(people); }
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.from === "app.ts#nonExported").length, 0);
+  assert.equal(g.edges.filter((e) => e.from === "app.ts#renamedWrongName").length, 0);
+  const ok = g.edges.filter((e) => e.from === "ok.ts#renamedOk" && e.kind === "query");
+  assert.equal(ok.length, 1);
+  assert.ok(String(ok[0].to).includes("users_renamed"));
+});
+
+test("imported client must resolve to exported proven drizzle client", async () => {
+  const g = await graphOf({
+    "schema.ts": `import { pgTable, serial } from "drizzle-orm/pg-core";
+export const users = pgTable("users", { id: serial("id").primaryKey() });
+`,
+    "db.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+const db = drizzle({});
+export { db as database };
+`,
+    "app.ts": `import { db } from "./db";
+import { users } from "./schema";
+export function wrongName() { return db.select().from(users); }
+`,
+    "ok.ts": `import { database } from "./db";
+import { users } from "./schema";
+export function ok() { return database.select().from(users); }
+`,
+  });
+  assert.equal(g.edges.filter((e) => e.from === "app.ts#wrongName").length, 0);
+  const ok = g.edges.filter((e) => e.from === "ok.ts#ok" && e.kind === "query");
+  assert.equal(ok.length, 1);
+});

@@ -8,6 +8,10 @@ export interface QueryFact {
   line: number;
   /** Resolved only through declared ORM table bindings, never by SQL table name. */
   tableModel?: string;
+  /** Local Drizzle client identifier for ORM query facts. */
+  client?: string;
+  /** Whether `client` is a proven local drizzle() construction in this file. */
+  clientLocal?: boolean;
 }
 interface Token {
   word: string;

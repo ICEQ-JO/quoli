@@ -31,14 +31,24 @@ export function drizzleClients(root: Node, facts: FileFacts): string[] {
     const name = decl.childForFieldName("name");
     const value = decl.childForFieldName("value");
     if (name?.type !== "identifier" || value?.type !== "call_expression") continue;
-    const fn = calleeName(value.childForFieldName("function"), imported);
-    if (fn && (fn === "drizzle-orm.drizzle" || /^drizzle-orm\/.+\.drizzle$/.test(fn)))
-      clients.push(name.text);
+    const callee = value.childForFieldName("function");
+    const fn = calleeName(callee, imported);
+    if (!fn || !(fn === "drizzle-orm.drizzle" || /^drizzle-orm\/.+\.drizzle$/.test(fn))) continue;
+    if (callee?.type === "identifier" && isShadowedAtCall(value, callee.text)) continue;
+    clients.push(name.text);
   }
   // Also recognize direct drizzle(...) import: import { drizzle } from "drizzle-orm/node-postgres"; const db = drizzle(...)
   // Handled above via imported map.
   return clients;
 }
+
+const FUNCTION_SCOPES = new Set([
+  "arrow_function",
+  "function_expression",
+  "function_declaration",
+  "generator_function_declaration",
+  "method_definition",
+]);
 
 function ownerAt(facts: FileFacts, line: number): string {
   let best: { id: string; size: number } | null = null;
@@ -51,11 +61,48 @@ function ownerAt(facts: FileFacts, line: number): string {
   return best?.id ?? `${facts.path}#<module>`;
 }
 
-function isKnownDrizzleClient(name: string, clients: Set<string>, imports: Set<string>): boolean {
-  if (clients.has(name)) return true;
-  // Import provenance: an imported binding can be a db client from another module.
-  // Exclude if it is also a known local drizzle table binding in this scope? No, tables are in drizzleTables.
-  return imports.has(name);
+function isShadowedAtCall(node: Node, name: string): boolean {
+  for (let scope: Node | null = node.parent; scope; scope = scope.parent) {
+    if (!FUNCTION_SCOPES.has(scope.type)) continue;
+    const params = scope.childForFieldName("parameters");
+    if (params?.descendantsOfType("identifier").some((id) => id.text === name)) return true;
+    const body = scope.childForFieldName("body");
+    if (body) {
+      for (const decl of body.descendantsOfType("variable_declarator")) {
+        const n = decl.childForFieldName("name");
+        if (n?.type === "identifier" && n.text === name) return true;
+        if (
+          n &&
+          n.type !== "identifier" &&
+          n.descendantsOfType("identifier").some((id) => id.text === name)
+        )
+          return true;
+      }
+      for (const fn of body.descendantsOfType([
+        "function_declaration",
+        "class_declaration",
+        "class",
+      ])) {
+        const n = fn.childForFieldName("name");
+        if (n?.text === name) return true;
+      }
+      for (const c of body.descendantsOfType("catch_clause")) {
+        const p = c.childForFieldName("parameter");
+        if (p?.descendantsOfType("identifier").some((id) => id.text === name)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function clientProvenance(
+  name: string,
+  clients: Set<string>,
+  imports: Set<string>,
+): { client: string; clientLocal: boolean } | null {
+  if (clients.has(name)) return { client: name, clientLocal: true };
+  if (imports.has(name)) return { client: name, clientLocal: false };
+  return null;
 }
 
 /** Direct Drizzle query builder calls on a recognized db client. */
@@ -65,25 +112,24 @@ export function drizzleQueries(root: Node, facts: FileFacts): QueryFact[] {
   for (const imp of facts.imports) for (const b of imp.bindings) importedLocals.add(b.local);
   const localTables = new Set<string>();
   for (const t of facts.tables) if (t.source === "Drizzle" && t.model) localTables.add(t.model);
-  // Table bindings may also be imported. Keep them as candidates; resolve validates.
   const tableCandidates = new Set<string>(localTables);
-  for (const imp of facts.imports) {
-    for (const b of imp.bindings) {
-      // Any imported name could be a drizzle table binding; resolution confirms.
-      tableCandidates.add(b.local);
-    }
-  }
+  for (const imp of facts.imports) for (const b of imp.bindings) tableCandidates.add(b.local);
   const clients = new Set(drizzleClients(root, facts));
 
   const out: QueryFact[] = [];
   const seen = new Set<string>();
 
-  function push(model: string, access: "read" | "write", line: number) {
+  function push(
+    model: string,
+    access: "read" | "write",
+    line: number,
+    prov: { client: string; clientLocal: boolean },
+  ) {
     const owner = ownerAt(facts, line);
-    const key = `${owner}|${model}|${access}|${line}`;
+    const key = `${owner}|${model}|${access}|${line}|${prov.client}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ owner, name: model, access, line, tableModel: model });
+    out.push({ owner, name: model, access, line, tableModel: model, ...prov });
   }
 
   for (const n of root.descendantsOfType("call_expression")) {
@@ -97,13 +143,14 @@ export function drizzleQueries(root: Node, facts: FileFacts): QueryFact[] {
     // db.insert(table), db.update(table), db.delete(table)
     if (method === "insert" || method === "update" || method === "delete") {
       if (obj.type !== "identifier") continue;
-      if (!isKnownDrizzleClient(obj.text, clients, importedLocals)) continue;
+      const prov = clientProvenance(obj.text, clients, importedLocals);
+      if (!prov) continue;
       const tableArg = args?.namedChild(0);
       const table = tableArg?.type === "identifier" ? tableArg.text : null;
       if (!table || !tableCandidates.has(table)) continue;
-      // Exclude if table is a known drizzle client - "unrelated db-like objects or table variables..."
       if (clients.has(table)) continue;
-      push(table, "write", n.startPosition.row + 1);
+      if (isShadowedAtCall(n, prov.client) || isShadowedAtCall(n, table)) continue;
+      push(table, "write", n.startPosition.row + 1, prov);
       continue;
     }
 
@@ -113,7 +160,6 @@ export function drizzleQueries(root: Node, facts: FileFacts): QueryFact[] {
       const table = tableArg?.type === "identifier" ? tableArg.text : null;
       if (!table || !tableCandidates.has(table)) continue;
       if (clients.has(table)) continue;
-      // find root object of select chain: db.select(...).from(table)
       const selectCall = obj;
       if (selectCall.type !== "call_expression") continue;
       const selectFn = selectCall.childForFieldName("function");
@@ -121,8 +167,10 @@ export function drizzleQueries(root: Node, facts: FileFacts): QueryFact[] {
       if (selectFn.childForFieldName("property")?.text !== "select") continue;
       const dbObj = selectFn.childForFieldName("object");
       if (dbObj?.type !== "identifier") continue;
-      if (!isKnownDrizzleClient(dbObj.text, clients, importedLocals)) continue;
-      push(table, "read", n.startPosition.row + 1);
+      const prov = clientProvenance(dbObj.text, clients, importedLocals);
+      if (!prov) continue;
+      if (isShadowedAtCall(n, prov.client) || isShadowedAtCall(n, table)) continue;
+      push(table, "read", n.startPosition.row + 1, prov);
     }
   }
 

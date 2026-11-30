@@ -324,17 +324,37 @@ export function resolveGraph(ctx: ResolveContext): {
 
     for (const q of f.queries) {
       if (!q.tableModel) continue;
+      const client = q.client;
+      if (!client) continue;
+      let clientOk = false;
+      if (q.clientLocal) {
+        clientOk = (f.drizzleClients ?? []).includes(client) && !mine.get(client);
+      } else {
+        const cb = scope.get(client);
+        if (cb?.name && !mine.get(client)) {
+          clientOk = cb.files.some((file) => {
+            const tf = byPath.get(file);
+            const local = tf?.exports[cb.name as string];
+            return !!local && (tf?.drizzleClients ?? []).includes(local);
+          });
+        }
+      }
+      if (!clientOk) continue;
+
       const localTables = drizzleTablesByFile.get(f.path)?.get(q.tableModel) ?? [];
       const binding = scope.get(q.tableModel);
       const localSymbol = mine.get(q.tableModel);
       let targetTable: CodeTable | null = null;
       if (localTables.length > 0) {
-        // Local declared table; import or symbol shadowing with same local name is ambiguous.
         if (localTables.length === 1 && !binding && !localSymbol) targetTable = localTables[0];
       } else if (binding?.name && !localSymbol) {
         const hits: CodeTable[] = [];
-        for (const file of binding.files)
-          for (const t of drizzleTablesByFile.get(file)?.get(binding.name) ?? []) hits.push(t);
+        for (const file of binding.files) {
+          const tf = byPath.get(file);
+          const local = tf?.exports[binding.name];
+          if (!local) continue;
+          for (const t of drizzleTablesByFile.get(file)?.get(local) ?? []) hits.push(t);
+        }
         if (hits.length === 1) targetTable = hits[0];
       }
       if (targetTable) add(q.owner, targetTable.id, "query", "resolved", f.path, q.line, q.access);
