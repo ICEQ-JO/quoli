@@ -1012,6 +1012,43 @@ test("code discovery does not follow source or SQL symlinks outside the project"
   }
 });
 
+test("v4 caches reparse page entries and Drizzle query facts", async () => {
+  const dir = repo({
+    "db.ts": 'import { drizzle } from "drizzle-orm/node-postgres";\nexport const db = drizzle({});',
+    "schema.ts":
+      'import { pgTable, serial } from "drizzle-orm/pg-core";\nexport const users = pgTable("users", { id: serial("id") });',
+    "app/page.tsx":
+      'import { db } from "../db";\nimport { users } from "../schema";\nexport default function Page() { return db.select().from(users); }',
+  });
+  const cache = mkdtempSync(join(tmpdir(), "quoli-graph-cache-"));
+  try {
+    const cold = await buildCodeGraph(options(dir, cache));
+    assert.ok(cold.routes?.some((r) => r.surface === "page" && r.handler));
+    assert.ok(cold.edges.some((e) => e.kind === "query" && e.access === "read"));
+    const cacheFile = join(cache, readdirSync(cache).find((f) => f.endsWith(".json")) as string);
+    const stored = JSON.parse(readFileSync(cacheFile, "utf8"));
+    stored.version = 4;
+    for (const entry of Object.values(stored.files)) {
+      const { facts } = entry as { facts: Record<string, unknown> };
+      facts.routes = [];
+      facts.queries = [];
+      delete facts.drizzleClients;
+    }
+    writeFileSync(cacheFile, JSON.stringify(stored));
+    const rebuilt = await buildCodeGraph(options(dir, cache));
+    assert.equal(rebuilt.stats.parsed, 3);
+    assert.deepEqual(rebuilt.routes, cold.routes);
+    assert.deepEqual(rebuilt.edges, cold.edges);
+    const warm = await buildCodeGraph(options(dir, cache));
+    assert.equal(warm.stats.cached, 3);
+    assert.deepEqual(warm.routes, cold.routes);
+    assert.deepEqual(warm.edges, cold.edges);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(cache, { recursive: true, force: true });
+  }
+});
+
 test("incompatible cached TS facts (missing call offsets) are reparsed", async () => {
   const dir = repo({
     "app.ts": "export function save() { return 1; }\nexport function run() { return save(); }",
