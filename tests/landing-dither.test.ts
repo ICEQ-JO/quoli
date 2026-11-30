@@ -18,9 +18,14 @@ test("landing renders dither-native sections without screenshot gallery", () => 
     "Keep your workflow.",
     "Add the missing view.",
     "Join the waitlist",
+    "Star on GitHub",
+    "Synthetic session",
   ])
     assert.ok(html.includes(text), text);
   assert.ok(html.includes('id="product"'));
+  // before GitHub answers the count is unknown: no number, no lit star
+  assert.ok(html.includes("Star us on GitHub"));
+  assert.doesNotMatch(html, /is-lit|\d+ stars/);
   assert.ok(html.includes('id="get-started"'));
   assert.ok(html.includes('id="waitlist"'));
   assert.doesNotMatch(html, /tour-tab-|ProductScreenshot|product\/review\.jpg/);

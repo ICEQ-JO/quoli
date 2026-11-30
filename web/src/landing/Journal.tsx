@@ -1,4 +1,5 @@
 import { articleAt, articles, type JournalArticle } from "./articles.tsx";
+import { Diorama } from "./diorama.tsx";
 import { JournalArt } from "./JournalArt.tsx";
 import { Arrow } from "./ui.tsx";
 
@@ -37,33 +38,6 @@ function StoryLink({ article }: { article: JournalArticle }) {
     </article>
   );
 }
-export function JournalTeaser() {
-  return (
-    <section className="journal-teaser" aria-labelledby="journal-teaser-title">
-      <div>
-        <h2 id="journal-teaser-title">
-          The research behind
-          <br />
-          <em>the problem.</em>
-        </h2>
-        <p>
-          Studies and perspectives on coding agents: what the evidence says about review, trust and
-          the work after generation.
-        </p>
-        <a className="primary-link" href="/journal/">
-          Explore research &amp; insights <Arrow />
-        </a>
-      </div>
-      <a href={articleHref(articles[0])} className="journal-teaser-story">
-        <JournalArt kind="context" />
-        <span>
-          {articles[0].title}
-          <Arrow diagonal />
-        </span>
-      </a>
-    </section>
-  );
-}
 function JournalIndex() {
   return (
     <>
@@ -80,6 +54,7 @@ function JournalIndex() {
           </p>
           <span>Research, perspectives & practical review</span>
         </div>
+        <Diorama kind="library" className="journal-shelf" />
       </header>
       <StoryLink article={articles[0]} />
       <div className="journal-stories">
