@@ -66,6 +66,9 @@ export function BoardPage({
   const [projects, refreshProjects, projectsError] = useData("projects", api.projects);
   const project = projects?.find((p) => p.id === projectId) ?? null;
   const root = project?.root ?? null;
+  useEffect(() => {
+    document.getElementById(`tab-${lens}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [lens, project?.id]);
 
   const [sessions, refreshSessions, sessionsError] = useData(`sessions:${projectId}`, () =>
     api.sessions(projectId),
