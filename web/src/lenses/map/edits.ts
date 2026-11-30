@@ -64,10 +64,16 @@ interface PatchSection {
   lines: string[];
 }
 
-function parsePatch(text: string): PatchSection[] {
+function parsePatch(text: string): PatchSection[] | null {
+  const lines = text.split(/\r?\n/);
+  const begin = lines.findIndex((l) => l.startsWith("*** Begin Patch"));
+  if (begin < 0) return null;
+  const end = lines.findIndex((l, i) => i > begin && l.startsWith("*** End Patch"));
+  if (end < 0) return null;
+
   const sections: PatchSection[] = [];
   let current: PatchSection | null = null;
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of lines.slice(begin + 1, end)) {
     const head = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
     if (head) {
       current = {
@@ -84,16 +90,18 @@ function parsePatch(text: string): PatchSection[] {
       current.moveTo = line.slice("*** Move to: ".length).trim();
       continue;
     }
-    if (line.startsWith("*** End Patch") || line.startsWith("*** End of File")) continue;
+    if (line.startsWith("*** End of File")) continue;
     current.lines.push(line);
   }
   return sections;
 }
 
 function patchEdits(text: string, admitted: Set<string>): FileEdit[] {
+  const sections = parsePatch(text);
+  if (sections === null) return [];
   const out: FileEdit[] = [];
   const byFile = new Map<string, FileEdit>();
-  for (const section of parsePatch(text)) {
+  for (const section of sections) {
     const file = resolvePatchFile(section, admitted);
     if (!file) continue;
     const edit = byFile.get(file) ?? { file, added: [], whole: false };
@@ -112,7 +120,7 @@ function patchEdits(text: string, admitted: Set<string>): FileEdit[] {
       edit.added = [];
       continue;
     }
-    // Update: capture added replacement text conservatively; no hunk headers or removed lines.
+    // Update: capture added replacement text only from supported hunks.
     for (const piece of addedPieces(section.lines)) edit.added.push(piece);
     edit.added = edit.added.filter((a) => a.trim());
   }
@@ -144,6 +152,7 @@ function admittedMatch(path: string, admitted: Set<string>): string | null {
 function addedPieces(lines: string[]): string[] {
   const pieces: string[] = [];
   let block: string[] = [];
+  let inHunk = false;
   const flush = () => {
     if (block.length > 0) {
       pieces.push(block.join("\n"));
@@ -151,10 +160,17 @@ function addedPieces(lines: string[]): string[] {
     }
   };
   for (const line of lines) {
-    if (line.startsWith("@@") || line.startsWith("***")) {
+    if (line.startsWith("@@")) {
       flush();
+      inHunk = true;
       continue;
     }
+    if (line.startsWith("***")) {
+      flush();
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk) continue;
     if (line.startsWith("+")) {
       block.push(line.slice(1));
       continue;

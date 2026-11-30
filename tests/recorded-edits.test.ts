@@ -172,3 +172,36 @@ test("ambiguous or missing current-source matches do not seed symbols", () => {
   assert.equal(editedSymbols(text, [...syms], ["return 1;"]).size, 0);
   assert.equal(editedSymbols(text, [...syms], ["missing"]).size, 0);
 });
+
+test("patch content after End Patch cannot invent seeds", () => {
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: src/a.ts",
+    "@@",
+    "-old",
+    "+ok",
+    "*** End Patch",
+    "+unrelatedText",
+    "*** Update File: src/a.ts",
+    "@@",
+    "-ok",
+    "+leak",
+  ].join("\n");
+  assert.deepEqual(editsOf(edit({ patch }))[0], { file: "src/a.ts", added: ["ok"], whole: false });
+});
+
+test("missing End Patch is treated as malformed with no seeds", () => {
+  const patch = ["*** Begin Patch", "*** Update File: src/a.ts", "@@", "-old", "+new"].join("\n");
+  assert.deepEqual(editsOf(edit({ patch })), []);
+});
+
+test("update additions without a hunk do not seed symbols", () => {
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: src/a.ts",
+    "+new",
+    "-old",
+    "*** End Patch",
+  ].join("\n");
+  assert.deepEqual(editsOf(edit({ patch })), [{ file: "src/a.ts", added: [], whole: false }]);
+});
