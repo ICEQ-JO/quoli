@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Mark } from "../components/Mark.tsx";
 
 export { Mark } from "../components/Mark.tsx";
@@ -48,5 +49,48 @@ export function Moon({ dark }: { dark: boolean }) {
         <path d="M18.5 15.5A8 8 0 0 1 8.5 5.1a8.2 8.2 0 1 0 10 10.4Z" />
       )}
     </svg>
+  );
+}
+
+// One request per page load, shared by every button. An unknown count shows no number.
+let stars: Promise<number | null> | undefined;
+const fetchStars = () => {
+  stars ??= fetch(REPO.replace("github.com/", "api.github.com/repos/"))
+    .then((res) => (res.ok ? res.json() : null))
+    .then((repo) => (typeof repo?.stargazers_count === "number" ? repo.stargazers_count : null))
+    .catch(() => null);
+  return stars;
+};
+
+export function useStars() {
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetchStars().then((value) => live && setCount(value));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return count;
+}
+
+export function StarButton({ className }: { className: string }) {
+  const count = useStars();
+  return (
+    <a className={`star-button ${className}`} href={REPO}>
+      <GitHubIcon />
+      <span className="star-label">Star on GitHub</span>
+      <span className="star-count">
+        <svg aria-hidden="true" viewBox="0 0 11 11" width="13" height="13" fill="currentColor">
+          <path d="M5 0h1v2h1v2h4v1h-1v1H9v1H8v2h1v2H7v-1H6V9H5v1H4v1H2V9h1V7H2V6H1V5H0V4h4V2h1z" />
+        </svg>
+        {count !== null && (
+          <>
+            {count.toLocaleString("en")}
+            <span className="sr-only"> stars</span>
+          </>
+        )}
+      </span>
+    </a>
   );
 }

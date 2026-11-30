@@ -87,3 +87,11 @@ the owner are approved for public marketing, including their visible app data an
 code. This is an explicit exception for those assets only; never read or upload
 private session stores. Research & insights is the visitor-facing name of the
 editorial section. Its existing `/journal/` URLs remain stable.
+
+## Owner refinement — 2026-11-30 (#103)
+
+The landing page links to the source repository and asks for a GitHub star, in the
+header and beside the hero's primary action, with the live star count. This
+supersedes every earlier "no source-repository link" direction. An unknown count
+shows no number. The star request is the only third-party request the page makes
+and is stated on the Privacy view.

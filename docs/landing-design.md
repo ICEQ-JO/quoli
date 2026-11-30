@@ -218,3 +218,57 @@ is still. Terminal and screenshot arrivals take 240ms, FAQ expansion 260ms and
 arrow feedback 180ms. The existing palette, copy, real product captures and clear
 privacy boundaries remain the visual and factual foundation. No motion library,
 remote asset service or evidence access was added.
+
+## Dither city and star button — 2026-11-30 (#103)
+
+This replaces the pixel panorama and recorder as the hero. `hero-board.tsx` ray
+casts an isometric city on the dither engine: each block stands for a file, and a
+synthetic eight-step session moves between them in the app's activity colors
+(`--act-*` in `landing.css`). Touched files rise and keep their color; edits glow
+on the ground. The pointer lifts nearby blocks. The transport pauses and scrubs;
+reduced motion shows the finished session still. Each lens card has its own field
+(call strip, file tiles, branch line, service wiring). Hero copy sits on flat
+paper, never over the dither.
+
+`StarButton` in `ui.tsx` reads `stargazers_count` from GitHub's public API once per
+page load and shows no number when that fails.
+
+
+Owner direction the same day: the page should move on its own, not only on hover,
+but after review the looping effects on interface elements (bouncing arrows,
+hopping cards, flashing rows, pulsing labels) read as immature and were removed.
+Motion belongs to the illustrations: the city and its travelling waves, the lens
+fields, the research art, dither textures and the team diagram's packet. Cards,
+buttons, text and data stay still. All of it stops for reduced motion.
+
+## Page structure — 2026-11-30 (#103)
+
+The owner found the section structure repetitive and rough. The home page now
+shares one 1200px column from header to footer and reads: hero, the connected
+trail, a lens switcher, spend beside signals, team sharing with its evidence
+boundaries, setup, FAQ, research, and a night closing band with signup and the
+star button. Tinted bands meet the page through a dithered dissolve instead of
+divider rules. Mission, Roadmap, Privacy, License and Research carry their own
+fields from `page-art.tsx`.
+
+## Quoli's own lens chapters, star map and footer — 2026-11-30 (#103)
+
+The owner asked for a page with more life that borrows no other site's
+structure: no card grid over painted water, no cloud-and-coin banner and no
+giant-wordmark footer. Quoli's versions come from its own
+ideas. The four lenses are chapters on one dashed session thread, each with an
+isometric block world (`diorama.tsx`) in the hero city's projection. The open
+source section is a star map: the mark as squares, one lit per GitHub star, the
+next one pulsing, and nothing lit when the count is unknown. The footer is a
+branch graph with links as commits. Research uses a bookshelf diorama. The slim
+navigation, even information-page rows and research cards remain.
+
+## Sky, guided scrolling and the dot bar — 2026-11-30 (#103)
+
+At the owner's request the page opens on a dithered sky: stepped pixel clouds
+behind the code city, with a turning pixel star that links to GitHub. The bar
+floats, streams activity-coloured dots through its middle, fills links with
+moving dots and shows scroll progress. Sections arrive as they are reached, the
+lens thread draws itself and wide screens get a section rail; none of it hides
+content without JavaScript or with reduced motion. Three doors on the home page
+lead to Research, Roadmap and Mission.
