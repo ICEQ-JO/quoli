@@ -3,7 +3,6 @@ import type { SessionDetail, SessionReview } from "../../../shared/model.ts";
 import { ago, costKind, duration, money } from "../format.ts";
 import { Link } from "../router.ts";
 import { RenameSession, SessionName } from "./SessionName.tsx";
-import { Trace } from "./Trace.tsx";
 import { AgentTag, useNow } from "./ui.tsx";
 
 /** What the selected session is, at a glance, above every lens. */
@@ -40,7 +39,6 @@ export function SessionHeader({
           Rename
         </button>
         {renaming && <RenameSession session={session} close={() => setRenaming(false)} />}
-        <Trace trace={session.trace} max={64} />
         <Link
           to={summaryHref}
           className="sh-cost"
@@ -90,8 +88,8 @@ export function SessionHeader({
             to={reviewHref}
             title={
               review.source === "git"
-                ? "Files that differ from where the session began, per Git. Open the Review lens"
-                : "Files from the agent's recorded edits. Open the Review lens"
+                ? "Files that differ from where the session began, per Git. Open Changes"
+                : "Files from the agent's recorded edits. Open Changes"
             }
           >
             {review.files.length} {review.files.length === 1 ? "file" : "files"} changed

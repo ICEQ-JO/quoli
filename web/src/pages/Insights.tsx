@@ -40,7 +40,7 @@ export function SessionTrendsView() {
   return (
     <div className="page wide">
       <PageHead
-        title="Usage"
+        title="Analytics"
         actions={
           <>
             <label className="sr-only" htmlFor="i-p">

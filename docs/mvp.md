@@ -4,6 +4,10 @@ Status: **delivered** (Increments 1–4 are on `main`). Owner direction 2026-11-
 
 This page is the working backlog for the MVP. Each increment is tracked as a GitHub issue (work is tracked on GitHub only). Build them in order. Every increment must keep `pnpm demo`, `pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm build` passing.
 
+## App UX V2 — current increment (Phase 1.5)
+
+Owner direction 2026-11-30: prioritize **reviewing completed agent work**, with live monitoring alongside. The [V2 assessment](app-ux-v2.md) (#111) distinguishes functional delivery from usability. Active implementation: #112 stable shell/navigation, #113 focused session Overview/Changes and progressive source evidence, #114 actionable Home with local trends. These are in progress on a branch, not released. Deeper Code/Git/Infrastructure workflow changes follow this foundation; PR/CI awareness requires a separately scoped opt-in GitHub API integration. Landing/README remain owner-owned, startup/multiplayer remain deferred. Human comprehension, real-device and screen-reader validation remain open.
+
 ## What testing on a real repository showed
 
 Found by the owner running Quoli on the Quoli repository itself:

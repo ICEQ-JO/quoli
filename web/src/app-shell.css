@@ -1,0 +1,267 @@
+/* App V2: fixed context and navigation rows keep every view in the same place. */
+.app,
+.app.is-summary {
+  grid-template-rows: 90px auto minmax(0, 1fr) auto;
+}
+.topbar {
+  display: grid;
+  grid-template-rows: 46px 44px;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  min-width: 0;
+}
+.board-context,
+.board-navigation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 16px;
+}
+.board-context {
+  border-bottom: 1px solid var(--line);
+}
+.board-context .project-select {
+  width: auto;
+  max-width: 220px;
+  min-width: 0;
+}
+.board-context .branch-pill {
+  min-width: 0;
+  max-width: 240px;
+}
+.board-context .bp-name {
+  min-width: 0;
+}
+.board-scope {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.board-project-link {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  padding: 8px;
+  border-radius: var(--radius);
+}
+.board-project-link:hover {
+  background: var(--hover);
+}
+.board-navigation .lenses {
+  display: flex;
+  flex: 1;
+  flex-wrap: nowrap;
+  margin: 0;
+  padding: 0;
+  gap: 16px;
+  height: 44px;
+  width: auto;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.board-navigation .lenses button {
+  flex: none;
+  height: 44px;
+  padding: 0 2px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+.board-navigation .lenses button.active {
+  background: transparent;
+  border-bottom-color: var(--text);
+  box-shadow: none;
+}
+.board-tools {
+  display: grid;
+  grid-template-columns: repeat(3, 30px);
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 98px;
+  gap: 4px;
+}
+.board-tools .search-button {
+  grid-column: 1;
+}
+.board-tools [aria-label="Replay controls"] {
+  grid-column: 2;
+}
+.board-tools [aria-label="Details panel"] {
+  grid-column: 3;
+}
+.session-head {
+  padding: 16px 20px;
+}
+.session-head .sh-row {
+  flex-wrap: nowrap;
+}
+.session-head h1 {
+  font-size: 16px;
+}
+.session-head .sh-meta {
+  gap: 6px 12px;
+}
+.nav-worktree-group summary {
+  padding: 6px 12px 6px 24px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.nav-connection {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-xs);
+}
+.nav-connection > summary {
+  padding: 8px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.nav-connection .nav-dot {
+  display: inline-block;
+  margin-right: 6px;
+}
+.nav-dot.connection-warning {
+  background: var(--warn);
+}
+.nav-connection .nav-scope {
+  margin: 4px 8px;
+  display: grid;
+  gap: 10px;
+}
+@media (max-width: 820px) {
+  .app,
+  .app.is-summary {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 90px auto minmax(420px, 1fr) auto auto auto;
+    grid-template-areas: "top" "head" "canvas" "inspector" "timeline" "side";
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+  .board-context,
+  .board-navigation {
+    padding: 0 12px;
+  }
+  .board-context .project-select {
+    max-width: 130px;
+  }
+  .board-context .branch-pill {
+    max-width: 160px;
+  }
+  .board-scope {
+    display: none;
+  }
+  .board-project-link {
+    margin-left: auto;
+  }
+  .session-head .sh-row {
+    flex-wrap: wrap;
+  }
+  .session-head h1 {
+    flex-basis: 100%;
+    order: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 760px) {
+  .nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0;
+    padding: 4px 12px 0;
+    overflow: visible;
+  }
+  .nav-top {
+    padding: 0;
+    grid-column: 1 / -1;
+  }
+  .nav > .nav-list:not(.nav-bottom):not(.nav-projects) {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+  }
+  .nav > .nav-section {
+    display: none;
+  }
+  .nav-bottom {
+    margin: 0;
+    flex-wrap: nowrap;
+  }
+  .nav-connection {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    align-self: center;
+  }
+  .nav-connection .nav-scope {
+    max-width: 160px;
+  }
+  .nav-connection > summary {
+    min-height: 44px;
+    align-content: center;
+  }
+  .nav > .nav-list:not(.nav-bottom):not(.nav-projects) {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    margin: 0;
+  }
+  .nav .nav-item {
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .nav-section,
+  .nav-projects,
+  .nav-connection {
+    display: none;
+  }
+  .nav .nav-bottom {
+    position: absolute;
+    right: 58px;
+    top: 4px;
+    border: 0;
+    margin: 0;
+  }
+  .nav-bottom .nav-label,
+  .nav-bottom kbd,
+  .nav-bottom li:last-child {
+    display: none;
+  }
+  .nav-bottom .nav-item {
+    width: 44px;
+    justify-content: center;
+  }
+  .board-context .branch-pill {
+    max-width: 120px;
+  }
+  .board-project-link {
+    padding: 8px 0;
+  }
+  .board-navigation .lenses {
+    gap: 16px;
+  }
+  .board-tools {
+    flex-basis: 140px;
+    grid-template-columns: repeat(3, 44px);
+  }
+  .board-tools .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .board-tools .search-button {
+    width: 44px;
+    height: 44px;
+  }
+}
+@media (max-width: 600px) {
+  .board-context .branch-pill {
+    display: none;
+  }
+}

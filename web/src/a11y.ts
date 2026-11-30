@@ -38,7 +38,7 @@ export const shortcutGroups = (mod = modKey()): ShortcutGroup[] => [
     items: [
       {
         keys: ["1", "2", "3", "4", "5", "6"],
-        does: "Switch lens: Summary, Review, Agents, Map, Git, Infra",
+        does: "Switch view: Overview, Changes, Activity, Code, Git, Infrastructure",
       },
       {
         keys: [mod, "K"],
@@ -56,7 +56,7 @@ export const shortcutGroups = (mod = modKey()): ShortcutGroup[] => [
     ],
   },
   {
-    title: "Review lens",
+    title: "Changes view",
     items: [
       { keys: ["J", "K"], does: "Next or previous changed file" },
       { keys: ["Enter"], does: "Move to the diff of the selected file" },

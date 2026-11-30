@@ -62,7 +62,7 @@ test("the overlay lists every shortcut group", () => {
     [
       "Navigation",
       "Canvas and lists",
-      "Review lens",
+      "Changes view",
       "Code map",
       "Timeline (when focused)",
       "Global",

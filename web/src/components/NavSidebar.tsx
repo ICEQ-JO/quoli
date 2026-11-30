@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Overview, Project } from "../../../shared/model.ts";
 import { modKey } from "../a11y.ts";
 import { api, useData } from "../api.ts";
+import { plural } from "../format.ts";
 import { Link, paths } from "../router.ts";
 import { sharingLabel } from "../scope.ts";
 import { isInternalAgentWorktree } from "../worktrees.ts";
@@ -15,7 +16,7 @@ interface Props {
   overview: Overview | null;
 }
 
-/** The app's main navigation: pages, then every project, then settings. */
+/** Stable global navigation; worktrees and connection details are opt-in. */
 export function NavSidebar({ pathname, projects, overview }: Props) {
   const [sync, refreshSync, syncError] = useData(`shell:sync:${pathname}`, api.sync);
   useEffect(() => {
@@ -71,18 +72,10 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
   return (
     <nav className="nav" aria-label="Main">
       <div className="nav-top">
-        <Link to={paths.home()} className="nav-brand" aria-label="Quoli dashboard">
+        <Link to={paths.home()} className="nav-brand" aria-label="Quoli home">
           <Mark small />
           <span>Quoli</span>
         </Link>
-        <div className="nav-scope">
-          <strong>This computer</strong>
-          <span>Detailed evidence stays here.</span>
-          <Link to={paths.settings("sync")}>{sharingLabel(sync, !!syncError)}</Link>
-          <a href="https://iceq.best/app/" target="_blank" rel="noreferrer">
-            Account &amp; team ↗
-          </a>
-        </div>
         <button
           type="button"
           className="nav-search"
@@ -95,7 +88,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
       </div>
 
       <ul className="nav-list">
-        {item(paths.home(), "Dashboard", Icon.dashboard, pathname === "/")}
+        {item(paths.home(), "Home", Icon.home, pathname === "/")}
         {item(
           paths.sessions(),
           "Sessions",
@@ -108,7 +101,8 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
             </span>
           ),
         )}
-        {item(paths.usage(), "Usage", Icon.usage, pathname.startsWith("/usage"))}
+        {item(paths.projects(), "Projects", Icon.projects, pathname === "/projects")}
+        {item(paths.usage(), "Analytics", Icon.usage, pathname.startsWith("/usage"))}
       </ul>
 
       <div className="nav-section">
@@ -116,7 +110,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
           to={paths.projects()}
           className={`nav-heading ${pathname === "/projects" ? "active" : ""}`}
         >
-          Projects
+          Repositories
         </Link>
         <Link
           to={`${paths.projects()}?connect`}
@@ -147,24 +141,21 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
           return (
             <>
               {visibleProjects
-                .filter((p) => !p.worktreeOf)
+                .filter((p) => !p.worktreeOf || !visibleProjects.some((w) => w.id === p.worktreeOf))
                 .map((p) => {
                   const worktrees = visibleProjects.filter((w) => w.worktreeOf === p.id);
-                  const allWorktrees = (projects ?? []).filter((w) => w.worktreeOf === p.id);
-                  const open =
-                    pathname.startsWith(`/projects/${p.id}`) ||
-                    allWorktrees.some(
-                      (w) => liveIn(w.id) || pathname.startsWith(`/projects/${w.id}`),
-                    );
                   return (
                     <li key={p.id}>
                       {projectLink(p, worktrees.length)}
-                      {open && worktrees.length > 0 && (
-                        <ul className="nav-worktrees" aria-label={`Worktrees of ${p.name}`}>
-                          {worktrees.map((w) => (
-                            <li key={w.id}>{projectLink(w, 0)}</li>
-                          ))}
-                        </ul>
+                      {worktrees.length > 0 && (
+                        <details className="nav-worktree-group">
+                          <summary>{plural(worktrees.length, "worktree")}</summary>
+                          <ul className="nav-worktrees" aria-label={`Worktrees of ${p.name}`}>
+                            {worktrees.map((w) => (
+                              <li key={w.id}>{projectLink(w, 0)}</li>
+                            ))}
+                          </ul>
+                        </details>
                       )}
                     </li>
                   );
@@ -205,6 +196,25 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
           </button>
         </li>
       </ul>
+      <details className="nav-connection">
+        <summary>
+          <span
+            className={`nav-dot ${syncError || sync?.lastError ? "connection-warning" : ""}`}
+            aria-hidden
+          />
+          This computer
+          {(syncError || sync?.lastError) && (
+            <span className="sr-only"> — sync needs attention</span>
+          )}
+        </summary>
+        <div className="nav-scope">
+          <span>Detailed evidence stays on this computer.</span>
+          <Link to={paths.settings("sync")}>{sharingLabel(sync, !!syncError)}</Link>
+          <a href="https://iceq.best/app/" target="_blank" rel="noreferrer">
+            Account &amp; team ↗
+          </a>
+        </div>
+      </details>
     </nav>
   );
 }
