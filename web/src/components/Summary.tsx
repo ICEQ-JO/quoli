@@ -88,7 +88,8 @@ export function Summary({
   );
   const added = changes.reduce((n, c) => n + (c.added ?? 0), 0);
   const removed = changes.reduce((n, c) => n + (c.removed ?? 0), 0);
-  const failedChecks = report.commands.filter((c) => c.status === "failed").length;
+  const checks = report.commands.filter((c) => c.kind !== "other");
+  const failedChecks = checks.filter((c) => c.status === "failed").length;
   return (
     <div className="summary">
       <div className="sum-inner">
@@ -99,6 +100,9 @@ export function Summary({
 
         <Sec id="sum-review" title="Review brief" aside={report.checklist.length || undefined}>
           <div className="sv2-brief">
+            {session.turns[0] && (
+              <p className="sv2-request">{firstLine(session.turns[0].prompt)}</p>
+            )}
             <div className="sv2-cta-row">
               {changes.length > 0 ? (
                 <Link to={href("review", null)} className="btn primary">
@@ -133,14 +137,14 @@ export function Summary({
               <div className="sv2-stat">
                 <dt>Check results</dt>
                 <dd>
-                  {report.commands.length === 0 ? (
-                    <span className="faint">No commands</span>
+                  {checks.length === 0 ? (
+                    <span className="faint">No checks recorded</span>
                   ) : failedChecks > 0 ? (
                     <span className="fail">
-                      {failedChecks} failed / {report.commands.length}
+                      {failedChecks} failed / {checks.length}
                     </span>
                   ) : (
-                    <span>{report.commands.length} recorded</span>
+                    <span>{checks.length} recorded</span>
                   )}
                 </dd>
               </div>
@@ -181,7 +185,7 @@ export function Summary({
                               key={id}
                               to={href("agents", { kind: "tool", id })}
                               className="ref"
-                              title={`Open tool call ${id} in the Agents lens`}
+                              title={`Open tool call ${id} in Activity`}
                             >
                               tool call {i + 1}
                             </Link>
@@ -224,7 +228,7 @@ export function Summary({
                         key={id}
                         to={href("agents", { kind: "tool", id })}
                         className="ref"
-                        title={`Open tool call ${id} in the Agents lens`}
+                        title={`Open tool call ${id} in Activity`}
                       >
                         call {i + 1}
                       </Link>
@@ -252,7 +256,7 @@ export function Summary({
           }
         >
           {changes.length === 0 ? (
-            <p className="faint">No files were changed.</p>
+            <p className="faint">No file changes recorded in the available evidence.</p>
           ) : (
             <div className="sv2-bound">
               <table className="sum-table sv2-compact-table">
@@ -306,9 +310,9 @@ export function Summary({
           </p>
         </Sec>
 
-        <Sec id="sum-ran" title="Check results" aside={report.commands.length || undefined}>
-          {report.commands.length === 0 ? (
-            <p className="faint">No commands were run.</p>
+        <Sec id="sum-ran" title="Recorded checks" aside={checks.length || undefined}>
+          {checks.length === 0 ? (
+            <p className="faint">No test, build, lint or typecheck commands recorded.</p>
           ) : (
             <div className="sv2-bound">
               <table className="sum-table sv2-compact-table">
@@ -324,7 +328,7 @@ export function Summary({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.commands.map((c) => (
+                  {checks.map((c) => (
                     <tr key={c.toolCallId}>
                       <td className="c-kind">
                         <span className={`kind ${c.kind}`}>{KIND_LABEL[c.kind]}</span>
@@ -354,8 +358,7 @@ export function Summary({
 
         <Sec id="sum-asked" title="Activity" aside={session.turns.length || undefined}>
           <p className="sum-note lead">
-            Full prompts, replies, commands, and time details. Long prompts open with native
-            details.
+            Expand the recorded prompts, replies, commands and timing below.
           </p>
           <details className="sv2-disclosure">
             <summary>Prompts and replies ({session.turns.length})</summary>
@@ -379,7 +382,7 @@ export function Summary({
           <details className="sv2-disclosure">
             <summary>Commands ({report.commands.length})</summary>
             {report.commands.length === 0 ? (
-              <p className="faint">No commands were run.</p>
+              <p className="faint">No commands were recorded.</p>
             ) : (
               <div className="sv2-bound">
                 <table className="sum-table sv2-compact-table">
@@ -421,7 +424,7 @@ export function Summary({
           </details>
           <details className="sv2-disclosure">
             <summary>Time and money details</summary>
-            <TimeAndMoney session={session} href={href} embedded />
+            <TimeAndMoney session={session} href={href} />
           </details>
         </Sec>
 
@@ -430,7 +433,7 @@ export function Summary({
             <p className="sum-warn" role="note">
               No price for {totalCost.unpriced.map((m) => `"${m}"`).join(", ")}. Those tokens are
               left out of the total. Add a price in{" "}
-              <Link to={`${paths.settings()}#prices`}>Settings → Prices</Link>.
+              <Link to={paths.settings("prices")}>Settings → Prices</Link>.
             </p>
           )}
           {report.costByModel.length === 0 ? (
@@ -514,7 +517,7 @@ export function Summary({
           )}
           <p className="sum-note">
             Estimate from list prices ({report.priceVersion}), not an invoice.{" "}
-            <Link to={`${paths.settings()}#prices`}>Edit prices</Link>
+            <Link to={paths.settings("prices")}>Edit prices</Link>
           </p>
         </Sec>
 
@@ -553,7 +556,7 @@ export function Summary({
                         key={id}
                         to={href("agents", { kind: "tool", id })}
                         className="ref"
-                        title={`Open tool call ${id} in the Agents lens`}
+                        title={`Open tool call ${id} in Activity`}
                       >
                         call {i + 1}
                       </Link>
@@ -580,23 +583,15 @@ const firstLine = (text: string) =>
     .map((l) => l.trim())
     .find(Boolean) ?? "(empty prompt)";
 
-function TimeAndMoney({
-  session,
-  href,
-  embedded,
-}: {
-  session: SessionDetail;
-  href: Href;
-  embedded?: boolean;
-}) {
+function TimeAndMoney({ session, href }: { session: SessionDetail; href: Href }) {
   const { turns, slowest } = session.report;
   const [all, setAll] = useState(false);
   if (!turns.length && !slowest.length) {
-    return embedded ? (
+    return (
       <p id="sum-time" className="faint">
         No time or usage details were recorded.
       </p>
-    ) : null;
+    );
   }
   const total = turns.reduce((n, t) => n + t.ms, 0);
   const longest = Math.max(1, ...turns.map((t) => t.ms));
@@ -736,34 +731,19 @@ function TimeAndMoney({
       )}
     </>
   );
-  if (embedded) {
-    return (
-      <div id="sum-time">
-        <h3 className="sum-sub" style={{ marginTop: 0 }}>
-          Where the time and money went
-          {total > 0 && (
-            <span className="faint">
-              {" "}
-              · {span(total)} across {turns.length} {turns.length === 1 ? "prompt" : "prompts"}
-            </span>
-          )}
-        </h3>
-        {content}
-      </div>
-    );
-  }
   return (
-    <Sec
-      id="sum-time"
-      title="Where the time and money went"
-      aside={
-        total > 0
-          ? `${span(total)} across ${turns.length} ${turns.length === 1 ? "prompt" : "prompts"}`
-          : undefined
-      }
-    >
+    <div id="sum-time">
+      <h3 className="sum-sub" style={{ marginTop: 0 }}>
+        Where the time and money went
+        {total > 0 && (
+          <span className="faint">
+            {" "}
+            · {span(total)} across {turns.length} {turns.length === 1 ? "prompt" : "prompts"}
+          </span>
+        )}
+      </h3>
       {content}
-    </Sec>
+    </div>
   );
 }
 

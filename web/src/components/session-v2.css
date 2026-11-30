@@ -12,11 +12,19 @@
 }
 
 .sv2-stat {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: var(--bg);
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
   min-width: 0;
+}
+.sv2-request {
+  margin: 0;
+  max-width: 75ch;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
 }
 
 .sv2-stat dt {

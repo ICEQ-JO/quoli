@@ -66,7 +66,7 @@ export function DashboardPage() {
   const reviewPreview = needsReview.slice(0, 4);
 
   return (
-    <div className="page wide">
+    <div className="page wide home-page">
       <PageHead title="Home">
         Review agent work that needs attention, see what is live, and track recent trends.
       </PageHead>
@@ -85,8 +85,8 @@ export function DashboardPage() {
             </span>
           </div>
           <p className="home-lead__sub">
-            Completed agent sessions flagged by recorded signals (failed calls, broad edits, loops,
-            missing usage, or long runs). Open changes to inspect the review lens for that session.
+            Recorded signals worth a closer look. These are review prompts, not a correctness
+            assessment.
           </p>
           {needsReview.length === 0 ? (
             <EmptyState title="Nothing to review">
@@ -167,7 +167,7 @@ export function DashboardPage() {
         <div className="home-stack">
           <section className="panel" aria-labelledby="home-costs">
             <div className="sec-head">
-              <h2 id="home-costs">Costs (local)</h2>
+              <h2 id="home-costs">Estimated spend</h2>
               <span className="faint">estimated at list prices</span>
               <Link to={paths.usage()} className="panel-link">
                 Analytics
@@ -191,7 +191,9 @@ export function DashboardPage() {
               <div className="home-cost-row">
                 <dt>This month</dt>
                 <dd>
-                  <span className="num">{usage ? usd(usage.spend.month) : "…"}</span>
+                  <span className="num">
+                    {usage ? usd(usage.spend.month) : usageError ? "Unavailable" : "…"}
+                  </span>
                 </dd>
               </div>
             </dl>
@@ -203,6 +205,62 @@ export function DashboardPage() {
                 Local guidance only.
               </p>
             )}
+            <p className="home-trends-note">
+              <Link to={paths.settings()}>Manage budgets</Link>
+            </p>
+          </section>
+
+          <section className="panel spend" aria-labelledby="home-trends">
+            <div className="sec-head">
+              <h2 id="home-trends">Spend trend (14 days)</h2>
+              <span className="faint">estimated at list prices</span>
+              <Link to={paths.usage()} className="panel-link">
+                Analytics
+              </Link>
+            </div>
+            {usageError ? (
+              <ErrorState message={usageError} retry={refreshUsage} />
+            ) : usage && usage.days.length > 0 ? (
+              <>
+                <SpendChart
+                  days={usage.days}
+                  budget={budgets?.budgetDailyUsd ?? null}
+                  height={140}
+                />
+                <p className="home-trends-note">
+                  Daily bars from recorded usage (last 14 days). Missing prices or missing usage
+                  mean those tokens are not counted in cost. Use Analytics for filters and details.
+                </p>
+              </>
+            ) : usage ? (
+              <p className="panel-note">No usage recorded in the last 14 days.</p>
+            ) : (
+              <Loading label="Loading spend trend…" lines={2} />
+            )}
+            {usage &&
+              (overview.cost.week.unpriced.length > 0 ||
+                overview.cost.weekSessions.noUsage > 0 ||
+                overview.cost.weekSessions.unpriced > 0) && (
+                <p className="panel-note">
+                  {overview.cost.week.unpriced.length > 0 && (
+                    <>
+                      No price for {overview.cost.week.unpriced.join(", ")}; tokens excluded from
+                      cost totals. <Link to={paths.settings("prices")}>Edit prices</Link>
+                    </>
+                  )}
+                  {overview.cost.week.unpriced.length > 0 &&
+                    (overview.cost.weekSessions.noUsage > 0 ||
+                      overview.cost.weekSessions.unpriced > 0) && <br />}
+                  {(overview.cost.weekSessions.noUsage > 0 ||
+                    overview.cost.weekSessions.unpriced > 0) && (
+                    <>
+                      Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
+                      {overview.cost.weekSessions.unpriced} unpriced,{" "}
+                      {overview.cost.weekSessions.noUsage} with no usage reported.
+                    </>
+                  )}
+                </p>
+              )}
           </section>
 
           <section className="panel home-live-compact" aria-labelledby="home-live">
@@ -231,55 +289,6 @@ export function DashboardPage() {
       </div>
 
       <div className="home-stack">
-        <section className="panel spend" aria-labelledby="home-trends">
-          <div className="sec-head">
-            <h2 id="home-trends">Spend trend (14 days)</h2>
-            <span className="faint">estimated at list prices</span>
-            <Link to={paths.usage()} className="panel-link">
-              Analytics
-            </Link>
-          </div>
-          {usageError ? (
-            <ErrorState message={usageError} retry={refreshUsage} />
-          ) : usage && usage.days.length > 0 ? (
-            <>
-              <SpendChart days={usage.days} budget={budgets?.budgetDailyUsd ?? null} height={140} />
-              <p className="home-trends-note">
-                Daily bars from recorded usage (last 14 days). Missing prices or missing usage mean
-                those tokens are not counted in cost. Use Analytics for filters and details.
-              </p>
-            </>
-          ) : usage ? (
-            <p className="panel-note">No usage recorded in the last 14 days.</p>
-          ) : (
-            <Loading label="Loading spend trend…" lines={2} />
-          )}
-          {usage &&
-            (overview.cost.week.unpriced.length > 0 ||
-              overview.cost.weekSessions.noUsage > 0 ||
-              overview.cost.weekSessions.unpriced > 0) && (
-              <p className="panel-note">
-                {overview.cost.week.unpriced.length > 0 && (
-                  <>
-                    No price for {overview.cost.week.unpriced.join(", ")}; tokens excluded from cost
-                    totals. <Link to={paths.settings("prices")}>Edit prices</Link>
-                  </>
-                )}
-                {overview.cost.week.unpriced.length > 0 &&
-                  (overview.cost.weekSessions.noUsage > 0 ||
-                    overview.cost.weekSessions.unpriced > 0) && <br />}
-                {(overview.cost.weekSessions.noUsage > 0 ||
-                  overview.cost.weekSessions.unpriced > 0) && (
-                  <>
-                    Last 7 days: {overview.cost.weekSessions.estimated} estimated,{" "}
-                    {overview.cost.weekSessions.unpriced} unpriced,{" "}
-                    {overview.cost.weekSessions.noUsage} with no usage reported.
-                  </>
-                )}
-              </p>
-            )}
-        </section>
-
         <section className="panel" aria-labelledby="home-recent">
           <div className="home-recent-head">
             <h2 id="home-recent">Recent activity</h2>
@@ -301,43 +310,6 @@ export function DashboardPage() {
         </section>
 
         {overview.collisions.length > 0 && <CollisionsPanel collisions={overview.collisions} />}
-
-        <section className="panel home-projects-compact" aria-labelledby="home-projects">
-          <div className="sec-head">
-            <h2 id="home-projects">Projects</h2>
-            <Link to={paths.projects()} className="panel-link">
-              Manage
-            </Link>
-          </div>
-          {!projects ? (
-            <Loading />
-          ) : (
-            <ul className="plist">
-              {projects.slice(0, 4).map((p) => {
-                const liveHere = overview.live.some((s) => s.projectId === p.id);
-                return (
-                  <li key={p.id}>
-                    <LiveDot live={liveHere} />
-                    <Link to={paths.board(p.id)} className="plist-name" title={p.root}>
-                      {p.name}
-                    </Link>
-                    <span className="faint">{plural(p.sessions, "session")}</span>
-                    <span className="faint">
-                      {p.lastActivity ? ago(p.lastActivity) : "no events yet"}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {projects && projects.length > 4 && (
-            <p className="panel-note">
-              <Link to={paths.projects()} className="panel-link">
-                All projects
-              </Link>
-            </p>
-          )}
-        </section>
       </div>
     </div>
   );

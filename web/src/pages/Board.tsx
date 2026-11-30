@@ -67,6 +67,7 @@ export function BoardPage({
   const project = projects?.find((p) => p.id === projectId) ?? null;
   const root = project?.root ?? null;
   useEffect(() => {
+    if (!project?.id) return;
     document.getElementById(`tab-${lens}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [lens, project?.id]);
 

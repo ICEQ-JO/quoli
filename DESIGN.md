@@ -1,6 +1,6 @@
 # Design
 
-Recorded from the built system after the 2026-11 redesign (docs/redesign.md, R1–R6). The tokens live in `web/src/styles.css` and the layout in `web/src/redesign.css`; this file says why they are what they are. Product context is in PRODUCT.md.
+Recorded from the built system after the 2026-11 redesign and the review-first V2 foundation (#112–#114). Tokens live in `web/src/styles.css`; `web/src/app-shell.css` stabilizes shell geometry after `web/src/redesign.css`, with scoped Home and session styles. This file records the implemented app; the owner maintains the landing page separately. Product context is in PRODUCT.md.
 
 ## Character
 
@@ -38,7 +38,7 @@ Quoli is a tool for working, not a showcase. Scanning comes first: a developer n
 - **Spacing** uses a 4px base: `--sp-1` … `--sp-6` = 4–32px.
 - **Radii** are 6px (`--radius`) for controls and rows, and 10px (`--radius-lg`) for panels.
 - **Borders and shadow.** Panels are separated by a 1px line rather than shadow. Only floating things (palette, menus, toasts, canvas legends) carry `--float-shadow`.
-- **Shell.** A 232px navigation sidebar (Dashboard, Sessions, Usage, Projects, Settings) sits beside the page. The project board has a top bar (project, branch, lens tabs, search, details toggle), the session list, the lens canvas and an optional inspector. The replay bar runs along the bottom.
+- **Shell.** A 232px sidebar offers Home, Sessions, Projects and Analytics. Repository worktrees expand manually; local/team connection information is a footer disclosure. Board context and view navigation occupy separate 46px and 44px rows. Overview, Changes, Activity, Code, Git and Infrastructure keep the same positions across views; narrow screens scroll the tab strip rather than wrap it. Search, replay and details have reserved slots. A session header identifies the recorded session separately from the current project branch. On phones, primary navigation stays available and board panels stack.
 
 ## Components and patterns
 
@@ -57,7 +57,7 @@ Quoli is a tool for working, not a showcase. Scanning comes first: a developer n
 
 ## Accessibility
 
-- axe-core reports 0 violations on every page in both themes. Last checked on the synthetic large demo at 1280px and 1600px.
+- Historical R1–R6 validation reported zero axe-core violations on its synthetic large demo at 1280px and 1600px. This is not certification of the V2 changes; screen-reader and human comprehension checks remain open.
 - No page scrolls horizontally at 1280px.
 - All controls are keyboard reachable: a skip link, visible focus rings, roving focus on canvas cards, and `?` for the shortcuts.
 - Colour is never the only signal: kinds have icons and labels, failures have text, legends name every mark.
@@ -92,11 +92,16 @@ colour alone.
 
 ## Derived session reach
 
-Review and Code share a compact, scrollable reach region with a native hop select,
-a factual derived summary and disclosure of source paths. Matched edit text keeps
+Review and Code share a collapsed native disclosure named **Possible connections in current source**. Loading, missing matches and partial indexing remain visible in its summary. Expanding it reveals the **Connection steps** select, derived summary, retry controls and source-path coverage. Matched edit text keeps
 the orange edit meaning; reached nodes use neutral dashed card borders and an
 explicit derived label. The legend distinguishes dashed cards from possible-call
 edges. Components retain their engine name rather than implying navigable screens.
 The panel reflows and is keyboard-scrollable; its region is bounded to preserve
 room for code and review. Code can start a fresh bounded reach map, with callers
 left, matched symbols centered and query tables right, then use normal exploration.
+
+## Review-first hierarchy (#113, #114)
+
+Home leads with at most four ended sessions needing review, each with recorded signals and an Open changes action. Estimated spend, a 14-day trend and live work sit alongside on desktop and follow the review queue on phones. Sections use quiet rules rather than repeated card frames. A review cue is not a correctness assessment.
+
+Session Overview starts with a review brief, a changed-file action, check results and attention items. Changes and classified test/build/lint/typecheck commands precede expandable prompts, replies, all commands and timing. Long lists have local scroll regions; the full recorded request remains in the transcript disclosure. Changes provides the file checklist and diff, while optional static connections remain collapsed. Existing URL lens IDs remain compatible.
