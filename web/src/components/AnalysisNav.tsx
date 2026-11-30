@@ -35,18 +35,29 @@ export function insightsRedirect(search: string) {
 
 export function AnalysisNav() {
   const { search } = useLocation();
-  const { view } = useAnalysis();
+  const { model, view } = useAnalysis();
   return (
-    <nav className="analysis-nav" aria-label="Analysis views">
-      <Link to={analysisHref("spend", search)} aria-current={view === "spend" ? "page" : undefined}>
-        Spend &amp; tokens
-      </Link>
-      <Link
-        to={analysisHref("trends", search)}
-        aria-current={view === "trends" ? "page" : undefined}
-      >
-        Session trends
-      </Link>
-    </nav>
+    <>
+      <nav className="analysis-nav" aria-label="Analysis views">
+        <Link
+          to={analysisHref("spend", search)}
+          aria-current={view === "spend" ? "page" : undefined}
+        >
+          Spend &amp; tokens
+        </Link>
+        <Link
+          to={analysisHref("trends", search)}
+          aria-current={view === "trends" ? "page" : undefined}
+        >
+          Session trends
+        </Link>
+      </nav>
+      {model && (
+        <p className="faint">
+          Model filter: Spend &amp; tokens counts matching token/usage rows; Session trends includes
+          sessions that used the model, while session totals can include other models.
+        </p>
+      )}
+    </>
   );
 }

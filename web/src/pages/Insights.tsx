@@ -685,8 +685,3 @@ function DayTable({ days, open }: { days: Day[]; open: (date: string) => string 
     </details>
   );
 }
-
-/** Compatibility: /insights bookmarks redirect in App; keep export for direct imports. */
-export function InsightsPage() {
-  return <SessionTrendsView />;
-}
