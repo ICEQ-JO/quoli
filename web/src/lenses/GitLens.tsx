@@ -7,6 +7,7 @@ import { isSelected, type LensContext } from "../state.ts";
 import "./git/git.css";
 import { assignLanes, type LaneRow, reachable } from "./git/lanes.ts";
 import { mergeRefs, refTitle } from "./git/refs.ts";
+import { recordedSessionCommits } from "./git/session.ts";
 
 const ROW = 28;
 const OVERSCAN = 12;
@@ -61,6 +62,10 @@ export function GitLens(ctx: LensContext) {
     });
     return m;
   }, [git?.commits, layout]);
+  const sessionCommits = useMemo(
+    () => recordedSessionCommits(git, session?.id ?? null),
+    [git, session?.id],
+  );
 
   const scroller = useRef<HTMLDivElement>(null);
   const ready = hasBranches(git);
@@ -150,6 +155,14 @@ export function GitLens(ctx: LensContext) {
   return (
     <div className="git-lens">
       <RepoHeader root={root} remotes={git.remotes} lastFetch={git.lastFetch} />
+      <GitEntry
+        session={session}
+        git={git}
+        sessionCommits={sessionCommits}
+        selection={selection}
+        select={select}
+        openSession={openSession}
+      />
       <BranchList
         hasRemote={git.remotes.length > 0}
         branches={git.branches}
@@ -210,6 +223,120 @@ export function GitLens(ctx: LensContext) {
         <span className="g-session">commit made by a session</span>
       </div>
     </div>
+  );
+}
+
+function GitEntry(p: {
+  session: LensContext["session"];
+  git: GitState;
+  sessionCommits: Commit[];
+  selection: LensContext["selection"];
+  select: LensContext["select"];
+  openSession: LensContext["openSession"];
+}) {
+  const { session, git, sessionCommits } = p;
+  const current = git.branches.find((b) => b.current);
+  if (!session) {
+    return (
+      <section className="g-entry" aria-label="Git context">
+        <div className="g-entry-head">
+          <span className="g-kicker">Project Git</span>
+          <h2 className="g-entry-title">Repository history</h2>
+        </div>
+        <p className="g-entry-copy">
+          This view shows local Git branches, uncommitted working-tree changes, and commit history
+          read from this repository. Select a session to see its recorded branch and commits
+          recorded as created by that session.
+        </p>
+      </section>
+    );
+  }
+
+  const branch = session.branch;
+  const branchKnown = branch ? git.branches.some((b) => b.name === branch) : false;
+  const sameAsHead = branch != null && current?.name === branch;
+  return (
+    <section className="g-entry" aria-label="Session Git context">
+      <div className="g-entry-head">
+        <span className="g-kicker">Recorded session evidence</span>
+        <h2 className="g-entry-title">Session in Git</h2>
+      </div>
+      <div className="g-entry-grid">
+        <div className="g-entry-card">
+          <span className="g-card-label">Recorded session branch</span>
+          {branch ? (
+            <>
+              <div className="g-card-value mono" title={branch}>
+                {branch}
+              </div>
+              <p className="g-card-copy">
+                {branchKnown
+                  ? sameAsHead
+                    ? "This branch is also checked out in the repository now."
+                    : "Recorded when the session started. The repository may be checked out elsewhere now."
+                  : "Recorded when the session started. It is not in the current local branch list."}
+              </p>
+              {branchKnown && (
+                <button
+                  type="button"
+                  className="g-entry-action"
+                  onClick={() => p.select({ kind: "branch", id: branch })}
+                >
+                  Show branch in graph
+                </button>
+              )}
+            </>
+          ) : (
+            <p className="g-card-copy">No branch was recorded for this session.</p>
+          )}
+        </div>
+        <div className="g-entry-card">
+          <span className="g-card-label">Repository now</span>
+          <div className="g-card-value mono" title={current?.name ?? "No branch checked out"}>
+            {current?.name ?? "No branch checked out"}
+          </div>
+          <p className="g-card-copy">
+            Current local working-tree state: {plural(git.changed, "uncommitted file")}. Repository
+            state is separate from session evidence.
+          </p>
+        </div>
+        <div className="g-entry-card g-entry-wide">
+          <span className="g-card-label">Recorded commits created by this session</span>
+          {sessionCommits.length > 0 ? (
+            <>
+              <p className="g-card-copy">
+                Based on recorded git commit command output in loaded history. Select a commit to
+                inspect its details.
+                {git.hasMore ? " Load more history below if an older commit is missing." : ""}
+              </p>
+              <ul className="g-entry-commits">
+                {sessionCommits.map((c) => (
+                  <li key={c.sha}>
+                    <button
+                      type="button"
+                      className={`g-entry-commit ${isSelected(p.selection, "commit", c.sha) ? "selected" : ""}`}
+                      onClick={() => p.select({ kind: "commit", id: c.sha })}
+                      title={`${c.sha} ${c.subject}`}
+                    >
+                      <span className="mono g-entry-sha">{c.sha}</span>
+                      <span className="g-entry-subject">{c.subject}</span>
+                      <span className="g-entry-meta faint">{ago(c.at)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="g-card-copy">
+              No commits were recorded as created by this session in loaded history. Commit
+              attribution appears only when a recorded git commit command reports a commit sha.
+              {git.hasMore ? " Load more history below to check older commits." : ""} Use the full
+              history below to inspect repository commits.
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
