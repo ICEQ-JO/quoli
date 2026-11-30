@@ -418,16 +418,7 @@ export function MapLens(ctx: LensContext) {
               {ctx.session ? (
                 <>
                   <h2>Review what this session changed.</h2>
-                  <p>
-                    Start from recorded file edits, then follow connections in current source. Use
-                    the source panel to read files and diffs.
-                  </p>
-                  <div className="cx-overview-summary">
-                    <span>
-                      <b>{editedFiles.length}</b> file{editedFiles.length === 1 ? "" : "s"} edited
-                      in this session
-                    </span>
-                  </div>
+                  <p>Start from recorded file edits, then follow connections in current source.</p>
                   {editedFiles.length > 0 ? (
                     <>
                       <h3>Changed files (start here)</h3>
@@ -457,6 +448,12 @@ export function MapLens(ctx: LensContext) {
                       file in the left panel to explore the project.
                     </p>
                   )}
+                  <div className="cx-overview-summary">
+                    <span>
+                      <b>{editedFiles.length}</b> file{editedFiles.length === 1 ? "" : "s"} edited
+                      in this session
+                    </span>
+                  </div>
                   <h3>Or explore the project</h3>
                   <p className="cx-muted">
                     Use the left panel to find routes, tables, functions, or files. Press{" "}
