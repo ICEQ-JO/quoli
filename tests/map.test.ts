@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { searchEvents } from "../server/search.ts";
 import type { CodeGraph, CodeSymbol, SessionDetail, ToolCall } from "../shared/model.ts";
-import { editedSymbols, editOf } from "../web/src/lenses/map/edits.ts";
+import { editedSymbols, editsOf } from "../web/src/lenses/map/edits.ts";
 import {
   EXPLORATION_LIMIT,
   neighbours,
@@ -268,14 +268,14 @@ test("ambiguous edit text and unfinished/failed edits cannot seed reach", () => 
     0,
   );
   for (const status of ["running", "failed"] as const) {
-    assert.equal(
-      editOf({
+    assert.deepEqual(
+      editsOf({
         category: "edit",
         status,
         files: ["a.ts"],
         input: { new_string: "return 42;" },
       } as ToolCall),
-      null,
+      [],
     );
   }
 });

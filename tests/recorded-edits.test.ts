@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolCall } from "../shared/model.ts";
-import { editedSymbols, editOf, editsOf } from "../web/src/lenses/map/edits.ts";
+import { editedSymbols, editsOf } from "../web/src/lenses/map/edits.ts";
 
 const edit = (
   input: Record<string, unknown>,
@@ -9,13 +9,15 @@ const edit = (
   status: ToolCall["status"] = "ok",
 ): ToolCall => ({ id: "c1", category: "edit", status, files, input }) as ToolCall;
 
-test("editOf delegates to editsOf for a single admitted file", () => {
-  assert.deepEqual(editOf(edit({ new_string: "const x = 1;" })), {
-    file: "src/a.ts",
-    added: ["const x = 1;"],
-    whole: false,
-  });
-  assert.equal(editOf(edit({ new_string: "x" }, ["src/a.ts"], "failed")), null);
+test("successful replacement produces evidence for its admitted file", () => {
+  assert.deepEqual(editsOf(edit({ new_string: "const x = 1;" })), [
+    {
+      file: "src/a.ts",
+      added: ["const x = 1;"],
+      whole: false,
+    },
+  ]);
+  assert.deepEqual(editsOf(edit({ new_string: "x" }, ["src/a.ts"], "failed")), []);
 });
 
 test("snake_case and camelCase replacement fields are captured", () => {

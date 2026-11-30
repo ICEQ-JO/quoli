@@ -8,11 +8,6 @@ export interface FileEdit {
   whole: boolean;
 }
 
-/** The text an Edit, MultiEdit or Write call put into its file, as recorded. */
-export function editOf(call: ToolCall): FileEdit | null {
-  return editsOf(call)[0] ?? null;
-}
-
 /** File-level edit evidence from one successful edit call, limited to admitted files. */
 export function editsOf(call: ToolCall): FileEdit[] {
   if (call.category !== "edit" || call.status !== "ok") return [];
