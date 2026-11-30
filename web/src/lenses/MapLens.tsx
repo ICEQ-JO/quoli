@@ -70,7 +70,13 @@ export function MapLens(ctx: LensContext) {
   );
 
   useEffect(() => {
-    if (!idx || !sel) return;
+    if (!idx) return;
+    if (!sel) {
+      setPlaced([]);
+      setTrail([]);
+      lastSelection.current = null;
+      return;
+    }
     const key = `${sel.kind}:${sel.id}`;
     if (key === lastSelection.current) return;
     lastSelection.current = key;
