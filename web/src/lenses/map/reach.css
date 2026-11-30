@@ -126,3 +126,20 @@
     scroll-behavior: auto;
   }
 }
+
+.reach-filelist {
+  margin-top: 4px;
+}
+.reach-filelist summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.reach-filelist ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.reach-filelist li {
+  padding: 2px 0;
+}

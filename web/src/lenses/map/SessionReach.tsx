@@ -6,6 +6,7 @@ import { Link, paths } from "../../router.ts";
 import type { GraphState } from "../../state.ts";
 import { describeNode } from "./CodeCanvas.tsx";
 import { editedSymbols, editsOf } from "./edits.ts";
+import { computeFileStatuses, type FileEditStatus } from "./impactStates.ts";
 import { EXPLORATION_LIMIT } from "./exploration.ts";
 import { indexGraph } from "./graph.ts";
 import { sessionReach } from "./reach.ts";
@@ -13,20 +14,6 @@ import "./reach.css";
 
 const MAX_EDIT_FILES = 24;
 
-export type FileEditKind =
-  | "matched"
-  | "whole"
-  | "no-added-text"
-  | "over-cap"
-  | "read-failed"
-  | "no-match";
-
-export interface FileEditStatus {
-  file: string;
-  kind: FileEditKind;
-  whole: boolean;
-  addedCount: number;
-}
 
 /** Match only successful recorded replacements against current local source, never Git attribution. */
 export function useSessionReach(root: string | null, calls: ToolCall[], graph: CodeGraph | null) {
@@ -55,20 +42,30 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
   const attempted = useMemo(() => fetchable.slice(0, MAX_EDIT_FILES), [fetchable]);
   const omittedByCap = useMemo(() => fetchable.slice(MAX_EDIT_FILES), [fetchable]);
 
+  const fetchIdentity = useMemo(() => {
+    return attempted
+      .map((f) => {
+        const info = fileEdits.get(f);
+        return `${f}|${info?.whole ? "1" : "0"}|${info?.added?.length ?? 0}|${info?.added?.join("\0") ?? ""}`;
+      })
+      .join("\n");
+  }, [attempted, fileEdits]);
+
   const [loaded, setLoaded] = useState<{
     root: string;
-    attemptedKey: string;
+    fetchIdentity: string;
     graph: CodeGraph;
     texts: Map<string, string>;
     failed: Set<string>;
   } | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retryTick triggers refetch
   useEffect(() => {
     if (!root || !graph) return;
     const projectRoot: string = root;
     const g: CodeGraph = graph;
     let live = true;
-    const attemptedKey = attempted.join("\0");
     Promise.all(
       attempted.map((file) =>
         api.file(projectRoot, file).then(
@@ -84,19 +81,20 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
         if (r.ok && r.content != null) texts.set(r.file, r.content);
         else failed.add(r.file);
       }
-      setLoaded({ root: projectRoot, attemptedKey, graph: g, texts, failed });
+      setLoaded({ root: projectRoot, fetchIdentity, graph: g, texts, failed });
     });
     return () => {
       live = false;
     };
-  }, [root, graph, attempted]);
+  }, [root, graph, attempted, fetchIdentity, retryTick]);
 
-  const attemptedKey = attempted.join("\0");
   const ready =
     !!loaded &&
     loaded.root === root &&
-    loaded.attemptedKey === attemptedKey &&
+    loaded.fetchIdentity === fetchIdentity &&
     loaded.graph === graph;
+
+  const retrySource = () => setRetryTick((n) => n + 1);
 
   const edits = useMemo(() => {
     const symbols = new Set<string>();
@@ -120,38 +118,17 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
     [idx, edits, hops],
   );
 
-  const fileStatuses: FileEditStatus[] = useMemo(() => {
-    const out: FileEditStatus[] = [];
-    for (const [file, info] of fileEdits) {
-      if (info.whole) {
-        out.push({ file, kind: "whole", whole: true, addedCount: info.added.length });
-        continue;
-      }
-      if (info.added.length === 0) {
-        out.push({ file, kind: "no-added-text", whole: false, addedCount: 0 });
-        continue;
-      }
-      if (omittedByCap.includes(file)) {
-        out.push({ file, kind: "over-cap", whole: false, addedCount: info.added.length });
-        continue;
-      }
-      if (ready && loaded?.failed.has(file)) {
-        out.push({ file, kind: "read-failed", whole: false, addedCount: info.added.length });
-        continue;
-      }
-      if (ready && edits.byFile.has(file)) {
-        out.push({ file, kind: "matched", whole: false, addedCount: info.added.length });
-        continue;
-      }
-      if (ready) {
-        out.push({ file, kind: "no-match", whole: false, addedCount: info.added.length });
-      } else {
-        // pending: treat as not-yet-classified but we still list; kind can be shown as pending in UI
-        out.push({ file, kind: "no-match", whole: false, addedCount: info.added.length });
-      }
-    }
-    return out;
-  }, [fileEdits, omittedByCap, ready, loaded, edits]);
+  const fileStatuses: FileEditStatus[] = useMemo(
+    () =>
+      computeFileStatuses(
+        fileEdits,
+        omittedByCap,
+        ready,
+        loaded?.failed ?? new Set<string>(),
+        edits.byFile ? new Set(edits.byFile.keys()) : new Set<string>(),
+      ),
+    [fileEdits, omittedByCap, ready, loaded, edits],
+  );
 
   const matchedFiles = fileStatuses.filter((f) => f.kind === "matched").length;
   const wholeFiles = fileStatuses.filter((f) => f.kind === "whole");
@@ -167,6 +144,7 @@ export function useSessionReach(root: string | null, calls: ToolCall[], graph: C
     hops,
     setHops,
     pending: !ready,
+    retrySource,
     fileEdits,
     fileStatuses,
     recordedCount: fileEdits.size,
@@ -195,7 +173,7 @@ export function SessionReach({
   sessionId: string;
   reveal?: () => void;
 }) {
-  const { idx, edits, reach, hops, setHops, pending } = impact;
+  const { idx, edits, reach, hops, setHops, pending, retrySource } = impact;
   const link = (id: string) => {
     const d = idx && describeNode(idx, id);
     return d ? (
@@ -272,40 +250,149 @@ export function SessionReach({
                 )}
                 <section className="reach-breakdown" aria-label="Edit coverage breakdown">
                   {impact.wholeFiles.length > 0 && (
-                    <p className="reach-note">
-                      <strong>File-level only (whole file writes):</strong>{" "}
+                    <div className="reach-note">
+                      <strong>
+                        File-level only changes (whole file, deletions, or uncertain rename/move):
+                      </strong>{" "}
                       {impact.wholeFiles.length} {impact.wholeFiles.length === 1 ? "file" : "files"}{" "}
-                      — symbol reach is not attributed from a whole replacement.
-                    </p>
+                      — symbol reach not attributed from this evidence.
+                      <details className="reach-filelist">
+                        <summary>Show files</summary>
+                        <ul>
+                          {impact.wholeFiles.slice(0, 20).map((f) => (
+                            <li key={f.file}>
+                              <Link
+                                to={paths.board(projectId, sessionId, {
+                                  lens: "map",
+                                  selection: { kind: "file", id: f.file },
+                                })}
+                              >
+                                {f.file}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                        {impact.wholeFiles.length > 20 && (
+                          <p className="reach-note">And {impact.wholeFiles.length - 20} more.</p>
+                        )}
+                      </details>
+                    </div>
                   )}
                   {impact.noAddedTextFiles.length > 0 && (
-                    <p className="reach-note">
+                    <div className="reach-note">
                       <strong>No added text to match:</strong> {impact.noAddedTextFiles.length}{" "}
                       {impact.noAddedTextFiles.length === 1 ? "file" : "files"} (e.g. deletions or
                       empty edits) — cannot match symbols from recorded text.
-                    </p>
+                      <details className="reach-filelist">
+                        <summary>Show files</summary>
+                        <ul>
+                          {impact.noAddedTextFiles.slice(0, 20).map((f) => (
+                            <li key={f.file}>
+                              <Link
+                                to={paths.board(projectId, sessionId, {
+                                  lens: "map",
+                                  selection: { kind: "file", id: f.file },
+                                })}
+                              >
+                                {f.file}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                        {impact.noAddedTextFiles.length > 20 && (
+                          <p className="reach-note">
+                            And {impact.noAddedTextFiles.length - 20} more.
+                          </p>
+                        )}
+                      </details>
+                    </div>
                   )}
                   {impact.readFailedFiles.length > 0 && (
-                    <p className="reach-note">
+                    <div className="reach-note">
                       <strong>Couldn’t read current file:</strong> {impact.readFailedFiles.length}{" "}
                       {impact.readFailedFiles.length === 1 ? "file" : "files"} — source may be
-                      missing, moved, or unreadable on disk.
-                    </p>
+                      missing, moved, or unreadable on disk.{" "}
+                      <button type="button" className="btn btn--inline" onClick={retrySource}>
+                        Retry loading source files
+                      </button>
+                      <details className="reach-filelist">
+                        <summary>Show files</summary>
+                        <ul>
+                          {impact.readFailedFiles.slice(0, 20).map((f) => (
+                            <li key={f.file}>
+                              <Link
+                                to={paths.board(projectId, sessionId, {
+                                  lens: "map",
+                                  selection: { kind: "file", id: f.file },
+                                })}
+                              >
+                                {f.file}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                        {impact.readFailedFiles.length > 20 && (
+                          <p className="reach-note">
+                            And {impact.readFailedFiles.length - 20} more.
+                          </p>
+                        )}
+                      </details>
+                    </div>
                   )}
                   {impact.overCapFiles.length > 0 && (
-                    <p className="reach-note">
+                    <div className="reach-note">
                       <strong>Not scanned (limit):</strong> {impact.overCapFiles.length} more{" "}
                       {impact.overCapFiles.length === 1 ? "file" : "files"} beyond the first{" "}
                       {impact.maxEditFiles} with matchable edit text were not read.
-                    </p>
+                      <details className="reach-filelist">
+                        <summary>Show files</summary>
+                        <ul>
+                          {impact.overCapFiles.slice(0, 20).map((f) => (
+                            <li key={f.file}>
+                              <Link
+                                to={paths.board(projectId, sessionId, {
+                                  lens: "map",
+                                  selection: { kind: "file", id: f.file },
+                                })}
+                              >
+                                {f.file}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                        {impact.overCapFiles.length > 20 && (
+                          <p className="reach-note">And {impact.overCapFiles.length - 20} more.</p>
+                        )}
+                      </details>
+                    </div>
                   )}
                   {impact.noMatchFiles.length > 0 && (
-                    <p className="reach-note">
+                    <div className="reach-note">
                       <strong>No symbol match in current source:</strong>{" "}
                       {impact.noMatchFiles.length}{" "}
                       {impact.noMatchFiles.length === 1 ? "file" : "files"} — edit text not found
                       uniquely (moved, changed again, or ambiguous).
-                    </p>
+                      <details className="reach-filelist">
+                        <summary>Show files</summary>
+                        <ul>
+                          {impact.noMatchFiles.slice(0, 20).map((f) => (
+                            <li key={f.file}>
+                              <Link
+                                to={paths.board(projectId, sessionId, {
+                                  lens: "map",
+                                  selection: { kind: "file", id: f.file },
+                                })}
+                              >
+                                {f.file}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                        {impact.noMatchFiles.length > 20 && (
+                          <p className="reach-note">And {impact.noMatchFiles.length - 20} more.</p>
+                        )}
+                      </details>
+                    </div>
                   )}
                 </section>
               </>
