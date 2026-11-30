@@ -347,3 +347,26 @@
   font-size: var(--fs-xs);
   line-height: 1.5;
 }
+
+.infra-lens .legend .legend-reset {
+  pointer-events: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.infra-lens .legend .legend-reset:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.infra-lens .legend .legend-reset:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
