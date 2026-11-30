@@ -12,8 +12,9 @@ understand what changed, what it cost and what to review. Team owners need a vie
 of agent usage across members through opt-in session summaries. Detailed prompts,
 source code, commands and tool output remain on each developer's machine.
 
-Quoli is a proprietary product. Do not position it as an open-source, student,
-academic or volunteer collaboration project.
+Quoli is free and open source under the MIT license (owner decision 2026-11-14).
+It is for developers and teams building with coding agents, including students and
+instructors who want to understand agent work.
 
 ## Product Purpose
 Quoli is one visual map of what coding agents did. It joins the trail that today is scattered across terminal scrollback, git diffs, cloud consoles and billing pages: prompt → agent → tool calls → files changed → where they sit in the code → which branch/commit → which service runs that code. Success is a developer answering "what changed, what did it cost, what do I review?" without leaving Quoli.
@@ -22,12 +23,12 @@ Quoli is one visual map of what coding agents did. It joins the trail that today
 Other tools see one slice: agent tracing sees prompts and tokens but not the codebase; code maps (Sourcegraph, CodeSee) see structure but not who changed it or why; Git clients see commits but not the agent's trail or cost; cloud consoles see services but not which change reached them. Quoli draws all four as lenses on one board with one shared selection, so picking a session lights up its files, its branch and the services those files deploy to.
 
 ## Operating Context
-Runs locally: `pnpm dev`/`pnpm demo` serves the app on 127.0.0.1:4400. `pnpm connect <repo>` (or Projects → Connect) installs Claude Code hooks; events stream in live over SSE. Used beside a terminal running Claude Code and an editor. Sessions range from a 2-call question to 500+ tool calls with subagents; repositories range from tens to tens of thousands of files and thousands of commits.
+Runs locally: `pnpm dev`/`pnpm demo` serves the app on 127.0.0.1:4400. `pnpm connect <repo>` (or Projects → Connect) installs hooks for supported agents; events appear live in the app as the UI polls the local server for changes. Used beside a terminal running a supported agent and an editor. Sessions range from a 2-call question to 500+ tool calls with subagents; repositories range from tens to tens of thousands of files and thousands of commits.
 
 ## Capabilities and Constraints
 - Agents: Claude Code, Codex, OpenCode and Pi locally.
 - Teams: opt-in summary sharing and an account dashboard exist; detailed hosted session review is future work. See docs/teams.md.
-- Code: file-level map with relative JS/TS import edges; symbol-level (functions, routes, tables) is roadmap Phase 2.
+- Code: a multi-language code graph from the local repository covering files, symbols, imports and calls, with routes and data tables where supported; framework and symbol coverage continues to deepen in Phase 2.
 - Git: reads the local repository with `git` (branches, remote-tracking refs from the last fetch, commits). No GitHub API.
 - Infra: detected from config files in the repo, plus live CPU/memory from local Docker. Hosted provider connections (Vercel, AWS, Supabase, …) and their metrics are roadmap Phase 4 and do not exist yet.
 - Cost is an estimate from an editable list-price table, never an invoice.
@@ -74,8 +75,10 @@ The landing design system lives in `docs/landing-design.md`; `DESIGN.md` is the 
 ## Owner content and artwork correction — 2026-11-12
 
 Lead with review context, agent effort/spend and team visibility. The landing page
-must not link to the private source repository or suggest an open-source project.
-Use a square animated workspace with an outdoor view, and the requested rounded
+must not link to the source repository. MIT licensing (owner decision 2026-11-14)
+supersedes the earlier prohibition on presenting Quoli as open source, but does not
+change the no-source-repository-link direction. Use a square animated workspace
+with an outdoor view, and the requested rounded
 contour-art footer and large mission link in the established blue identity. This
 supersedes the previous flat footer and small mission-link direction.
 
