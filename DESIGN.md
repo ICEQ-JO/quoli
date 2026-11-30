@@ -38,7 +38,7 @@ Quoli is a tool for working, not a showcase. Scanning comes first: a developer n
 - **Spacing** uses a 4px base: `--sp-1` … `--sp-6` = 4–32px.
 - **Radii** are 6px (`--radius`) for controls and rows, and 10px (`--radius-lg`) for panels.
 - **Borders and shadow.** Panels are separated by a 1px line rather than shadow. Only floating things (palette, menus, toasts, canvas legends) carry `--float-shadow`.
-- **Shell.** A 232px sidebar offers Home, Sessions, Projects and Analytics. Repository worktrees expand manually; local/team connection information is a footer disclosure. Board context and view navigation occupy separate 46px and 44px rows. Overview, Changes, Activity, Code, Git and Infrastructure keep the same positions across views; narrow screens scroll the tab strip rather than wrap it. Search, replay and details have reserved slots. A session header identifies the recorded session separately from the current project branch. On phones, primary navigation stays available and board panels stack.
+- **Shell.** A 232px sidebar offers Home, Sessions, Projects and Analytics. Repository worktrees expand manually; local/team connection information is a footer disclosure, and on narrow screens the “This computer” connection/sync disclosure remains accessible from the compact nav. Board context and view navigation occupy separate 46px and 44px rows. Overview, Changes, Activity, Code, Git and Infrastructure keep the same positions across views; narrow screens scroll the tab strip rather than wrap it. Search, replay and details have reserved slots. A session header identifies the recorded session separately from the current project branch. On phones, primary navigation stays available and board panels stack.
 
 ## Components and patterns
 
@@ -96,8 +96,8 @@ Review and Code share a collapsed native disclosure named **Possible connections
 the orange edit meaning; reached nodes use neutral dashed card borders and an
 explicit derived label. The legend distinguishes dashed cards from possible-call
 edges. Components retain their engine name rather than implying navigable screens.
-The panel reflows and is keyboard-scrollable; its region is bounded to preserve
-room for code and review. Code can start a fresh bounded reach map, with callers
+The panel reflows and uses a focusable keyboard-scroll region when open; its bounded
+height preserves room for code and review. Code can start a fresh bounded reach map, with callers
 left, matched symbols centered and query tables right, then use normal exploration.
 
 ## Review-first hierarchy (#113, #114)
@@ -105,3 +105,5 @@ left, matched symbols centered and query tables right, then use normal explorati
 Home leads with at most four ended sessions needing review, each with recorded signals and an Open changes action. Estimated spend, a 14-day trend and live work sit alongside on desktop and follow the review queue on phones. Sections use quiet rules rather than repeated card frames. A review cue is not a correctness assessment.
 
 Session Overview starts with a review brief, a changed-file action, check results and attention items. Changes and classified test/build/lint/typecheck commands precede expandable prompts, replies, all commands and timing. Long lists have local scroll regions; the full recorded request remains in the transcript disclosure. Changes provides the file checklist and diff, while optional static connections remain collapsed. Existing URL lens IDs remain compatible.
+
+Independent finish review led to foundation fixes: mobile “This computer” connection/sync access remains reachable in the compact nav, and the open source-reach panel uses a focusable keyboard-scroll region. Earlier mobile screenshots were not accepted as synthetic evidence because the fixture/session setup mismatched demo data; synthetic mobile-visual claims remain unverified until recaptured against isolated demo-only data.
