@@ -312,3 +312,5 @@ files, skipped source and index bounds remain explicit. No evidence persistence,
 cloud sharing, ingestion or dependency changes were added. Details and limitations:
 [code-journey.md](code-journey.md#session-reach-phase-2-1).
 
+
+Phase 1.5 #88 consolidates analysis under `/usage`: Spend & tokens is the default, with Session trends at `?view=trends`. Both views preserve range, agent, project and model query context. Legacy `/insights` URLs replace-redirect to Session trends without dropping query parameters. The primary navigation and command palette expose one Usage destination. Model filters count matching usage rows in Spend and sessions that used the model in Trends; session totals can include other models, which the UI explains. Reporting APIs and day-link time-zone semantics are unchanged.
