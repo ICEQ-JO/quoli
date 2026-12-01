@@ -31,6 +31,6 @@ QUOLI_HOME=/tmp/your-demo-home QUOLI_PLAYWRIGHT_MODULE=/path/to/playwright-core/
 
 ## Validation limits
 
-Full local checks pass: 332 tests, typecheck, lint and production build. Chromium route checks cover desktop dark and phone light, project Back, search, session identity and external-request boundaries. Expanded checks exercise per-session review persistence, first diff/source evidence, selected commit and service-config actions. Final visual/action confirmation is tracked in [migration status](v2-production.md).
+Full local checks pass: 332 tests, typecheck, lint and production build. Chromium route checks cover desktop dark and phone light, project Back, search, session identity and external-request boundaries. Expanded checks exercise per-session review persistence, first diff/source evidence, selected commit and service-config actions. Final confirmation passed 38 route/viewport and 10 action geometry checks, with zero automated WCAG A/AA findings on the tested pages. Release-package construction also passed; no new version was published. Details are in [migration status](v2-production.md).
 
 No real screen-reader, physical-device, non-Chromium or first-time-human comprehension study is claimed. Visual review is a bounded desktop/phone screenshot pass with a correction/confirmation batch, not accessibility certification.
