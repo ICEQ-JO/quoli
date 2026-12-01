@@ -8,7 +8,7 @@ delivery sequence as unapproved drafts.
 
 | Order | Issue | Audit findings | Deliverable | Status |
 | --- | --- | --- | --- | --- |
-| 1 | [#125](https://github.com/ICEQ-JO/quoli/issues/125) | 1, 2, 3 | Correct triage actions; separate capture/pricing health; complete seven-day queue; reversible personal snapshot acknowledgement | In progress |
+| 1 | [#125](https://github.com/ICEQ-JO/quoli/issues/125) | 1, 2, 3 | Correct triage actions; separate capture/pricing health; complete seven-day queue; reversible personal snapshot acknowledgement | Implemented in [PR #131](https://github.com/ICEQ-JO/quoli/pull/131), awaiting review/merge |
 | 2 | [#126](https://github.com/ICEQ-JO/quoli/issues/126) | 4, 5 | Compact mobile/desktop review workspace; one file navigator; source-first Code without duplicated starting lists | Planned |
 | 3 | [#127](https://github.com/ICEQ-JO/quoli/issues/127) | 6, 7, 9 | Overview error/retry; Infrastructure rescan/freshness; explicit recorded/current branch scope | Planned |
 | 4 | [#128](https://github.com/ICEQ-JO/quoli/issues/128) | 8, 10 | Useful Git/Infrastructure defaults; retrieval beyond 200 project sessions | Planned |
