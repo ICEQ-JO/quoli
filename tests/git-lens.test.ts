@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { attachSessions, gitState, parseLimit, reportedCommits } from "../server/gitstate.ts";
 import type { Commit } from "../shared/model.ts";
 import { assignLanes } from "../web/src/lenses/git/lanes.ts";
+import { commitRowTop, recordedSessionCommits } from "../web/src/lenses/git/session.ts";
 
 const c = (sha: string, ...parents: string[]) => ({ sha, parents });
 
@@ -96,4 +97,48 @@ test("pagination: limit clamps and hasMore reflects older commits", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("session context: recorded commits stay in git order and never invent attribution", () => {
+  const git = {
+    branches: [],
+    remotes: [],
+    lastFetch: null,
+    changed: 0,
+    hasMore: false,
+    commits: [
+      {
+        sha: "c3",
+        parents: ["c2"],
+        subject: "third",
+        author: "a",
+        at: "t3",
+        refs: [],
+        sessions: ["s2"],
+      },
+      {
+        sha: "c2",
+        parents: ["c1"],
+        subject: "second",
+        author: "a",
+        at: "t2",
+        refs: [],
+        sessions: ["s1"],
+      },
+      { sha: "c1", parents: [], subject: "first", author: "a", at: "t1", refs: [] },
+    ],
+  } as unknown as import("../shared/model.ts").GitState;
+  assert.deepEqual(
+    recordedSessionCommits(git, "s1").map((c) => c.sha),
+    ["c2"],
+  );
+  assert.deepEqual(recordedSessionCommits(git, "missing"), []);
+  assert.deepEqual(recordedSessionCommits(null, "s1"), []);
+});
+
+test("commit reveal: off-screen commit returns virtualized row top", () => {
+  const commits = [{ sha: "c0" }, { sha: "c1" }, { sha: "c2" }, { sha: "c3" }];
+  assert.equal(commitRowTop(commits, "c3", 0, 28), 84);
+  assert.equal(commitRowTop(commits, "c3", 1, 28), 112); // worktree lead row shifts commits down
+  assert.equal(commitRowTop(commits, "missing", 1, 28), null);
 });

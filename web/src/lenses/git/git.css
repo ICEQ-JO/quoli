@@ -11,6 +11,130 @@
   margin: 48px auto;
   color: var(--muted);
 }
+.git-v2 .g-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(270px, 0.85fr);
+  flex: 1;
+  min-height: 0;
+}
+.g-history-pane {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+.g-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.g-history-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.g-history-head p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.g-detail-pane {
+  min-width: 0;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  padding: 20px;
+}
+.g-detail-subject,
+.g-detail-empty h3 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.g-detail-meta {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.g-detail-facts {
+  display: grid;
+  gap: 18px;
+  margin: 24px 0;
+  font-size: 12px;
+}
+.g-detail-facts dt {
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.g-detail-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.g-detail-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.g-detail-files h4 {
+  font-size: 13px;
+  margin: 20px 0 10px;
+}
+.g-file-link {
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.g-file-link:hover {
+  text-decoration: underline;
+}
+.g-detail-empty p,
+.g-muted {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 45ch;
+}
+.git-v2 .g-legend {
+  position: static;
+  flex: none;
+  max-width: none;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  font-size: 10px;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+@container (max-width: 720px) {
+  .git-v2 .g-layout {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .g-detail-pane {
+    order: 0;
+    border-left: 0;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    max-height: 45cqh;
+    padding: 16px;
+  }
+  .g-detail-pane:has(.g-detail-empty) {
+    display: none;
+  }
+  .g-history-pane {
+    order: 1;
+    flex: 1;
+    min-height: 230px;
+  }
+  .g-detail-facts {
+    margin: 14px 0;
+    gap: 12px;
+  }
+}
 
 .g-branches {
   position: relative;
@@ -305,7 +429,7 @@
   flex: none;
   width: 64px;
   text-align: right;
-  color: var(--faint);
+  color: var(--text-2);
   font-size: var(--fs-sm);
 }
 
@@ -433,6 +557,169 @@
 
 .g-ref.synced .g-icon {
   color: var(--muted);
+}
+
+.g-entry {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 92%, var(--bg));
+}
+
+.g-entry-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.g-entry-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.g-entry-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.g-kicker {
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.g-entry-sep {
+  color: var(--faint);
+}
+
+.g-entry-action {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 8px;
+  font: var(--fs-xs) var(--mono);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.g-entry-action:hover,
+.g-entry-action:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+
+.g-entry-details {
+  min-width: 0;
+}
+
+.g-entry-more {
+  width: fit-content;
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.g-entry-more:hover,
+.g-entry-more:focus-visible {
+  color: var(--text);
+}
+
+.g-entry-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.g-card-label {
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+}
+
+.g-card-copy {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  line-height: 1.45;
+  max-width: 72ch;
+}
+
+.g-entry-commits {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.g-entry-commit {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  font: var(--fs-sm) var(--sans);
+  color: var(--text);
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.g-entry-commit:hover,
+.g-entry-commit:focus-visible {
+  border-color: var(--line-strong);
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+
+.g-entry-commit.selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.g-entry-sha {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.g-entry-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-entry-meta {
+  font-size: var(--fs-xs);
+}
+
+@container (max-width: 560px) {
+  .g-entry-summary {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .g-entry-action {
+    margin-left: 0;
+  }
 }
 
 /* A commit an agent session made: orange, the "agent changed this" colour. */

@@ -6,6 +6,7 @@ import { Inspector } from "../components/Inspector.tsx";
 import { LiveAnnouncer } from "../components/LiveAnnouncer.tsx";
 import { Palette } from "../components/Palette.tsx";
 import { SessionHeader } from "../components/SessionHeader.tsx";
+import { SessionName } from "../components/SessionName.tsx";
 import { Sidebar } from "../components/Sidebar.tsx";
 import { Summary } from "../components/Summary.tsx";
 import { Timeline } from "../components/Timeline.tsx";
@@ -19,14 +20,16 @@ import { useCodeGraph } from "../lenses/map/useGraph.ts";
 import { ReviewLens } from "../lenses/ReviewLens.tsx";
 import { Link, navigate, parseBoardQuery, paths, useLocation } from "../router.ts";
 import type { Lens, LensContext, Selection, Touch } from "../state.ts";
+import { ProjectOverview } from "./ProjectOverview.tsx";
+import { projectLanding } from "./project-navigation.ts";
 
 const LENSES: { id: Lens; label: string; hint: string }[] = [
-  { id: "summary", label: "Summary", hint: "What was asked, changed, run and spent" },
-  { id: "review", label: "Review", hint: "What to read before you merge" },
-  { id: "agents", label: "Agents", hint: "What the agent did" },
+  { id: "summary", label: "Overview", hint: "What happened and what to review next" },
+  { id: "review", label: "Changes", hint: "Inspect changed files and recorded checks" },
+  { id: "agents", label: "Activity", hint: "Recorded calls, commands and subagents" },
   { id: "map", label: "Code", hint: "Understand a feature and what the agent changed" },
   { id: "git", label: "Git", hint: "Which branch and commits" },
-  { id: "infra", label: "Infra", hint: "Where it runs" },
+  { id: "infra", label: "Infrastructure", hint: "Declared services and available runtime data" },
 ];
 
 const remember = (key: string, value?: string | null) => {
@@ -39,7 +42,7 @@ const remember = (key: string, value?: string | null) => {
 };
 
 /** Lenses about one session: they need a session and are not offered without one. */
-const sessionOnly = (l: Lens) => l === "summary" || l === "review";
+const sessionOnly = (l: Lens) => l === "summary" || l === "review" || l === "agents";
 
 const isLens = (v: string | null): v is Lens => LENSES.some((l) => l.id === v);
 
@@ -52,6 +55,7 @@ export function BoardPage({
 }) {
   const { search } = useLocation();
   const view = parseBoardQuery(search);
+  const landing = projectLanding(search, sessionId);
   const remembered = remember("quoli.lens");
   // Summary needs a session: it is that session's default, and not offered without one.
   const lens: Lens = sessionId
@@ -66,6 +70,10 @@ export function BoardPage({
   const [projects, refreshProjects, projectsError] = useData("projects", api.projects);
   const project = projects?.find((p) => p.id === projectId) ?? null;
   const root = project?.root ?? null;
+  useEffect(() => {
+    if (!project?.id) return;
+    document.getElementById(`tab-${lens}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [lens, project?.id]);
 
   const [sessions, refreshSessions, sessionsError] = useData(`sessions:${projectId}`, () =>
     api.sessions(projectId),
@@ -89,18 +97,18 @@ export function BoardPage({
   // The code graph is parsed on the server only once someone looks at the Map, Review or searches.
   const [wantGraph, setWantGraph] = useState(false);
   useEffect(() => {
-    if (lens === "map" || lens === "review" || palette) setWantGraph(true);
-  }, [lens, palette]);
+    if ((!landing && (lens === "map" || lens === "review")) || palette) setWantGraph(true);
+  }, [lens, palette, landing]);
   const codeGraph = useCodeGraph(
     projectId,
-    wantGraph || lens === "map" || lens === "review" || palette,
+    wantGraph || (!landing && (lens === "map" || lens === "review")) || palette,
   );
   const refreshGraph = useRef(codeGraph.retry);
   refreshGraph.current = codeGraph.retry;
   // The sessions list is open when you arrive at a project and folds away once a session is open.
-  const [listOpen, setListOpen] = useState(!sessionId && lens !== "map");
+  const [listOpen, setListOpen] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: fold the list when a session opens
-  useEffect(() => setListOpen(!sessionId && lens !== "map"), [Boolean(sessionId), lens === "map"]);
+  useEffect(() => setListOpen(false), [sessionId, landing]);
   // Details without a selection (lens overview lists) are opt-in; a selection always opens them.
   const agentsView = useAgentsView();
   const [details, setDetails] = useState(() => remember("quoli.details") === "open");
@@ -234,18 +242,29 @@ export function BoardPage({
     paths.board(projectId, sessionId, { lens: l, selection: s });
   const summary = lens === "summary";
   // Summary and Review are pages of their own: no details panel and no replay bar.
-  const wide = summary || lens === "review";
+  const wide = summary || lens === "review" || !!landing;
   const lensFetch = {
     git: { data: git, error: gitError, retry: refreshGit, what: "Git history" },
     infra: { data: infra, error: infraError, retry: refreshInfra, what: "infrastructure files" },
   };
   const fetched = lens === "git" || lens === "infra" ? lensFetch[lens] : null;
-  const blocked = fetched && !fetched.data && fetched.error ? fetched : null;
+  const blocked = !landing && fetched && !fetched.data && fetched.error ? fetched : null;
 
   // In the Agents lens' Steps view a selected call opens in place, so it needs no side panel.
   const inPlace = lens === "agents" && agentsView === "timeline" && selection?.kind === "tool";
   // Review and Summary use the full width; the Map has its own explorer and code reader.
-  const panelOpen = !wide && lens !== "map" && (details || (!!selection && !inPlace));
+  const internalDetails = lens === "map" || lens === "git" || lens === "infra";
+  const panelOpen = !wide && !internalDetails && (details || (!!selection && !inPlace));
+  const sessionHeader =
+    sessionId && session ? (
+      <SessionHeader
+        session={session}
+        projectName={projectName(projects, projectId)}
+        summaryHref={href("summary", null)}
+        review={review}
+        reviewHref={href("review", null)}
+      />
+    ) : null;
 
   return (
     <div
@@ -254,115 +273,156 @@ export function BoardPage({
       } ${sessionId && session && !wide && replayOpen ? "" : "no-replay"}`}
     >
       <header className="topbar">
-        <button
-          type="button"
-          className={`icon-btn ${listOpen ? "on" : ""}`}
-          onClick={() => setListOpen(!listOpen)}
-          aria-pressed={listOpen}
-          aria-label="Sessions list"
-          title={listOpen ? "Hide the sessions list" : "Show the sessions list"}
-        >
-          {Icon.panel}
-        </button>
-        <select
-          className="project-select"
-          value={project.id}
-          onChange={(e) =>
-            navigate(paths.board(e.target.value, null, { lens: view.lens, selection: null }))
-          }
-          aria-label="Project"
-          title={project.root}
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        {branch && (
-          <span className="branch-pill" title={`Current branch: ${branch.name}`}>
-            <span className="bp-name">{branch.name}</span>
-            {(git?.changed ?? 0) > 0 && <em>{git?.changed} changed</em>}
-          </span>
-        )}
-        <div
-          className="lenses"
-          role="tablist"
-          aria-label="Lens"
-          onKeyDown={(e) => {
-            const tabs = LENSES.filter((l) => sessionId || !sessionOnly(l.id));
-            const to = roveTarget(
-              e.key,
-              tabs.findIndex((l) => l.id === lens),
-              tabs.length,
-            );
-            if (to === null || e.key === "ArrowUp" || e.key === "ArrowDown") return;
-            e.preventDefault();
-            setLens(tabs[to].id);
-            requestAnimationFrame(() => document.getElementById(`tab-${tabs[to].id}`)?.focus());
-          }}
-        >
-          {LENSES.map((l, i) =>
-            sessionOnly(l.id) && !sessionId ? null : (
-              <button
-                type="button"
-                role="tab"
-                id={`tab-${l.id}`}
-                key={l.id}
-                className={lens === l.id ? "active" : ""}
-                aria-selected={lens === l.id}
-                tabIndex={lens === l.id ? 0 : -1}
-                onClick={() => setLens(l.id)}
-                title={`${l.label} (${i + 1}) · ${l.hint}`}
-              >
-                {l.label}
-              </button>
-            ),
+        <div className="board-context">
+          <button
+            type="button"
+            className={`icon-btn ${listOpen ? "on" : ""}`}
+            onClick={() => setListOpen(!listOpen)}
+            aria-pressed={listOpen}
+            aria-label="Sessions list"
+            title={listOpen ? "Hide the sessions list" : "Show the sessions list"}
+          >
+            {Icon.panel}
+          </button>
+          <select
+            className="project-select"
+            value={project.id}
+            onChange={(e) => navigate(paths.board(e.target.value))}
+            aria-label="Project"
+            title={project.root}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          {branch && (
+            <span className="branch-pill" title={`Current working tree branch: ${branch.name}`}>
+              <span className="bp-name">{branch.name}</span>
+              {(git?.changed ?? 0) > 0 && <em>{git?.changed} changed</em>}
+            </span>
+          )}
+          <span className="board-scope">{sessionId ? "Session" : "Project"}</span>
+          {sessionId && (
+            <Link className="board-project-link" to={paths.board(project.id)}>
+              Project overview
+            </Link>
           )}
         </div>
-        <p className="lens-job faint">{LENSES.find((l) => l.id === lens)?.hint}</p>
-        <button
-          type="button"
-          className="search-button"
-          title={`Search this board (${modKey()}+K)`}
-          onClick={() => setPalette(true)}
-        >
-          {Icon.search}
-          <span className="sr-only">Search this board</span>
-        </button>
-        {sessionId && session && !wide && (
-          <button
-            type="button"
-            className={`icon-btn ${replayOpen ? "on" : ""}`}
-            aria-expanded={replayOpen}
-            aria-label="Replay controls"
-            title={replayOpen ? "Hide replay and show the whole session" : "Show replay controls"}
-            onClick={() => {
-              setCursor(null);
-              setReplayOpen(!replayOpen);
+        <div className="board-navigation">
+          <div
+            className="lenses"
+            role="tablist"
+            aria-label={sessionId ? "Session views" : "Project views"}
+            onKeyDown={(e) => {
+              const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+              const to = roveTarget(
+                e.key,
+                tabs.indexOf(document.activeElement as HTMLElement),
+                tabs.length,
+              );
+              if (to === null || e.key === "ArrowUp" || e.key === "ArrowDown") return;
+              e.preventDefault();
+              tabs[to].click();
+              requestAnimationFrame(() => {
+                const tab = tabs[to];
+                tab?.focus({ preventScroll: true });
+                tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+              });
             }}
           >
-            {Icon.play}
-          </button>
-        )}
-        {!wide && lens !== "map" && (
-          <button
-            type="button"
-            className={`icon-btn ${panelOpen ? "on" : ""}`}
-            onClick={() => (selection && !inPlace ? select(null) : toggleDetails())}
-            aria-pressed={panelOpen}
-            aria-label="Details panel"
-            title={
-              selection && !inPlace
-                ? "Close details (Esc)"
-                : details
-                  ? "Hide the details panel"
-                  : "Show the details panel"
-            }
-          >
-            {Icon.inspector}
-          </button>
-        )}
+            {!sessionId && (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={landing === "overview"}
+                  tabIndex={landing === "overview" ? 0 : -1}
+                  className={`project-view-link ${landing === "overview" ? "active" : ""}`}
+                  aria-current={landing === "overview" ? "page" : undefined}
+                  onClick={() => navigate(paths.board(projectId))}
+                >
+                  Overview
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={landing === "sessions"}
+                  tabIndex={landing === "sessions" ? 0 : -1}
+                  className={`project-view-link ${landing === "sessions" ? "active" : ""}`}
+                  aria-current={landing === "sessions" ? "page" : undefined}
+                  onClick={() => navigate(`${paths.board(projectId)}?view=sessions`)}
+                >
+                  Sessions
+                </button>
+              </>
+            )}
+            {LENSES.map((l, i) =>
+              !sessionId && sessionOnly(l.id) ? null : (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`tab-${l.id}`}
+                  key={l.id}
+                  className={`${lens === l.id && !landing ? "active" : ""} ${l.id === "map" && sessionId ? "project-lens-start" : ""}`}
+                  aria-selected={lens === l.id && !landing}
+                  tabIndex={lens === l.id && !landing ? 0 : -1}
+                  onClick={() => setLens(l.id)}
+                  title={`${l.label} (${i + 1}) · ${l.hint}`}
+                >
+                  {l.label}
+                </button>
+              ),
+            )}
+          </div>
+          <div className="board-tools">
+            <button
+              type="button"
+              className="search-button"
+              title={`Search this board (${modKey()}+K)`}
+              onClick={() => setPalette(true)}
+            >
+              {Icon.search}
+              <span className="sr-only">Search this board</span>
+            </button>
+            {sessionId && session && !wide && (
+              <button
+                type="button"
+                className={`icon-btn ${replayOpen ? "on" : ""}`}
+                aria-expanded={replayOpen}
+                aria-label="Replay controls"
+                title={
+                  replayOpen ? "Hide replay and show the whole session" : "Show replay controls"
+                }
+                onClick={() => {
+                  setCursor(null);
+                  setReplayOpen(!replayOpen);
+                }}
+              >
+                {Icon.play}
+              </button>
+            )}
+            {!wide && !internalDetails && (
+              <button
+                type="button"
+                className={`icon-btn ${panelOpen ? "on" : ""}`}
+                onClick={() => (selection && !inPlace ? select(null) : toggleDetails())}
+                aria-pressed={panelOpen}
+                aria-label="Details panel"
+                title={
+                  selection && !inPlace
+                    ? "Close details (Esc)"
+                    : details
+                      ? "Hide the details panel"
+                      : "Show the details panel"
+                }
+              >
+                {Icon.inspector}
+              </button>
+            )}
+          </div>
+        </div>
       </header>
 
       {listOpen && (
@@ -377,17 +437,34 @@ export function BoardPage({
         />
       )}
 
-      {sessionId && session && (
-        <SessionHeader
-          session={session}
-          projectName={projectName(projects, projectId)}
-          summaryHref={href("summary", null)}
-          review={review}
-          reviewHref={href("review", null)}
-        />
-      )}
+      {sessionHeader &&
+        (internalDetails && session ? (
+          <details className="board-session-context">
+            <summary>
+              <span className="faint">Session</span>
+              <span className="board-session-title" title={session.title}>
+                <SessionName session={session} />
+              </span>
+            </summary>
+            {sessionHeader}
+          </details>
+        ) : (
+          sessionHeader
+        ))}
 
       <main className="canvas" id="main" tabIndex={-1}>
+        {landing && (
+          <ProjectOverview
+            project={project}
+            sessions={sessions}
+            error={sessionsError}
+            retry={refreshSessions}
+            code={code}
+            git={git}
+            infra={infra}
+            allSessions={landing === "sessions"}
+          />
+        )}
         {sessionId ? (
           <h2 className="sr-only">{LENSES.find((l) => l.id === lens)?.label} lens</h2>
         ) : (
@@ -430,9 +507,9 @@ export function BoardPage({
           </div>
         ) : (
           <>
-            {lens === "map" && <MapLens {...ctx} />}
-            {lens === "git" && <GitLens {...ctx} />}
-            {lens === "infra" && <InfraLens {...ctx} />}
+            {!landing && lens === "map" && <MapLens {...ctx} />}
+            {!landing && lens === "git" && <GitLens {...ctx} />}
+            {!landing && lens === "infra" && <InfraLens {...ctx} />}
           </>
         )}
       </main>

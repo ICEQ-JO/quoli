@@ -1,0 +1,367 @@
+/* Home V2: review-first, compact, calm. */
+
+.home-page {
+  gap: 24px;
+}
+
+.home-page .page-head {
+  padding-bottom: 0;
+}
+
+.home-page .page-head h1 {
+  font-size: 24px;
+  letter-spacing: -0.025em;
+}
+
+.home-page .lede {
+  max-width: 62ch;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.home-page .panel {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.home-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.95fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.home-stack {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.home-lead {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.home-lead__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.home-lead__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.home-lead__title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.home-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-lead__meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.home-lead__sub {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.home-review-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.home-review-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 20px;
+  align-items: start;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+
+.home-review-item:first-child {
+  padding-top: 4px;
+  border-top: 0;
+}
+
+.home-review-main {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.home-review-title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 560;
+  line-height: 1.4;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.home-review-title:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.home-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.home-review-meta .mono {
+  font-family: var(--mono);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-review-meta .fail {
+  color: var(--fail);
+}
+
+.home-review-reasons {
+  grid-column: 1;
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.home-review-reasons li::marker {
+  color: var(--faint);
+}
+
+.home-review-action {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: start;
+}
+
+.home-review-cta.btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.home-review-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.home-page .sec-head {
+  margin-bottom: 12px;
+}
+
+.home-page .sec-head h2,
+.home-recent-head h2 {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.home-page .sec-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.home-page .panel-link {
+  font-size: 12px;
+}
+
+.home-costs {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.home-cost-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.home-cost-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.home-cost-row dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.home-cost-row dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.home-cost-row .num {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-trends-note,
+.home-page .panel-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.home-trends-note a,
+.home-page .panel-note a,
+.home-cost-provenance a {
+  color: var(--text-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+}
+
+.home-trends-note a:hover,
+.home-page .panel-note a:hover,
+.home-cost-provenance a:hover {
+  color: var(--text);
+}
+
+.home-live-compact .slist {
+  gap: 0;
+}
+
+.home-live-compact .srow {
+  margin: 0;
+  padding: 10px 0;
+}
+
+.home-recent-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.home-recent-head h2 {
+  margin: 0;
+}
+
+.home-page .collisions .collision {
+  padding: 12px 0;
+}
+
+@media (max-width: 1080px) {
+  .home-main-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+
+@media (max-width: 720px) {
+  .home-page {
+    gap: 20px;
+  }
+  .home-page .page-head h1 {
+    font-size: 22px;
+  }
+  .home-review-item {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .home-review-main {
+    order: 1;
+  }
+  .home-review-action {
+    order: 2;
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .home-review-reasons {
+    order: 3;
+    grid-column: 1;
+  }
+  .home-review-cta.btn {
+    width: fit-content;
+  }
+  .home-review-foot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .home-cost-row {
+    flex-direction: column;
+    gap: 2px;
+    align-items: flex-start;
+  }
+}

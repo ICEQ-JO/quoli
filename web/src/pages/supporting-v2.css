@@ -1,0 +1,315 @@
+/* Workspace collections and the project brief share the production V2 reading rhythm. */
+.project-overview {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 32px clamp(20px, 4vw, 56px) 48px;
+}
+.project-brief-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 20px;
+}
+.project-brief-head h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+}
+.project-brief-head p {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+.project-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(240px, 0.8fr);
+  gap: 40px;
+  margin: 32px 0 0;
+}
+.project-work.sessions-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.project-work h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.project-section-head a,
+.project-manage {
+  font-size: 12px;
+  color: var(--muted);
+}
+.project-explore {
+  min-width: 0;
+}
+.project-explore > a:not(.project-manage) {
+  display: grid;
+  gap: 6px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.project-explore > a:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.project-explore strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.project-explore span {
+  color: var(--text-2);
+  font-size: 12px;
+  max-width: 36ch;
+}
+.project-explore small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.project-manage {
+  display: inline-block;
+  margin-top: 20px;
+}
+.project-empty {
+  padding: 28px 0;
+}
+.project-empty h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+.project-empty p {
+  color: var(--muted);
+  max-width: 50ch;
+}
+.board-navigation .project-view-link {
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
+  flex: none;
+  white-space: nowrap;
+  font-weight: 550;
+  border-bottom: 2px solid transparent;
+}
+.board-navigation .project-view-link.active {
+  border-bottom-color: var(--text);
+}
+.board-navigation .project-lens-start {
+  margin-left: 12px;
+}
+.board-session-context {
+  grid-area: head;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.board-session-context > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+}
+.board-session-context > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1px solid var(--muted);
+  border-bottom: 1px solid var(--muted);
+  transform: rotate(-45deg);
+  flex: none;
+}
+.board-session-context[open] > summary::before {
+  transform: rotate(45deg);
+}
+.board-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-session-context .session-head {
+  border-bottom: 0;
+}
+.sessions-page .filters {
+  padding: 14px 0 18px;
+  border-block: 1px solid var(--line);
+  gap: 10px;
+}
+.session-legend {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 12px 0;
+}
+.session-legend > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.session-legend .trace-legend {
+  margin: 12px 0;
+}
+.mobile-session-list {
+  display: none;
+}
+.sessions-page .table-scroll {
+  border: 0;
+  border-radius: 0;
+}
+.sessions-page .table th {
+  background: transparent;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+}
+.sessions-page .table td {
+  padding-block: 16px;
+}
+.projects-page .table-scroll {
+  border-radius: 8px;
+}
+.projects-page .table th {
+  background: transparent;
+}
+.projects-page .table td {
+  padding-block: 20px;
+}
+.projects-page .agent-hooks {
+  margin: 8px 0 0;
+}
+.projects-page .path {
+  font-size: 11px;
+  max-width: 38ch;
+}
+.analytics-page .panel {
+  border: 0;
+  border-radius: 0;
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+}
+.analytics-page .spend-stats {
+  margin-bottom: 24px;
+}
+.analytics-page .figure-stat dd {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+.analytics-page .analysis-nav {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.settings-page .card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0 0 28px;
+  margin-bottom: 28px;
+}
+.settings-page .settings-layout {
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 40px;
+}
+.settings-page .settings-nav {
+  border-right: 1px solid var(--line);
+  padding-right: 16px;
+}
+.settings-page .settings-body {
+  max-width: 760px;
+}
+@media (max-width: 900px) {
+  .project-work {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .project-explore {
+    border-top: 1px solid var(--line);
+    padding-top: 20px;
+  }
+}
+@media (max-width: 760px) {
+  .project-overview {
+    padding: 20px 18px 36px;
+  }
+  .project-brief-head {
+    display: grid;
+    gap: 10px;
+  }
+  .project-brief-head h1 {
+    font-size: 22px;
+  }
+  .project-facts {
+    margin-top: 16px;
+    gap: 6px 16px;
+  }
+  .project-work {
+    margin-top: 24px;
+  }
+  .project-overview .srow {
+    padding-inline: 0;
+  }
+  .sessions-page .mobile-session-list {
+    display: block;
+  }
+  .sessions-page .desktop-session-table {
+    display: none;
+  }
+  .sessions-page .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sessions-page .filters .input {
+    width: 100%;
+    min-width: 0;
+  }
+  .sessions-page .filters input[type="search"] {
+    grid-column: 1 / -1;
+  }
+  .sessions-page .session-legend {
+    order: 0;
+  }
+  .settings-page .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .settings-page .settings-nav {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0 0 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .settings-page .settings-nav a {
+    flex: none;
+    white-space: nowrap;
+  }
+  .settings-page .settings-body {
+    min-width: 0;
+  }
+  .analytics-page .page-actions {
+    justify-content: start;
+  }
+  .analytics-page .spend-stats {
+    gap: 16px;
+  }
+  .analytics-page .figure-stat dd {
+    font-size: 20px;
+  }
+}

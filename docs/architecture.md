@@ -1,6 +1,35 @@
 # Architecture
 
+## Production V2 workflow (#119–#122)
+
+V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.
+
+Session Overview combines review cues and recorded checks before optional transcript details. Changes keeps personal review marks per session, uses a compact file selector on narrow screens, and shows diff evidence before expandable review context. Activity retains recorded Steps, subagent grouping, filtering, replay and the Time chart. Code defaults to a source reader after selecting a file; source connections are an explicit alternative. Git and Infrastructure own their selected-details panes rather than opening a competing inspector: Git exposes commit files and links to current source; Infrastructure leads with services and config, with its existing draggable map available on demand. Config evidence and Docker measurements retain their original basis; no deployed-state or PR/CI connector was added.
+
+The production browser check is `scripts/check-v2.mjs`. It refuses non-loopback targets, requires an isolated temporary Quoli home with demo-only session/project assertions and live pricing disabled, and blocks external browser requests. It exercises real APIs rather than prototype fixtures. Capture output defaults to a fresh temporary directory. See [V2 migration and validation](app-ux-v2-production.md) for scope and test limits.
+
 Quoli is one small Node + React app. One process, one port, one SQLite file.
+
+### App UX V2 (Phase 1.5, #112–#114, #116, #117)
+
+The app keeps existing routes and evidence APIs. The global navigation is Home, Sessions,
+Projects and Analytics (`/usage`), with Settings below. Board context and view tabs occupy
+separate rows; view labels are Overview, Changes, Activity, Code, Git and Infrastructure,
+while URL ids remain `summary`, `review`, `agents`, `map`, `git`, `infra` for old links.
+Worktree groups and local/team connection details are native disclosures, opened by the
+user rather than expanded on session entry. The session title keeps status/cost and
+metadata without the repeated activity trace. Code includes session/project guided starts,
+a read-only source reader, Back/Forward selection reset clearing stale trail/selection state,
+and on narrow viewports a default-collapsed Browse code navigation with `/` keyboard access;
+selected-file hints stay read-only (`inspect/read`). Git adds a compact session-oriented
+context that separates recorded session branch/commits from current repository state, uses
+loaded-history caveats, and reveals selected commits in virtualized rows and hidden recorded
+branches through existing navigation. The app-only layout is in `app-shell.css`; tokens and
+other incumbent layouts remain in `styles.css` and `redesign.css`.
+The [UX assessment](app-ux-v2.md) records the approved review-first direction, validation and limits.
+GitHub PR/CI state, remote deployment state and automatic correctness remain unavailable
+from these local views; deeper Infra/PR/CI workflow redesign remains deferred. This increment
+does not add capture or synchronization behavior.
 
 ```text
 Claude Code ──hook (stdin JSON)──▶ server/hook.mjs ──POST /ingest──▶ server/main.ts
@@ -146,7 +175,7 @@ Claude Code ──hook (stdin JSON)──▶ server/hook.mjs ──POST /ingest�
 - Insights reads sessions that started in the range and derives each one (cached per session), so a range with thousands of long sessions costs one derivation each on first load. A session counts on the day it started, even if it ran past midnight. The Sessions list a day links to shows at most the newest 500 sessions. Per-model figures use each session's main model, so a session that switched models counts once, under the model with the most tokens.
 - Possible loops are inferred from fixed rules (`LOOP_RULES` in `server/loops.ts`): the same command failing 3 or more times, one file edited 5 or more times after a single prompt, an edit that exactly undoes an earlier one (only when the agent records old and new text, so not Codex patches), 4 or more failed calls in a row for one agent, and 10 or more reads and searches after a prompt with no edit or command. They are prompts to look, not verdicts: a loop can be legitimate (a flaky test retried on purpose), and loops the rules do not describe are missed. Thresholds are not configurable yet.
 - Usage and budgets are estimates from transcript usage at list prices, bucketed by the server's local time zone. A budget is a display threshold, not an alert channel or a spending limit.
-- The Git lens reads the local repository only. Remote branches are what the last `git fetch` saw, and commits that exist only on a remote are not drawn (the history follows local branches). A commit is tagged with a session only when that session's recorded `git commit` output printed its sha; `git commit -q` prints nothing, so such commits stay untagged.
+- The Git lens reads the local repository only. Remote branches are what the last `git fetch` saw, and commits that exist only on a remote are not drawn (the history follows local branches). A commit is tagged with a session only when that session's recorded `git commit` output printed its sha; `git commit -q` prints nothing, so such commits stay untagged. For a selected session, Git shows a compact recorded-session context: recorded branch versus current repository state, and recorded commits created by that session from loaded history only. Entry actions reveal a selected commit in the virtualized graph and reveal a hidden recorded branch through existing branch navigation; loaded-history caveats remain explicit when older commits may not be loaded.
 - Themes: dark and light (System follows the OS). Contrast is enforced by `tests/theme-contrast.test.ts`; accessibility was checked with axe-core (0 violations on every page in both themes on the synthetic large demo at 1280 and 1600 px) and keyboard walkthroughs, not a real screen reader. `prefers-reduced-motion` turns motion off. The design system is recorded in DESIGN.md.
 - Cost and the Summary report are heuristics: commands are classified from their text, line counts come from recorded Edit/MultiEdit/Write inputs (a Write's removed lines are unknown), failed edits are ignored, and only edits inside the project root are counted. Edits made through Bash (sed, formatters, generators) are not seen. The checklist lists things worth a look and never says the work is correct.
 

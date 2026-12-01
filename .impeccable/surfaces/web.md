@@ -19,8 +19,10 @@ OWN-WORLD: Cool neutral greys (dark: near-black blue-grey ground, lifted panels;
 
 SIGNATURE MOVE: the activity trace: one tick per tool call, coloured by kind, in time order. It appears in session rows, on the Dashboard, and as the replay bar, so the same glyph reads everywhere as "what the agent did".
 
-STORY: Open Quoli → Dashboard says what is live, what needs review, what it cost. Pick a session → the board tells the story; select anything → the exact detail slides in.
+STORY: Open Quoli → Home prioritizes completed agent work needing review, with live monitoring alongside. Open a session Overview → inspect Changes → follow recorded Activity or project Code/Git/Infrastructure evidence.
 
-FIRST VIEWPORT: labelled sidebar (Dashboard, Sessions, Usage, projects, Settings); Dashboard leads with live sessions and the review queue, spend as one line of numbers with a 14-day bar chart, no hero metric tiles.
+FIRST VIEWPORT: stable labelled sidebar (Home, Sessions, Projects, Analytics; Settings below). Project context and view navigation occupy separate rows that never wrap into each other. Session views read Overview, Changes, Activity, Code, Git, Infrastructure; URLs retain summary/review/agents/map/git/infra ids. Worktrees and local/team connection details expand only on request. No session barcode competes with the title or primary action.
+
+V2 scope (#111–#114): review-first hierarchy using existing evidence APIs and theme tokens. Raw prompts and commands remain accessible without preceding decisions. Code/Git/Infrastructure deeper workflow replacement and opt-in GitHub PR/CI integration are separate increments. No new framework or automatic correctness/confidence scoring.
 
 RISKS: drifting into grey sameness; keep semantic colour visible in traces, statuses and charts.

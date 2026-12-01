@@ -8,15 +8,16 @@ import {
   Position,
 } from "@xyflow/react";
 import { useCallback, useMemo, useState } from "react";
-import type { Service, ServiceKind } from "../../../shared/model.ts";
+import type { InfraMap, Link, Service, ServiceKind } from "../../../shared/model.ts";
 import { nodeA11y, plural, quietNode } from "../a11y.ts";
+import { Loading } from "../components/ui.tsx";
 import { bytes } from "../format.ts";
+import { navigate, paths } from "../router.ts";
 import { editedUnder, isSelected, type LensContext } from "../state.ts";
 import { Board } from "./Board.tsx";
-import { InfraGuide } from "./infra/InfraGuide.tsx";
 import { clearPositions, loadPositions, type Positions, savePositions } from "./infra/layout.ts";
 import { ServiceForm } from "./infra/ServiceForm.tsx";
-import { isAdded, type Pipeline, providers, splitInfra } from "./infra/split.ts";
+import { isAdded, providers, splitInfra } from "./infra/split.ts";
 import "./infra/infra.css";
 
 const TIER: Record<ServiceKind, number> = {
@@ -75,9 +76,9 @@ function KindIcon({ kind }: { kind: ServiceKind }) {
 
 const W = 236;
 const GAP = 90;
+const configFile = (s: Service) => (isAdded(s) ? null : s.evidence.split(" → ")[0] || null);
 
 export function InfraLens(ctx: LensContext) {
-  // Key by project root so saved coordinates never render against another project's map.
   return <InfraLensView key={ctx.root ?? "__no-root__"} {...ctx} />;
 }
 
@@ -85,9 +86,10 @@ function InfraLensView(ctx: LensContext) {
   const { infra, touched, selection, select, root, session, projectId, refreshInfra } = ctx;
   const [moved, setMoved] = useState<Positions>(() => loadPositions(root));
   const [reset, setReset] = useState(0);
-  // Rendered card heights. Cards stack by their real height once measured, so a card with live
-  // metrics or a long name never overlaps the one below it.
   const [heights, setHeights] = useState<Record<string, number>>({});
+  const [showMap, setShowMap] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const measured = useCallback((id: string, h: number) => {
     setHeights((prev) => (Math.abs((prev[id] ?? 0) - h) < 1 ? prev : { ...prev, [id]: h }));
   }, []);
@@ -98,13 +100,25 @@ function InfraLensView(ctx: LensContext) {
   }, [root]);
 
   const split = useMemo(() => (infra ? splitInfra(infra) : null), [infra]);
+  const services = useMemo(() => (infra ? infra.services : []), [infra]);
+  const selectedService = useMemo(
+    () =>
+      selection?.kind === "service" ? (services.find((s) => s.id === selection.id) ?? null) : null,
+    [selection, services],
+  );
+  const openConfig = (service: Service) => {
+    const file = configFile(service);
+    if (!file) return;
+    navigate(
+      paths.board(projectId, session?.id, { lens: "map", selection: { kind: "file", id: file } }),
+    );
+  };
+
   const { nodes, edges } = useMemo(() => {
     if (!infra || !split) return { nodes: [], edges: [] };
     const running = split.services;
     const runningIds = new Set(running.map((s) => s.id));
-    // Two columns read left → right: what runs the code, what it depends on. Pipelines are
-    // listed beside the board, not drawn as running services.
-    const nodes: Node[] = [];
+    const out: Node[] = [];
     let first = true;
     const used = [...new Set(running.map((s) => TIER[s.kind]))].sort();
     const columns = [
@@ -116,7 +130,7 @@ function InfraLensView(ctx: LensContext) {
     columns.forEach((tiers, col) => {
       let y = 0;
       for (const tier of tiers) {
-        nodes.push({
+        out.push({
           id: `tier:${tier}`,
           type: "tier",
           position: { x: col * (W + GAP), y },
@@ -126,7 +140,7 @@ function InfraLensView(ctx: LensContext) {
         });
         y += 32;
         for (const s of running.filter((x) => TIER[x.kind] === tier)) {
-          nodes.push({
+          out.push({
             id: s.id,
             type: "service",
             position: moved[s.id] ?? { x: col * (W + GAP), y },
@@ -139,7 +153,6 @@ function InfraLensView(ctx: LensContext) {
             ...nodeA11y(serviceLabel(s, editedUnder(touched, s.sourceDir).length), first),
           });
           first = false;
-          // Until a card is measured, estimate: long names and live metrics wrap onto extra lines.
           y +=
             (heights[s.id] ??
               (s.basis === "inferred" || isAdded(s) ? 150 : 128) +
@@ -149,7 +162,7 @@ function InfraLensView(ctx: LensContext) {
         y += 28;
       }
     });
-    const edges: Edge[] = infra.links
+    const edgeItems: Edge[] = infra.links
       .filter((l) => runningIds.has(l.from) && runningIds.has(l.to))
       .map((l) => {
         const color =
@@ -171,195 +184,453 @@ function InfraLensView(ctx: LensContext) {
           markerEnd: { type: MarkerType.ArrowClosed, color },
         };
       });
-    return { nodes, edges };
+    return { nodes: out, edges: edgeItems };
   }, [infra, split, touched, selection, moved, heights]);
 
-  return (
-    <div className="infra-lens">
-      <div className="infra-grid">
-        <div className="infra-board">
-          <Board
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            draggable
-            onMeasured={measured}
-            variant={BackgroundVariant.Dots}
-            fitKey={`infra:${root}:${infra?.services.length ?? 0}:${session?.id ?? ""}:${reset}`}
-            onNodeClick={(n) => n.type === "service" && select({ kind: "service", id: n.id })}
-            onNodeDragStop={(n) => {
-              const next = { ...moved, [n.id]: n.position };
-              setMoved(next);
-              savePositions(root, next);
-            }}
-            onPaneClick={() => select(null)}
-            empty={
-              infra
-                ? split?.services.length
-                  ? null
-                  : "No services detected from repository files. Add one from the side panel, or connect config such as compose, Dockerfile, Vercel, Fly, or Railway."
-                : "Reading infrastructure files…"
-            }
-            legend={
-              <>
-                <span className="lg line">declared in config</span>
-                <span className="lg dashed">inferred</span>
-                <span className="lg changed">code changed by this session</span>
-                <span>Drag cards to arrange</span>
-                <button
-                  type="button"
-                  className="legend-reset"
-                  onClick={resetLayout}
-                  disabled={Object.keys(moved).length === 0}
-                >
-                  Reset layout
-                </button>
-              </>
-            }
-          />
+  if (!infra) {
+    return (
+      <div className="infra-lens infra-v2">
+        <div className="infra-loading">
+          <Loading label="Reading infrastructure files…" lines={4} />
         </div>
-        {infra && split && (
-          <InfraSide
-            pipelines={split.pipelines}
-            infra={infra}
-            selectedId={selection?.kind === "service" ? selection.id : null}
-            select={(id) => select({ kind: "service", id })}
-            projectId={projectId}
-            onAdded={refreshInfra}
-          />
+      </div>
+    );
+  }
+
+  return (
+    <div className="infra-lens infra-v2">
+      <header className="infra-head">
+        <div>
+          <h2>Services & configuration</h2>
+          <p className="infra-lead">Inspect a service, its configuration and dependencies.</p>
+        </div>
+        <div className="infra-head-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShowMap((v) => !v)}
+            aria-pressed={showMap}
+          >
+            {showMap ? "Hide map" : "Show map"}
+          </button>
+          {showMap && (
+            <button
+              type="button"
+              className="btn"
+              onClick={resetLayout}
+              disabled={Object.keys(moved).length === 0}
+            >
+              Reset map layout
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className={`infra-work ${showMap ? "map-open" : ""}`}>
+        <section className="infra-list-pane" aria-label="Services and pipelines">
+          <div className="infra-pane-head">
+            <h3>
+              Services <span className="sec-count">{services.length}</span>
+            </h3>
+            {!adding && (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  setAdding(true);
+                  setEditingId(null);
+                }}
+              >
+                Add service
+              </button>
+            )}
+          </div>
+          {adding && (
+            <ServiceForm
+              projectId={projectId}
+              onDone={(changed) => {
+                setAdding(false);
+                if (changed) refreshInfra();
+              }}
+            />
+          )}
+          {services.length === 0 ? (
+            <p className="infra-empty-note">
+              No services detected in repository files. Add one, or connect config such as compose,
+              Dockerfile, Vercel, Fly, or Railway.
+            </p>
+          ) : (
+            <ul className="infra-service-list">
+              {services.map((s) => (
+                <li key={s.id}>
+                  <button
+                    type="button"
+                    className={`infra-service-row ${isSelected(selection, "service", s.id) ? "selected" : ""}`}
+                    onClick={() => {
+                      setEditingId(null);
+                      select({ kind: "service", id: s.id });
+                    }}
+                  >
+                    <KindIcon kind={s.kind} />
+                    <span className="infra-service-main">
+                      <span className="infra-service-name">{s.name}</span>
+                      <span className="infra-service-meta">
+                        {s.kind} · {s.platform}
+                        {s.metrics ? ` · ${s.metrics.state}` : ""}
+                      </span>
+                    </span>
+                    <span className="infra-service-badges">
+                      {isAdded(s) && <span className="infra-badge">Added</span>}
+                      {s.basis === "inferred" && <span className="infra-badge">Inferred</span>}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <ProviderSection infra={infra} />
+        </section>
+
+        <section className="infra-detail-pane" aria-label="Selected service details">
+          {selectedService ? (
+            <ServiceDetail
+              service={selectedService}
+              infra={infra}
+              touched={touched}
+              projectId={projectId}
+              sessionId={session?.id ?? null}
+              editing={editingId === selectedService.id}
+              onEdit={() => setEditingId(selectedService.id)}
+              onCloseEdit={() => setEditingId(null)}
+              onChanged={() => {
+                setEditingId(null);
+                refreshInfra();
+              }}
+              onSelectService={(id) => select({ kind: "service", id })}
+              onOpenConfig={() => openConfig(selectedService)}
+            />
+          ) : (
+            <div className="infra-detail-empty">
+              <p className="infra-kicker">Selected service</p>
+              <h3>Pick a service to inspect</h3>
+              <p>
+                Select a service from the list to see config source, dependencies, Docker status,
+                and available actions.
+              </p>
+            </div>
+          )}
+        </section>
+
+        {showMap && (
+          <section className="infra-map-pane" aria-label="Infrastructure map">
+            <div className="infra-pane-head">
+              <h3>Optional map</h3>
+              <p className="infra-muted">
+                Declared relationships in current config. Drag cards to arrange.
+              </p>
+            </div>
+            <div className="infra-board">
+              <Board
+                nodes={nodes}
+                edges={edges}
+                nodeTypes={nodeTypes}
+                draggable
+                onMeasured={measured}
+                variant={BackgroundVariant.Dots}
+                fitKey={`infra:${root}:${infra.services.length}:${session?.id ?? ""}:${reset}`}
+                onNodeClick={(n) => n.type === "service" && select({ kind: "service", id: n.id })}
+                onNodeDragStop={(n) => {
+                  const next = { ...moved, [n.id]: n.position };
+                  setMoved(next);
+                  savePositions(root, next);
+                }}
+                onPaneClick={() => select(null)}
+                empty={
+                  split?.services.length
+                    ? null
+                    : "No running services detected. Pipelines and config sources are listed on the left."
+                }
+                legend={
+                  <>
+                    <span className="lg line">declared in config</span>
+                    <span className="lg dashed">inferred</span>
+                    <span className="lg changed">code changed by this session</span>
+                  </>
+                }
+              />
+            </div>
+          </section>
         )}
-        {infra && split && split.services.length <= 2 && <InfraGuide infra={infra} />}
       </div>
     </div>
   );
 }
 
-function InfraSide({
-  pipelines,
-  infra,
-  selectedId,
-  select,
-  projectId,
-  onAdded,
-}: {
-  pipelines: Pipeline[];
-  infra: NonNullable<LensContext["infra"]>;
-  selectedId: string | null;
-  select: (id: string) => void;
-  projectId: string;
-  onAdded: () => void;
-}) {
-  // Hosts found in the repository or added by hand first; the rest is a collapsed reference (#39).
+function ProviderSection({ infra }: { infra: InfraMap }) {
   const list = providers(infra);
   const used = list.filter((p) => p.seenIn.length + p.added.length > 0);
   const absent = list.filter((p) => p.seenIn.length + p.added.length === 0);
-  const [adding, setAdding] = useState(false);
   return (
-    <aside className="infra-side" aria-label="Where it runs and pipelines">
-      <section>
-        <h3>
-          Where it runs <span className="sec-count">{used.length}</span>
-          {!adding && (
-            <button type="button" className="btn sm side-add" onClick={() => setAdding(true)}>
-              Add service
-            </button>
-          )}
-        </h3>
-        <p className="side-note">
-          Hosts your files mention or you added. None is connected: live status needs a provider
-          connection (roadmap phase 4). Local Docker containers show live CPU and memory on the
-          board.
-        </p>
-        {adding && (
-          <ServiceForm
-            projectId={projectId}
-            onDone={(changed) => {
-              setAdding(false);
-              if (changed) onAdded();
-            }}
-          />
-        )}
-        {used.length === 0 ? (
-          <p className="faint">
-            No hosting provider detected in repository files. Add one if this project runs somewhere
-            Quoli can’t detect.
-          </p>
-        ) : (
-          <ul className="providers">
-            {used.map((p) => (
-              <li key={p.id}>
-                <span className="prov-name">{p.name}</span>
-                <span className="prov-state">
-                  {p.added.length ? (
-                    <span title={p.added.join("\n")}>
-                      added by you: {p.added[0]}
-                      {p.added.length > 1 ? ` +${p.added.length - 1}` : ""}
-                    </span>
-                  ) : (
-                    <span title={p.seenIn.join("\n")}>
-                      mentioned in {p.seenIn[0]}
-                      {p.seenIn.length > 1 ? ` +${p.seenIn.length - 1}` : ""}
-                    </span>
-                  )}
-                  <span className="prov-tag">not connected</span>
+    <details className="infra-providers">
+      <summary>
+        Hosting providers detected <span className="sec-count">{used.length}</span>
+      </summary>
+      {used.length === 0 ? (
+        <p className="infra-muted">No hosting provider detected in repository files.</p>
+      ) : (
+        <ul className="providers">
+          {used.map((p) => (
+            <li key={p.id}>
+              <span className="prov-name">{p.name}</span>
+              <span className="prov-state">
+                <span title={(p.added.length ? p.added : p.seenIn).join("\n")}>
+                  {p.added.length ? `added: ${p.added[0]}` : `config: ${p.seenIn[0]}`}
+                  {(p.added.length || p.seenIn.length) > 1
+                    ? ` +${(p.added.length || p.seenIn.length) - 1}`
+                    : ""}
                 </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {absent.length > 0 && (
-          <details className="prov-reference">
-            <summary>
-              Other providers Quoli recognises <span className="sec-count">{absent.length}</span>
-            </summary>
-            <p className="side-note">
-              Not found in this repository. Listed so you know what Quoli can detect; connections
-              are planned, not available.
-            </p>
-            <p className="prov-names">{absent.map((p) => p.name).join(" · ")}</p>
-          </details>
-        )}
-      </section>
-      <section>
-        <h3>
-          Checks and pipelines <span className="sec-count">{pipelines.length}</span>
-        </h3>
-        <p className="side-note">
-          Workflows that build, test or deploy. They run on the CI host, not here; Quoli reads the
-          workflow files, not their runs.
+                <span className="prov-tag">Not connected</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {absent.length > 0 && (
+        <p className="infra-muted infra-providers-absent">
+          Not detected: {absent.map((p) => p.name).join(" · ")}
         </p>
-        {pipelines.length === 0 ? (
-          <p className="faint">
-            No CI workflow files detected. Add a workflow under <code>.github/workflows</code> to
-            see pipelines here.
-          </p>
-        ) : (
-          <ul className="pipes">
-            {pipelines.map((p) => (
-              <li key={p.service.id}>
-                <button
-                  type="button"
-                  className={`pipe ${selectedId === p.service.id ? "selected" : ""}`}
-                  onClick={() => select(p.service.id)}
-                  title={p.service.evidence}
-                >
-                  <KindIcon kind="pipeline" />
-                  <span className="pipe-main">
-                    <b>{p.service.name}</b>
-                    <span className="faint mono">{p.service.evidence}</span>
-                    <span className="pipe-what">
-                      {p.deploys.length
-                        ? `Deploys ${p.deploys.map((d) => d.name).join(", ")} (inferred from its steps)`
-                        : "Checks only: no deploy step recognised"}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+      )}
+    </details>
+  );
+}
+
+function ServiceDetail({
+  service,
+  infra,
+  touched,
+  projectId,
+  sessionId,
+  editing,
+  onEdit,
+  onCloseEdit,
+  onChanged,
+  onSelectService,
+  onOpenConfig,
+}: {
+  service: Service;
+  infra: InfraMap;
+  touched: LensContext["touched"];
+  projectId: string;
+  sessionId: string | null;
+  editing: boolean;
+  onEdit: () => void;
+  onCloseEdit: () => void;
+  onChanged: () => void;
+  onSelectService: (id: string) => void;
+  onOpenConfig: () => void;
+}) {
+  const file = configFile(service);
+  const changed = editedUnder(touched, service.sourceDir);
+  const deps = infra.links.filter((l) => l.from === service.id || l.to === service.id);
+  const nameById = new Map(infra.services.map((s) => [s.id, s]));
+  return (
+    <div className="infra-detail">
+      <div className="infra-detail-head">
+        <h3>{service.name}</h3>
+        <p className="infra-detail-meta">
+          <span>{service.kind}</span>
+          <span>·</span>
+          <span>{service.platform}</span>
+          <span>·</span>
+          <span>
+            {isAdded(service)
+              ? "Added by you"
+              : service.basis === "inferred"
+                ? "Inferred from source"
+                : "Declared in config"}
+          </span>
+        </p>
+      </div>
+
+      <div className="infra-detail-actions">
+        {file && (
+          <button type="button" className="btn primary sm" onClick={onOpenConfig}>
+            Open config in Code
+          </button>
         )}
-      </section>
-    </aside>
+        {(service.manual || !isAdded(service)) && (
+          <button type="button" className="btn sm" onClick={onEdit}>
+            {service.manual ? "Edit service" : "Edit details"}
+          </button>
+        )}
+      </div>
+
+      {editing && (
+        <ServiceForm
+          projectId={projectId}
+          service={service}
+          onDone={(changedValue) => {
+            if (changedValue) onChanged();
+            else onCloseEdit();
+          }}
+        />
+      )}
+
+      <dl className="infra-facts">
+        <div>
+          <dt>Config source</dt>
+          <dd>
+            {isAdded(service) ? (
+              "Added by you in Quoli"
+            ) : file ? (
+              <button type="button" className="infra-file-link mono" onClick={onOpenConfig}>
+                {service.evidence}
+              </button>
+            ) : (
+              <span className="mono">{service.evidence}</span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Source directory</dt>
+          <dd>
+            {service.sourceDir !== null ? (
+              <span className="mono">{service.sourceDir || "./"}</span>
+            ) : (
+              "Not declared"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Ports</dt>
+          <dd>
+            {service.ports.length ? (
+              <span className="mono">{service.ports.join(", ")}</span>
+            ) : (
+              "Not declared"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Docker status</dt>
+          <dd>
+            {service.metrics ? (
+              <span className="infra-docker-status">
+                <span className={`state ${service.metrics.state === "running" ? "up" : ""}`}>
+                  {service.metrics.state}
+                </span>
+                <span>CPU {service.metrics.cpuPercent?.toFixed(1) ?? "—"}%</span>
+                <span>MEM {bytes(service.metrics.memoryBytes)}</span>
+                <span className="infra-muted">· {service.metrics.source}</span>
+              </span>
+            ) : service.platform === "docker-compose" || service.platform === "docker" ? (
+              "No live Docker status available"
+            ) : (
+              "No live Docker status available"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Dependencies</dt>
+          <dd>
+            {deps.length ? (
+              <ul className="infra-deps">
+                {deps.map((l) => (
+                  <li key={`${l.from}:${l.to}:${l.kind}`}>
+                    <DependencyLink
+                      link={l}
+                      service={service}
+                      nameById={nameById}
+                      onSelect={onSelectService}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              "No declared dependencies"
+            )}
+          </dd>
+        </div>
+        {service.url && (
+          <div>
+            <dt>Dashboard link</dt>
+            <dd>
+              <a href={service.url} target="_blank" rel="noreferrer noopener" className="mono">
+                {service.url}
+              </a>
+            </dd>
+          </div>
+        )}
+        {changed.length > 0 && (
+          <div>
+            <dt>Changed in this session</dt>
+            <dd>
+              <ul className="infra-deps">
+                {changed.slice(0, 8).map((filePath) => (
+                  <li key={filePath}>
+                    <button
+                      type="button"
+                      className="infra-file-link mono"
+                      onClick={() =>
+                        navigate(
+                          paths.board(projectId, sessionId, {
+                            lens: "map",
+                            selection: { kind: "file", id: filePath },
+                          }),
+                        )
+                      }
+                    >
+                      {filePath}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+function DependencyLink({
+  link,
+  service,
+  nameById,
+  onSelect,
+}: {
+  link: Link;
+  service: Service;
+  nameById: Map<string, Service>;
+  onSelect: (id: string) => void;
+}) {
+  const outgoing = link.from === service.id;
+  const otherId = outgoing ? link.to : link.from;
+  const other = nameById.get(otherId);
+  const label =
+    link.kind === "deploys"
+      ? outgoing
+        ? "deploys"
+        : "deployed by"
+      : link.kind === "calls"
+        ? outgoing
+          ? "calls"
+          : "called by"
+        : outgoing
+          ? "depends on"
+          : "dependency of";
+  return (
+    <span className="infra-dep">
+      <span className="infra-dep-kind">{label}</span>
+      {other ? (
+        <button type="button" className="infra-file-link" onClick={() => onSelect(other.id)}>
+          {other.name}
+        </button>
+      ) : (
+        <span className="mono">{otherId}</span>
+      )}
+      {link.basis === "inferred" && <span className="infra-badge">Inferred</span>}
+    </span>
   );
 }
 
@@ -408,17 +679,10 @@ function ServiceNode({ data }: NodeProps) {
             <span>MEM {bytes(s.metrics.memoryBytes)}</span>
           </>
         ) : (
-          <span
-            className="faint"
-            title={
-              s.platform === "docker-compose" || s.platform === "docker"
-                ? "Live CPU and memory come from local Docker; this container is not running here"
-                : `Live status for ${s.platform} needs a provider connection, planned for roadmap phase 4`
-            }
-          >
+          <span className="faint">
             {s.platform === "docker-compose" || s.platform === "docker"
               ? "Not running in local Docker"
-              : "No live status: not connected"}
+              : "No live status available"}
           </span>
         )}
       </div>
@@ -427,16 +691,8 @@ function ServiceNode({ data }: NodeProps) {
           ✎ {plural(changed.length, "file")} changed by this session
         </div>
       )}
-      {s.basis === "inferred" && (
-        <div className="svc-basis" title={`inferred from ${s.evidence}`}>
-          inferred from {s.evidence}
-        </div>
-      )}
-      {isAdded(s) && (
-        <div className="svc-basis" title="Added by you in Quoli; no file declares it">
-          added by you
-        </div>
-      )}
+      {s.basis === "inferred" && <div className="svc-basis">inferred from {s.evidence}</div>}
+      {isAdded(s) && <div className="svc-basis">added by you</div>}
       <Handle type="source" position={Position.Right} className="h" />
     </div>
   );

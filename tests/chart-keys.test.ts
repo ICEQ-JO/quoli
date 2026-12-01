@@ -17,7 +17,10 @@ test("90-day spend chart has one tab entry and keeps unknown cost explicit", () 
   assert.equal((html.match(/tabindex="-1"/g) ?? []).length, 89);
   assert.equal((html.match(/Unpriced, no list price/g) ?? []).length, 90);
   assert.doesNotMatch(html, /\$0/);
-  assert.match(html, /Activate a bar to inspect its USD estimate and tokens/);
+  assert.match(
+    html,
+    /90-day period\. Arrow keys inspect dates; use Analytics for filters and day detail\./,
+  );
 });
 
 test("90-day chart arrows explore within bounds; Tab and activation keep native behavior", () => {

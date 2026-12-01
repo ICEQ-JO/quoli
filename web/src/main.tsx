@@ -6,6 +6,7 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 import "./redesign.css";
+import "./app-shell.css";
 import "./a11y.css";
 
 createRoot(document.getElementById("root") as HTMLElement).render(

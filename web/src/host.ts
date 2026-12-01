@@ -5,12 +5,16 @@
  * the site's origins in).
  */
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
+const loc =
+  typeof location !== "undefined"
+    ? location
+    : ({ hostname: "localhost", pathname: "/", hash: "", search: "" } as Location);
 
-export const hosted = !LOOPBACK.includes(location.hostname);
+export const hosted = !LOOPBACK.includes(loc.hostname);
 
 /** The path the app is mounted at on the site; "" when it owns the whole address. */
 export const BASE =
-  location.pathname === "/studio" || location.pathname.startsWith("/studio/") ? "/studio" : "";
+  loc.pathname === "/studio" || loc.pathname.startsWith("/studio/") ? "/studio" : "";
 
 const PORT_KEY = "quoli.port";
 const TOKEN_KEY = "quoli.token";
@@ -21,6 +25,7 @@ const TOKEN_KEY = "quoli.token";
  * fragment is removed from the address at once.
  */
 function pairFromLink() {
+  if (typeof location === "undefined") return;
   const hash = new URLSearchParams(location.hash.slice(1));
   const token = hash.get("pair");
   if (!token || !/^[A-Za-z0-9_-]{32,}$/.test(token)) return;
@@ -33,7 +38,7 @@ function pairFromLink() {
 }
 pairFromLink();
 // A link pasted into a tab already on this page only changes the fragment: no reload.
-window.addEventListener("hashchange", pairFromLink);
+if (typeof window !== "undefined") window.addEventListener("hashchange", pairFromLink);
 
 /** Headers that prove this browser was paired with this computer's Quoli (server/token.ts). */
 export function authHeaders(): Record<string, string> {

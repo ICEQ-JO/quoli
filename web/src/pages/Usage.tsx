@@ -31,9 +31,9 @@ function SpendTokensView() {
   const budgets = settings?.settings;
 
   return (
-    <div className="page wide">
+    <div className="page wide analytics-page">
       <PageHead
-        title="Usage"
+        title="Analytics"
         actions={
           <>
             <label className="sr-only" htmlFor="u-project">
@@ -85,8 +85,7 @@ function SpendTokensView() {
           </>
         }
       >
-        Estimated at list prices from the token usage each agent reports. Not an invoice. Models
-        without a price are counted in tokens but not in spend.
+        Understand spend, model usage and patterns across your agent work.
       </PageHead>
 
       <AnalysisNav />

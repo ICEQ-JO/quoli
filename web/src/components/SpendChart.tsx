@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { UsageDay } from "../../../shared/model.ts";
 import { compact, tokenSum, usd } from "../format.ts";
+import { Link, paths } from "../router.ts";
 import { chartKeys } from "./chart-keys.ts";
 
 const dayLabel = (date: string, opts: Intl.DateTimeFormatOptions) =>
@@ -32,6 +33,7 @@ export function SpendChart({
   const shown = hover ?? today;
   const d = days[shown];
   const every = Math.ceil(days.length / 7);
+  const topLabel = byTokens ? compact(max) : usd(max);
   return (
     <figure className="spend-chart">
       <figcaption className="sc-readout" aria-live="polite">
@@ -42,71 +44,83 @@ export function SpendChart({
         </span>
         <b>{d.usd === null ? (tokenSum(d.tokens) ? "Unpriced" : "No usage") : usd(d.usd)}</b>
         <span className="faint">{compact(tokenSum(d.tokens))} tokens</span>
+        <Link to={paths.usage()} className="sc-drilldown">
+          View in Analytics
+        </Link>
       </figcaption>
-      <div
-        className="sc-plot"
-        style={{ height }}
-        onPointerLeave={(e) => {
-          if (!e.currentTarget.contains(document.activeElement)) setHover(null);
-        }}
-      >
-        {budget && !byTokens ? (
-          <div className="sc-budget" style={{ bottom: `${(budget / max) * 100}%` }}>
-            <span>Daily budget {usd(budget)}</span>
+      <div className="sc-frame">
+        <div className="sc-yaxis" aria-hidden>
+          <span>{topLabel}</span>
+          <span>0</span>
+        </div>
+        <div className="sc-main">
+          <div
+            className="sc-plot"
+            style={{ height }}
+            onPointerLeave={(e) => {
+              if (!e.currentTarget.contains(document.activeElement)) setHover(null);
+            }}
+          >
+            {budget && !byTokens ? (
+              <div className="sc-budget" style={{ bottom: `${(budget / max) * 100}%` }}>
+                <span>Daily budget {usd(budget)}</span>
+              </div>
+            ) : null}
+            {days.map((day, i) => {
+              const h = (value(day) / max) * 100;
+              const over = budget && day.usd !== null && day.usd > budget;
+              return (
+                <button
+                  type="button"
+                  key={day.date}
+                  className={`sc-col ${i === shown ? "on" : ""}`}
+                  style={{ left: `${i * w}%`, width: `${w}%` }}
+                  onPointerEnter={() => setHover(i)}
+                  tabIndex={i === Math.min(entry, days.length - 1) ? 0 : -1}
+                  onKeyDown={(e) => chartKeys(e, i, days.length)}
+                  onClick={() => {
+                    setEntry(i);
+                    setHover(i);
+                  }}
+                  onFocus={() => {
+                    setEntry(i);
+                    setHover(i);
+                  }}
+                  onBlur={() => setHover(null)}
+                  aria-label={`${dayLabel(day.date, { weekday: "long", month: "long", day: "numeric" })}: ${
+                    day.usd === null
+                      ? tokenSum(day.tokens)
+                        ? "Unpriced, no list price for reported usage"
+                        : "No token usage reported"
+                      : `Estimated ${usd(day.usd)}`
+                  }`}
+                >
+                  {!byTokens && day.usd === null && tokenSum(day.tokens) > 0 ? (
+                    <i className="sc-bar unpriced" style={{ height: 6 }} />
+                  ) : (
+                    <i
+                      className={`sc-bar ${over ? "over" : ""}`}
+                      style={{ height: h ? `max(2px, ${h}%)` : 0 }}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
-        ) : null}
-        {days.map((day, i) => {
-          const h = (value(day) / max) * 100;
-          const over = budget && day.usd !== null && day.usd > budget;
-          return (
-            <button
-              type="button"
-              key={day.date}
-              className={`sc-col ${i === shown ? "on" : ""}`}
-              style={{ left: `${i * w}%`, width: `${w}%` }}
-              onPointerEnter={() => setHover(i)}
-              tabIndex={i === Math.min(entry, days.length - 1) ? 0 : -1}
-              onKeyDown={(e) => chartKeys(e, i, days.length)}
-              onClick={() => {
-                setEntry(i);
-                setHover(i);
-              }}
-              onFocus={() => {
-                setEntry(i);
-                setHover(i);
-              }}
-              onBlur={() => setHover(null)}
-              aria-label={`${dayLabel(day.date, { weekday: "long", month: "long", day: "numeric" })}: ${
-                day.usd === null
-                  ? tokenSum(day.tokens)
-                    ? "Unpriced, no list price for reported usage"
-                    : "No token usage reported"
-                  : `Estimated ${usd(day.usd)}`
-              }`}
-            >
-              {!byTokens && day.usd === null && tokenSum(day.tokens) > 0 ? (
-                <i className="sc-bar unpriced" style={{ height: 6 }} />
-              ) : (
-                <i
-                  className={`sc-bar ${over ? "over" : ""}`}
-                  style={{ height: h ? `max(2px, ${h}%)` : 0 }}
-                />
-              )}
-            </button>
-          );
-        })}
-      </div>
-      <div className="sc-axis" aria-hidden>
-        {days.map((day, i) =>
-          i % every === 0 || i === today ? (
-            <span key={day.date} style={{ left: `${(i + 0.5) * w}%` }}>
-              {i === today ? "Today" : dayLabel(day.date, { month: "short", day: "numeric" })}
-            </span>
-          ) : null,
-        )}
+          <div className="sc-axis" aria-hidden>
+            {days.map((day, i) =>
+              i % every === 0 || i === today ? (
+                <span key={day.date} style={{ left: `${(i + 0.5) * w}%` }}>
+                  {i === today ? "Today" : dayLabel(day.date, { month: "short", day: "numeric" })}
+                </span>
+              ) : null,
+            )}
+          </div>
+        </div>
       </div>
       <p className="sc-note faint">
-        Arrow keys inspect dates. Activate a bar to inspect its USD estimate and tokens.
+        {days.length}-day period. Arrow keys inspect dates; use Analytics for filters and day
+        detail.
       </p>
       {byTokens && <p className="sc-note faint">No cost in this range, so the bars show tokens.</p>}
     </figure>

@@ -21,7 +21,7 @@ export const pageItems = (): PaletteItem[] =>
     ["Home", paths.home()],
     ["Projects", paths.projects()],
     ["Sessions", paths.sessions()],
-    ["Usage", paths.usage()],
+    ["Analytics", paths.usage()],
     ["Settings", paths.settings()],
   ].map(([label, to]) => ({ group: "Go to", label, detail: to, run: () => navigate(to) }));
 

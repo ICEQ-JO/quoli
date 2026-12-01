@@ -4,6 +4,12 @@ Status: **delivered** (Increments 1–4 are on `main`). Owner direction 2026-11-
 
 This page is the working backlog for the MVP. Each increment is tracked as a GitHub issue (work is tracked on GitHub only). Build them in order. Every increment must keep `pnpm demo`, `pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm build` passing.
 
+## App UX V2 — current increment (Phase 1.5)
+
+Owner direction 2026-11-30: prioritize **reviewing completed agent work**, with live monitoring alongside. The foundation from PR #115 is included in the complete production migration in [PR #123](https://github.com/ICEQ-JO/quoli/pull/123). Issues #119–#122 cover the actual workspace/Home, session review, Code/Git/Infrastructure and supporting workflows. The app uses existing local APIs; prototype fixture data is not imported. See [production scope and validation](app-ux-v2-production.md) and [migration status](v2-production.md).
+
+The production rebuild includes services/config-first Infrastructure with an optional map. GitHub PR/CI awareness still requires a separately scoped opt-in connector; no deployed/effective-schema signal is invented. Landing/README remain owner-owned, startup/multiplayer remain deferred. No screen-reader, physical-device, non-Chromium or human comprehension study is claimed.
+
 ## What testing on a real repository showed
 
 Found by the owner running Quoli on the Quoli repository itself:
