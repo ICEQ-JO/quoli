@@ -519,43 +519,43 @@ function EveryRepository({ onChange }: { onChange: () => void }) {
                 : "Global agent setup is active. Expand to manage it."}
             </p>
           </div>
-          <div className="every-actions">
-            {missing.length > 0 && (
-              <button
-                type="button"
-                className="btn primary"
-                disabled={busy}
-                onClick={(e) => {
-                  e.preventDefault();
-                  run(
-                    missing.map((s) => s.agent),
-                    false,
-                  );
-                }}
-              >
-                {busy ? "Setting up…" : installed.length ? "Set up the rest" : "Set up"}
-              </button>
-            )}
-            {installed.length > 0 && (
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={(e) => {
-                  e.preventDefault();
-                  run(
-                    installed.map((s) => s.agent),
-                    true,
-                  );
-                }}
-              >
-                Remove
-              </button>
-            )}
-          </div>
         </div>
       </summary>
       <div className="every-body">
+        <div className="every-actions">
+          {missing.length > 0 && (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy}
+              onClick={(e) => {
+                e.preventDefault();
+                run(
+                  missing.map((s) => s.agent),
+                  false,
+                );
+              }}
+            >
+              {busy ? "Setting up…" : installed.length ? "Set up the rest" : "Set up"}
+            </button>
+          )}
+          {installed.length > 0 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={(e) => {
+                e.preventDefault();
+                run(
+                  installed.map((s) => s.agent),
+                  true,
+                );
+              }}
+            >
+              Remove
+            </button>
+          )}
+        </div>
         <p className="faint">
           Set up once per agent and every repository you open with it is recorded, with nothing to
           connect per project. Sessions run while Quoli is closed appear when it starts.
