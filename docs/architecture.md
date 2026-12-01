@@ -1,5 +1,27 @@
 # Architecture
 
+## Personal triage and review (#125)
+
+Home derives the complete seven-day work queue using the existing start-time query,
+separately from capture/pricing gaps. The four-row preview links to URL-backed pending
+and reviewed views, progressively showing 25 items with honest totals. A no-edit
+session opens Overview; recorded edits open Changes. Queue reasons are unchanged by
+personal acknowledgement.
+
+Session summaries include an `evidenceKey`, a SHA-256 digest of recorded hook events
+and canonically ordered usage rows. It is stable across re-derivation/restarts and
+price/display-title changes; additional events or changed usage invalidate it.
+Repository-now state and agent notes are not part of this snapshot. The existing
+team-sync allow-list does not include it.
+
+Personal acknowledgement is stored in browser localStorage, keyed by project/session,
+and compared with that evidence key. It is reversible, updates across tabs, and never
+changes captured evidence, per-file checkmarks or shared approval. It is unavailable
+on older servers without evidence keys. Clearing browser storage clears personal
+progress. Seven-day candidates are fully derived/cached locally, without the old
+20/500-item queue truncation; unusually large seven-day histories can cost more to
+initially derive. Older general session-list pagination remains #128.
+
 ## Production V2 workflow (#119–#122)
 
 V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.

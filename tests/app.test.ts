@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { applyRetention, createApp, json, reviewReasons } from "../server/app.ts";
+import { applyRetention, captureReasons, createApp, json, reviewReasons } from "../server/app.ts";
 import { hooksInstalled } from "../server/connect.ts";
 import { projectId, type RawEvent, Store } from "../server/db.ts";
 import { ingest } from "../server/ingest.ts";
@@ -328,7 +328,101 @@ test("ten or more changed files is a review reason", () => {
   e("SessionEnd", {});
   const d = deriveSession(events, [], defaultPrices());
   assert.ok(d);
-  assert.deepEqual(reviewReasons(d), ["10 files changed", "No token usage reported"]);
+  assert.deepEqual(reviewReasons(d), ["10 files changed"]);
+  assert.deepEqual(captureReasons(d), ["No token usage reported"]);
+  assert.deepEqual(
+    captureReasons({
+      ...d,
+      tokens: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: { usd: 1, unpriced: ["unknown-model"] },
+    }),
+    ["Usage reported with missing model prices"],
+  );
+});
+
+test("review queue includes the whole seven-day window beyond preview and recent-session limits", async () => {
+  const { store, call, close } = await start();
+  const now = Date.now();
+  try {
+    for (let i = 0; i < 526; i++) {
+      const id = `queue-${i}`;
+      const at = new Date(now - (526 - i) * 10_000).toISOString();
+      const append = (event: string, payload = {}) =>
+        store.append({ sessionId: id, root: "/synthetic", at, event, payload });
+      append("SessionStart");
+      if (i < 25) {
+        append("PreToolUse", {
+          tool_name: "Bash",
+          tool_use_id: id,
+          tool_input: { command: "synthetic check" },
+        });
+        append("PostToolUseFailure", { tool_use_id: id, error: "synthetic failure" });
+      }
+      append("SessionEnd");
+    }
+    const { body } = await call("GET", "/api/overview");
+    assert.equal(body.needsReview.length, 25);
+    assert.equal(body.needsReview[0].session.id, "queue-24");
+    assert.equal(body.needsReview.at(-1).session.id, "queue-0");
+    assert.ok(body.needsReview.every((r: { hasEdits: boolean }) => !r.hasEdits));
+    assert.equal(body.captureHealth.length, 526);
+    assert.ok(
+      !body.needsReview.some((r: { reasons: string[] }) =>
+        r.reasons.includes("No token usage reported"),
+      ),
+    );
+    const old = new Date(now - 8 * DAY).toISOString();
+    store.append({
+      sessionId: "old",
+      root: "/synthetic",
+      at: old,
+      event: "SessionStart",
+      payload: {},
+    });
+    assert.equal((await call("GET", "/api/overview")).body.captureHealth.length, 526);
+  } finally {
+    close();
+  }
+});
+
+test("recorded snapshot survives re-derivation and repricing, but reopens after events or usage change", () => {
+  const events: RawEvent[] = [
+    {
+      seq: 1,
+      sessionId: "snapshot",
+      root: "/synthetic",
+      event: "SessionStart",
+      at: "2026-12-01T00:00:00Z",
+      payload: {},
+    },
+  ];
+  const prices = defaultPrices();
+  const key = deriveSession(events, [], prices)?.evidenceKey;
+  assert.ok(key);
+  assert.equal(deriveSession(events, [], { ...prices, version: "new prices" })?.evidenceKey, key);
+  events.push({ ...events[0], seq: 2, event: "SessionEnd" });
+  const ended = deriveSession(events, [], prices)?.evidenceKey;
+  assert.notEqual(ended, key);
+  assert.notEqual(
+    deriveSession(
+      events,
+      [
+        {
+          messageId: "u",
+          sessionId: "snapshot",
+          agentId: "main",
+          model: "unknown",
+          at: events[0].at,
+          input: 1,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+      ],
+      prices,
+    )?.evidenceKey,
+    ended,
+  );
 });
 
 test("session titles drop image placeholders and collapse whitespace", () => {

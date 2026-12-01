@@ -227,15 +227,23 @@ export function createApp(store: Store, port: () => number, token?: string) {
     const prices = effectivePrices(store);
     const all = details(store.recentSessionIds(500));
     const week = new Date(now - 7 * DAY).toISOString();
-    const needsReview = all
-      .filter((d) => !d.live && d.startedAt >= week)
-      .map((d) => ({ session: summarizeSession(d), reasons: reviewReasons(d) }))
-      .filter((r) => r.reasons.length)
-      .slice(0, 20);
+    const weekSessions = details(store.sessionIdsStartedSince(week));
+    const needsReview = weekSessions
+      .filter((d) => !d.live)
+      .map((d) => ({
+        session: summarizeSession(d),
+        reasons: reviewReasons(d),
+        hasEdits: d.report.changes.length > 0,
+      }))
+      .filter((r) => r.reasons.length);
+    const captureHealth = weekSessions
+      .map((d) => ({ session: summarizeSession(d), reasons: captureReasons(d) }))
+      .filter((r) => r.reasons.length);
     return {
       live: all.filter((d) => d.live).map((d) => liveSession(d, prices, now)),
       collisions: findCollisions(all, now),
       needsReview,
+      captureHealth,
       recent: all.slice(0, 10).map(summarizeSession),
       tokens: {
         today: store.tokensSince(startOfDay.toISOString()),
@@ -244,18 +252,16 @@ export function createApp(store: Store, port: () => number, token?: string) {
       cost: {
         today: costOf(store.usageByModelSince(startOfDay.toISOString()), prices),
         week: costOf(store.usageByModelSince(week), prices),
-        weekSessions: all
-          .filter((d) => d.startedAt >= week)
-          .reduce(
-            (acc, d) => {
-              const n = d.tokens.input + d.tokens.output + d.tokens.cacheRead + d.tokens.cacheWrite;
-              if (d.cost.usd !== null) acc.estimated += 1;
-              else if (n === 0) acc.noUsage += 1;
-              else acc.unpriced += 1;
-              return acc;
-            },
-            { noUsage: 0, unpriced: 0, estimated: 0 },
-          ),
+        weekSessions: weekSessions.reduce(
+          (acc, d) => {
+            const n = d.tokens.input + d.tokens.output + d.tokens.cacheRead + d.tokens.cacheWrite;
+            if (d.cost.usd !== null) acc.estimated += 1;
+            else if (n === 0) acc.noUsage += 1;
+            else acc.unpriced += 1;
+            return acc;
+          },
+          { noUsage: 0, unpriced: 0, estimated: 0 },
+        ),
       },
       counts: {
         projects: projects().length,
@@ -733,11 +739,15 @@ export function reviewReasons(d: SessionDetail): string[] {
       `${d.report.loops.length} possible ${d.report.loops.length === 1 ? "loop" : "loops"} detected`,
     );
   }
-  const tokens = d.tokens.input + d.tokens.output + d.tokens.cacheRead + d.tokens.cacheWrite;
-  if (tokens === 0) reasons.push("No token usage reported");
-  else if (d.cost.usd === null) reasons.push("Usage reported, but cost is unpriced");
   const ended = d.endedAt ? Date.parse(d.endedAt) : Date.now();
   const mins = (ended - Date.parse(d.startedAt)) / 60_000;
   if (Number.isFinite(mins) && mins >= 60) reasons.push("Ran for an hour or more");
   return reasons;
+}
+
+export function captureReasons(d: SessionDetail): string[] {
+  const tokens = d.tokens.input + d.tokens.output + d.tokens.cacheRead + d.tokens.cacheWrite;
+  if (tokens === 0) return ["No token usage reported"];
+  if (d.cost.unpriced.length > 0) return ["Usage reported with missing model prices"];
+  return [];
 }

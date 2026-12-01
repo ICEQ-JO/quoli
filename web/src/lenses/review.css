@@ -631,8 +631,13 @@
     font-family: var(--mono);
   }
 
-  .rv-mobile-check {
+  .rv-mobile .review-ack {
     margin-left: auto;
+    padding: 0;
+  }
+
+  .rv-mobile .review-ack .faint {
+    display: none;
   }
 
   .rv-list {
