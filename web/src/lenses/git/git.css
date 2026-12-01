@@ -429,7 +429,7 @@
   flex: none;
   width: 64px;
   text-align: right;
-  color: var(--faint);
+  color: var(--text-2);
   font-size: var(--fs-sm);
 }
 

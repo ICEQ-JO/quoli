@@ -2927,8 +2927,13 @@ textarea.input {
 }
 
 .price-wrap {
+  position: relative;
   overflow-x: auto;
   margin: 10px 0;
+}
+
+#prices .form-foot {
+  flex-wrap: wrap;
 }
 
 .price-table {

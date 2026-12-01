@@ -63,6 +63,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
       <Link
         to={to}
         className={`nav-item ${active ? "active" : ""}`}
+        aria-label={label}
         aria-current={active ? "page" : undefined}
       >
         {icon}
@@ -82,6 +83,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
         <button
           type="button"
           className="nav-search"
+          aria-label="Search"
           onClick={() => window.dispatchEvent(new Event("quoli:palette"))}
         >
           {Icon.search}
