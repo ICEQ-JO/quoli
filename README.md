@@ -8,7 +8,7 @@
 
 One visual map of every Claude Code, Codex, OpenCode and Pi session: what it changed, what it ran, what failed, what it cost, and where it happened in your code, Git and infrastructure. Local-first: your prompts and code never leave your computer.
 
-[**Open the app**](https://app.iceq.best) · [Website](https://iceq.best) · [Get started](#get-started) · [How it works](#how-it-works) · [Docs](docs/architecture.md)
+[**Open the app**](https://app.quoli.cc) · [Website](https://quoli.cc) · [Get started](#get-started) · [How it works](#how-it-works) · [Docs](docs/architecture.md)
 
 [![MIT license](https://img.shields.io/badge/license-MIT-477da8)](LICENSE)
 ![macOS, Windows, Linux](https://img.shields.io/badge/runs%20on-macOS%20%7C%20Windows%20%7C%20Linux-477da8)
@@ -33,21 +33,21 @@ Coding agents read files, run commands, edit code, spend tokens and commit to br
 You need [Node.js 22.13 or newer](https://nodejs.org) and one of the supported agents.
 
 ```sh
-npx https://iceq.best/quoli.tgz
+npx https://quoli.cc/quoli.tgz
 ```
 
-Run it **inside the project you work on**. It asks whether to record only this project or every project, sets up your agents' hooks, and starts Quoli in the background, where it starts again at every login. Then open the link it prints: it opens **[app.iceq.best](https://app.iceq.best)** connected to Quoli on your computer (once per browser), and sessions appear live as you use your agent.
+Run it **inside the project you work on**. It asks whether to record only this project or every project, sets up your agents' hooks, and starts Quoli in the background, where it starts again at every login. Then open the link it prints: it opens **[app.quoli.cc](https://app.quoli.cc)** connected to Quoli on your computer (once per browser), and sessions appear live as you use your agent.
 
 | | |
 | --- | --- |
-| Open the app in another browser | `npx https://iceq.best/quoli.tgz open` |
-| Stop Quoli until the next login | `npx https://iceq.best/quoli.tgz stop` |
-| Run it in the terminal instead | `npx https://iceq.best/quoli.tgz --foreground` |
-| Stop recording and remove it from every agent | `npx https://iceq.best/quoli.tgz setup --remove` |
-| Remove Quoli completely, including what it recorded | `npx https://iceq.best/quoli.tgz uninstall` |
-| Everything else | `npx https://iceq.best/quoli.tgz --help` |
+| Open the app in another browser | `npx https://quoli.cc/quoli.tgz open` |
+| Stop Quoli until the next login | `npx https://quoli.cc/quoli.tgz stop` |
+| Run it in the terminal instead | `npx https://quoli.cc/quoli.tgz --foreground` |
+| Stop recording and remove it from every agent | `npx https://quoli.cc/quoli.tgz setup --remove` |
+| Remove Quoli completely, including what it recorded | `npx https://quoli.cc/quoli.tgz uninstall` |
+| Everything else | `npx https://quoli.cc/quoli.tgz --help` |
 
-Your browser may ask once whether app.iceq.best may reach this device: allow it, since that is how the page reads Quoli on your computer. `npx https://iceq.best/quoli.tgz open --local` opens the same app from Quoli itself, without the website.
+Your browser may ask once whether app.quoli.cc may reach this device: allow it, since that is how the page reads Quoli on your computer. `npx https://quoli.cc/quoli.tgz open --local` opens the same app from Quoli itself, without the website.
 
 **Just looking?** Try the synthetic demo from a clone, no agent or API key needed:
 
@@ -78,26 +78,26 @@ Across projects: **Dashboard** (spend, live sessions, what needs review), **Sess
 flowchart LR
   A["Your coding agent<br/>Claude Code · Codex · OpenCode · Pi"] -- "hook events" --> Q["Quoli on your computer<br/>127.0.0.1 · data in ~/.quoli"]
   Q -- "reads Git, config files, Docker" --> R[("Your repositories")]
-  B["app.iceq.best<br/>in your browser"] -- "reads directly from your computer" --> Q
+  B["app.quoli.cc<br/>in your browser"] -- "reads directly from your computer" --> Q
   Q -. "optional: session summaries only" .-> T["Your team (opt-in)"]
 ```
 
 1. Quoli installs a small hook (or plugin) into each agent. The agent calls it on every prompt, tool call and result; the hook hands the event to Quoli on your computer and never blocks or changes what the agent does.
 2. Quoli stores events in a local database and derives sessions, costs, changes and review items from them, reading Git and your config files when needed.
-3. The app at app.iceq.best runs in your browser and reads Quoli **straight from your computer**. The website only serves the page; your sessions never pass through it.
+3. The app at app.quoli.cc runs in your browser and reads Quoli **straight from your computer**. The website only serves the page; your sessions never pass through it.
 
 ## Privacy
 
-- Everything is stored on your computer in `~/.quoli`. Quoli listens only on `127.0.0.1` and answers only browsers paired with it through the link it prints, and only from app.iceq.best or its own page. Other programs and accounts on the computer can't read it, and only your account can open `~/.quoli`.
+- Everything is stored on your computer in `~/.quoli`. Quoli listens only on `127.0.0.1` and answers only browsers paired with it through the link it prints, and only from app.quoli.cc or its own page. Other programs and accounts on the computer can't read it, and only your account can open `~/.quoli`.
 - Common secrets (API keys, tokens) are redacted before anything is stored. Redaction is best-effort.
-- Outbound requests: a version check at iceq.best when Quoli starts (`QUOLI_NO_UPDATE_CHECK=1` turns it off) and a daily download of public model prices from models.dev (Settings → Prices). Nothing else, unless you link an account and turn on Team sync, which shares session summaries (agent, model, repository, branch, counts, estimated spend), never prompts, code, commands or file paths.
+- Outbound requests: a version check at quoli.cc when Quoli starts (`QUOLI_NO_UPDATE_CHECK=1` turns it off) and a daily download of public model prices from models.dev (Settings → Prices). Nothing else, unless you link an account and turn on Team sync, which shares session summaries (agent, model, repository, branch, counts, estimated spend), never prompts, code, commands or file paths.
 - Quoli observes passively: it never blocks, steers or replays an agent.
 
 Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Teams and classes
 
-Sign in at [iceq.best/app](https://iceq.best/app/) to create or join a team: a class, a company or a group of friends. Members opt in from Settings → Team sync, and the team sees how it uses coding agents through session summaries only. Setup: [docs/teams.md](docs/teams.md). Several agents or people on one repository: [docs/multiplayer.md](docs/multiplayer.md).
+Sign in at [quoli.cc/app](https://quoli.cc/app/) to create or join a team: a class, a company or a group of friends. Members opt in from Settings → Team sync, and the team sees how it uses coding agents through session summaries only. Setup: [docs/teams.md](docs/teams.md). Several agents or people on one repository: [docs/multiplayer.md](docs/multiplayer.md).
 
 ## Develop
 

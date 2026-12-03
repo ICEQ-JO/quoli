@@ -1,8 +1,13 @@
 # Quoli accounts and teams: running the hosted service
 
-Anyone can sign in to Quoli with GitHub at `https://iceq.best/app/` (#144, #151) and create or join a **team**. A class is one kind of team (instructor and students); so is a company or a group of friends. Members run Quoli on their own machines and choose to share a **summary** of each session with their teams; prompts, code, commands, tool output, file names and folder paths never leave their machines (allow-list: `toUpload` in `server/sync.ts`). Paid plans are expected to attach to teams later.
+Anyone can sign in to Quoli with GitHub at `https://quoli.cc/app/` (#144, #151) and create or join a **team**. A class is one kind of team (instructor and students); so is a company or a group of friends. Members run Quoli on their own machines and choose to share a **summary** of each session with their teams; prompts, code, commands, tool output, file names and folder paths never leave their machines (allow-list: `toUpload` in `server/sync.ts`). Paid plans are expected to attach to teams later.
 
 The database keeps the names it was created with: a team is a row in `classes`, joining is `join_class`. They are internal and need no migration.
+
+The `quoli.cc` migration (#132) also requires updating Supabase's Site URL and
+Redirect URLs below before testing sign-in. The existing SMTP sender/verified
+email domain remains `iceq.best`; changing the website does not migrate email
+verification or GitHub OAuth application metadata automatically.
 
 ## Connecting a computer (#154)
 
@@ -23,15 +28,15 @@ Approving shares as you: the page asks to check that the terminal shows the same
 
 1. **Supabase project** (free tier): create it, then copy the Project URL and the publishable key from **Connect** or **Project Settings → API Keys** into `shared/hosted.ts`. The secret/service-role key is not needed; never put it in the page, the package or a prompt.
 2. **Sign-in**: GitHub (below) and email (#156): the page sends a sign-in link with `signInWithOtp`; no password. Supabase's built-in sender only reaches members of the Supabase organization, 2 emails an hour, so email needs custom SMTP: Resend (free: 100 a day, 3,000 a month) with `iceq.best` verified (DKIM `resend._domainkey`, SPF CNAMEs `send` and `rsend`, DMARC `_dmarc`, in Spaceship's DNS), then Supabase → Authentication → Emails → SMTP: host `smtp.resend.com`, port 465, user `resend`, password a Resend API key, sender `login@iceq.best`; and Authentication → Rate Limits → emails per hour about 100. Google is optional (Providers → Google with a Google Cloud OAuth client); its button appears once it is on.
-   **GitHub**: GitHub → Settings → Developer settings → OAuth Apps → New. Homepage `https://iceq.best`, callback `https://<project-ref>.supabase.co/auth/v1/callback`. Paste the Client ID and Secret into Supabase → Authentication → Providers → GitHub (free).
-3. **Redirects**: Supabase → Authentication → URL Configuration: Site URL `https://iceq.best/app/`, and add `https://iceq.best/app/` to Redirect URLs.
+   **GitHub**: GitHub → Settings → Developer settings → OAuth Apps → New. Homepage `https://quoli.cc`, callback `https://<project-ref>.supabase.co/auth/v1/callback`. Paste the Client ID and Secret into Supabase → Authentication → Providers → GitHub (free).
+3. **Redirects**: Supabase → Authentication → URL Configuration: Site URL `https://quoli.cc/app/`, and add `https://quoli.cc/app/` to Redirect URLs.
 4. **Schema**: `supabase link --project-ref <ref>` then `supabase db push` applies `supabase/migrations`.
-5. **Vercel**: no environment variables are needed. Redeploy; the page is at `https://iceq.best/app/`.
+5. **Vercel**: no environment variables are needed. Redeploy; the page is at `https://quoli.cc/app/`.
 
 ## Using it
 
 - **Team owner** (an instructor, a lead): sign in at `/app/`, create a team, share the invite code.
-- **Everyone**: sign in at `/app/`; the page shows one command, `npx https://iceq.best/quoli-<version>.tgz connect`. It records every repository for the agents, opens the browser on `/app/?connect=CODE`, and once the signed-in user approves that code it collects a sync key, turns Team sync on and starts Quoli (#154). Settings → Team sync → Connect does the same from a running Quoli. Pasting a sync key made under "Sync keys and shared data" still works.
+- **Everyone**: sign in at `/app/`; the page shows one command, `npx https://quoli.cc/quoli-<version>.tgz connect`. It records every repository for the agents, opens the browser on `/app/?connect=CODE`, and once the signed-in user approves that code it collects a sync key, turns Team sync on and starts Quoli (#154). Settings → Team sync → Connect does the same from a running Quoli. Pasting a sync key made under "Sync keys and shared data" still works.
 - **Your activity** (#167): once a computer has uploaded, the account page shows the signed-in person's own sessions over 7, 30 or 90 days: sessions, agent time, estimated cost (token counts when a model has no price), tokens and failed calls; cost per day; the top agents, repositories and models; and recent sessions. It reads only their own `session_summaries` rows (row-level security), and refreshes every minute.
 - **Member**: join with the code. Only sessions that start after that are shared; a member can leave a team, revoke keys or delete what they shared at any time.
 - **Working now** (#25): each team shows who has an agent working right now, with agent, model, GitHub repository, branch, start time and spend so far, refreshed every 30 seconds, and says when two people work in the same repository (more strongly on the same branch). It needs no new upload: Team sync re-sends a session's summary every minute while it has activity, and a session counts as live while it has no end and was updated in the last 5 minutes (`team_live`, `20261115180000_team_live.sql`). The owner always sees it; members see it only when the owner turns on "Members see this too" (`classes.members_see_live`, off by default). Even then members cannot read each other's other summaries.

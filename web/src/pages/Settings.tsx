@@ -470,7 +470,7 @@ function BudgetForm({
   );
 }
 
-const Q = "npx https://iceq.best/quoli.tgz";
+const Q = "npx https://quoli.cc/quoli.tgz";
 
 /** How to stop, pause recording or remove Quoli: the commands people otherwise only find in --help. */
 function StopOrRemove({ dataDir }: { dataDir: string }) {

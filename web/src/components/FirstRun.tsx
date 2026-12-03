@@ -5,7 +5,7 @@ import { PixelScene } from "../landing/PixelScene.tsx";
 import { Mark } from "./Mark.tsx";
 import "../firstrun.css";
 
-const START = "npx https://iceq.best/quoli.tgz";
+const START = "npx https://quoli.cc/quoli.tgz";
 
 type Status = "done" | "current" | "waiting";
 

@@ -10,7 +10,7 @@ import { HOSTED, loadSync, saveSync } from "./sync.ts";
  * a sync key once with the secret.
  */
 
-export const ACCOUNT_PAGE = "https://iceq.best/app/";
+export const ACCOUNT_PAGE = "https://quoli.cc/app/";
 const TEN_MINUTES = 10 * 60_000;
 
 export interface Service {
@@ -149,7 +149,7 @@ export async function connectCli(
   const current = loadSync(store);
   const offerLink = async () => {
     console.log(
-      "\n2. Your Quoli account (optional): see your sessions at iceq.best and share them with a team.\n   Only summaries are sent, never prompts or code.\n",
+      "\n2. Your Quoli account (optional): see your sessions at quoli.cc and share them with a team.\n   Only summaries are sent, never prompts or code.\n",
     );
     return yes("   Connect this computer now?");
   };

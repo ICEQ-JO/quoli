@@ -3,7 +3,7 @@
  * The install a user does, end to end, on this operating system (CI runs it on macOS and Windows):
  * the packaged `quoli` (release/, from scripts/pack.mjs) in a throwaway home with a fake Claude Code
  * folder. It checks: first run sets up hooks and returns with Quoli running in the background; the
- * login item exists; app.iceq.best may read it; a hook event becomes a session; running `quoli`
+ * login item exists; app.quoli.cc may read it; a hook event becomes a session; running `quoli`
  * again restarts it; `stop` stops it; `setup --remove` takes the login item out.
  *
  *   node scripts/smoke-install.mjs
@@ -104,7 +104,7 @@ const loginItem = {
 }[process.platform];
 
 try {
-  // 1. The first run, as `npx https://iceq.best/quoli.tgz` inside a project.
+  // 1. The first run, as `npx https://quoli.cc/quoli.tgz` inside a project.
   const first = quoli("--here");
   ok("first run returns", first.status === 0);
   ok("says it runs in the background", /running in the background/.test(first.out));
@@ -120,10 +120,10 @@ try {
   }
 
   // 2. The website may read it; other sites may not.
-  const site = await get("/api/projects", { Origin: "https://app.iceq.best" });
+  const site = await get("/api/projects", { Origin: "https://app.quoli.cc" });
   ok(
-    "app.iceq.best allowed",
-    site?.headers.get("access-control-allow-origin") === "https://app.iceq.best",
+    "app.quoli.cc allowed",
+    site?.headers.get("access-control-allow-origin") === "https://app.quoli.cc",
   );
   const other = await get("/api/projects", { Origin: "https://example.com" });
   ok("other sites refused", other?.headers.get("access-control-allow-origin") === null);

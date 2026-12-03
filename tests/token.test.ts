@@ -36,8 +36,8 @@ test("the token is created once, owner-only, and the pairing link carries it in 
     assert.equal(localToken(), t, "stable across starts");
     if (process.platform !== "win32")
       assert.equal(statSync(join(dir, "token")).mode & 0o777, 0o600);
-    assert.equal(pairLink(4400, t), `https://app.iceq.best/#pair=${t}`);
-    assert.equal(pairLink(4401, t), `https://app.iceq.best/#pair=${t}&port=4401`);
+    assert.equal(pairLink(4400, t), `https://app.quoli.cc/#pair=${t}`);
+    assert.equal(pairLink(4401, t), `https://app.quoli.cc/#pair=${t}&port=4401`);
     assert.equal(pairLink(4400, t, true), `http://127.0.0.1:4400/#pair=${t}`);
     assert.ok(sameToken(t, t) && !sameToken(`${t}x`, t) && !sameToken(undefined, t));
   } finally {
@@ -68,7 +68,7 @@ test("without the token the API answers 401, for the app's own origin too", asyn
     const pre = await fetch(url, {
       method: "OPTIONS",
       headers: {
-        Origin: "https://app.iceq.best",
+        Origin: "https://app.quoli.cc",
         "Access-Control-Request-Headers": "x-quoli-token",
       },
     });

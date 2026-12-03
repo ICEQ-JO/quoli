@@ -6,7 +6,7 @@ import { installSyncCommand } from "./background.ts";
 import { home } from "./db.ts";
 
 /**
- * Quoli in the background (#201): the website (app.iceq.best) reads Quoli on this computer, so it
+ * Quoli in the background (#201): the website (app.quoli.cc) reads Quoli on this computer, so it
  * has to be running. `quoli` installs it as a login item of the user's own session (no admin
  * rights): a systemd user service on Linux, a LaunchAgent on macOS, a hidden script in the Startup
  * folder on Windows. It runs the app copy in `~/.quoli/app` (server/background.ts), with the
@@ -57,7 +57,7 @@ export function autostartPlan(
       kind: "systemd",
       file: join(config, "systemd", "user", `${name()}.service`),
       content: `[Unit]
-Description=Quoli: records coding agent sessions; app.iceq.best reads it
+Description=Quoli: records coding agent sessions; app.quoli.cc reads it
 # Not started at all when Quoli's files are gone (~/.quoli deleted by hand), instead of failing
 # and restarting forever; and never more than 10 restarts in 5 minutes.
 ConditionPathExists=${unitText(entry())}

@@ -16,7 +16,7 @@ reply within a few days and will credit you in the fix unless you prefer otherwi
 
 - The local Quoli service (`server/`): its HTTP API on `127.0.0.1`, the origin and host checks,
   the hook and plugin scripts installed into coding agents, the background login item.
-- The web app at app.iceq.best reading local Quoli from the browser.
+- The web app at app.quoli.cc reading local Quoli from the browser.
 - Redaction of secrets before recorded events are stored.
 - The optional account and Team sync (`supabase/`): what is uploaded and who can read it.
 

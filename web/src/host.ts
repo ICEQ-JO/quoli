@@ -1,6 +1,6 @@
 /**
  * Where this copy of the app runs. Served by Quoli itself (http://127.0.0.1:4400) it reads its own
- * server. Served by the Quoli website (/studio/ on iceq.best, or app.iceq.best) it reads Quoli on
+ * server. Served by the Quoli website (/studio/ on quoli.cc, or app.quoli.cc) it reads Quoli on
  * this computer straight from the browser: the site never sees the data (server/app.ts lets only
  * the site's origins in).
  */

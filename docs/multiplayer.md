@@ -17,14 +17,14 @@ Limits: edits made only through shell commands are not seen; uncommitted work in
 
 ## 2. Across a team: "Working now" (#25)
 
-For several people, each running agents on their own computer, in one team on [iceq.best/app](https://iceq.best/app/).
+For several people, each running agents on their own computer, in one team on [quoli.cc/app](https://quoli.cc/app/).
 
 - Each team page shows who has an agent working right now: person, agent, model, GitHub repository, branch, start time, spend so far and failed calls. It refreshes every 30 seconds.
 - When different people work in the same repository it says so, more strongly on the same branch.
 - Uses only the session summaries Team sync already sends (re-sent every minute while a session has activity). Prompts, code, commands and file names never leave a computer.
 - The team owner always sees it; members only when the owner turns on **Members see this too** (off by default).
 
-Try it: two accounts in one team, both connected (`npx https://iceq.best/quoli.tgz connect`), agents working in the same GitHub repository.
+Try it: two accounts in one team, both connected (`npx https://quoli.cc/quoli.tgz connect`), agents working in the same GitHub repository.
 
 Limits: an agent waiting for its user drops out after 5 minutes without activity; repositories without a GitHub remote show no name and are never compared; the overlap is per repository and branch, not per file or folder.
 

@@ -196,7 +196,7 @@ function syncCommandStale(): boolean {
  * How to start Quoli: the package's permanent link (served from the website while the npm account
  * is suspended; it starts the newest version, see server/cli.ts) or a clone of the repository.
  */
-export const PACKAGE = "npx https://iceq.best/quoli.tgz";
+export const PACKAGE = "npx https://quoli.cc/quoli.tgz";
 export const START = process.env.QUOLI_BUNDLED === "1" ? PACKAGE : "pnpm dev";
 const SETUP = process.env.QUOLI_BUNDLED === "1" ? `${PACKAGE} setup` : "pnpm quoli-setup";
 

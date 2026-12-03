@@ -57,11 +57,11 @@ export function unseal(sealed: unknown, token: string): string | null {
 
 /**
  * The link that pairs a browser: the app reads the token from the address's #fragment, which the
- * browser never sends to any server (app.iceq.best included), stores it and removes it.
+ * browser never sends to any server (app.quoli.cc included), stores it and removes it.
  */
 export function pairLink(port: number, token: string, local = false): string {
   const extra = port === 4400 ? "" : `&port=${port}`;
   return local
     ? `http://127.0.0.1:${port}/#pair=${token}`
-    : `https://app.iceq.best/#pair=${token}${extra}`;
+    : `https://app.quoli.cc/#pair=${token}${extra}`;
 }

@@ -37,7 +37,7 @@ test("a link sends only the hash of its secret, then collects with the secret", 
   const f = fake();
   const link = await startLink(service, { fetchImpl: f.impl, now: 0 });
   assert.equal(link.pair, "ABCD-EFGH");
-  assert.equal(link.url, "https://iceq.best/app/?connect=ABCD-EFGH");
+  assert.equal(link.url, "https://quoli.cc/app/?connect=ABCD-EFGH");
   assert.equal(link.expiresAt, 600_000);
   assert.match(f.calls[0].body.p_code_hash, /^[0-9a-f]{64}$/);
   assert.notEqual(f.calls[0].body.p_code_hash, link.code);

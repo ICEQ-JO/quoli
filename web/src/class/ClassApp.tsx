@@ -22,7 +22,7 @@ const KEY =
   (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || HOSTED_SUPABASE.publishableKey;
 /** One command sets up Quoli, links the computer through this page, and starts it (#154). */
 // The permanent link: it always starts the newest version (server/cli.ts).
-const START = `npx https://${location.hostname === "localhost" || location.hostname === "127.0.0.1" ? "iceq.best" : location.host}/quoli.tgz`;
+const START = `npx https://${location.hostname === "localhost" || location.hostname === "127.0.0.1" ? "quoli.cc" : location.host}/quoli.tgz`;
 const CONNECT = `${START} connect`;
 /** A code from `quoli connect` waiting for approval, kept across the sign-in redirect. */
 const PENDING = "quoli.connect";
@@ -117,7 +117,7 @@ export function ClassApp() {
         {session && client && (
           <div className="class-user">
             <span className="faint">{login(session)}</span>
-            <a className="btn primary" href="https://app.iceq.best/">
+            <a className="btn primary" href="https://app.quoli.cc/">
               Open Quoli
             </a>
             <button type="button" className="btn" onClick={() => client.auth.signOut()}>

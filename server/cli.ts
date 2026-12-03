@@ -29,7 +29,7 @@ const portAt = process.argv.indexOf("--port");
 if (portAt > 0) process.env.QUOLI_PORT = process.argv[portAt + 1];
 
 const VERSION = process.env.QUOLI_VERSION ?? "dev";
-const Q = "npx https://iceq.best/quoli.tgz";
+const Q = "npx https://quoli.cc/quoli.tgz";
 
 // npx keeps the first copy it downloaded from a link and never looks again, so the permanent link
 // (quoli.tgz) would stay on that version forever. Instead the package asks the site for the newest
@@ -42,7 +42,7 @@ if (
   cmd !== "--version" &&
   cmd !== "-v"
 ) {
-  const latest = await fetch("https://iceq.best/quoli.json", { signal: AbortSignal.timeout(2000) })
+  const latest = await fetch("https://quoli.cc/quoli.json", { signal: AbortSignal.timeout(2000) })
     .then((r) => (r.ok ? r.json() : null))
     .then((j) => (typeof j?.version === "string" ? (j.version as string) : null))
     .catch(() => null);
@@ -57,7 +57,7 @@ if (
     const { spawnSync } = await import("node:child_process");
     const run = spawnSync(
       "npx",
-      ["-y", `https://iceq.best/quoli-${latest}.tgz`, ...process.argv.slice(2)],
+      ["-y", `https://quoli.cc/quoli-${latest}.tgz`, ...process.argv.slice(2)],
       {
         stdio: "inherit",
         shell: process.platform === "win32",
@@ -94,7 +94,7 @@ async function open() {
   (the link connects this browser to Quoli once; keep it to yourself)
 
   You can close this terminal. To stop Quoli: ${Q} stop
-  To open it again later: https://app.iceq.best, or ${Q} open
+  To open it again later: https://app.quoli.cc, or ${Q} open
 `);
       process.exit(0);
     }
@@ -170,7 +170,7 @@ if (cmd === "connect") {
 
   ${Q}               the first time: choose what to record, link your account; every time:
                      run Quoli in the background (it starts at login), then open
-                     https://app.iceq.best
+                     https://app.quoli.cc
   ${Q} open          open the app in your browser, connected to this computer's Quoli
   ${Q} stop          stop the background Quoli until the next login
   ${Q} connect       link this computer to your Quoli account (again, with --again)

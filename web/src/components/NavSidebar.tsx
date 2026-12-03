@@ -220,7 +220,7 @@ export function NavSidebar({ pathname, projects, overview }: Props) {
         <div className="nav-scope">
           <span>Detailed evidence stays on this computer.</span>
           <Link to={paths.settings("sync")}>{sharingLabel(sync, !!syncError)}</Link>
-          <a href="https://iceq.best/app/" target="_blank" rel="noreferrer">
+          <a href="https://quoli.cc/app/" target="_blank" rel="noreferrer">
             Account &amp; team ↗
           </a>
         </div>

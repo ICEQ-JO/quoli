@@ -106,7 +106,7 @@ writeFileSync(
         "One local map of what your coding agents did: Claude Code, Codex, OpenCode and Pi sessions, cost, failures and loops.",
       license: "MIT",
       publishConfig: { access: "public" },
-      homepage: "https://iceq.best",
+      homepage: "https://quoli.cc",
       type: "module",
       bin: { quoli: "server/cli.mjs" },
       engines: { node: ">=22.13" },
@@ -125,13 +125,13 @@ One local map of what your coding agents did: every Claude Code, Codex, OpenCode
 what it changed, what it cost, what failed and where it looped.
 
 \`\`\`sh
-npx https://iceq.best/quoli.tgz   # choose what to record, link your account, and run Quoli in
-                                  # the background (it starts at login); then open app.iceq.best
+npx https://quoli.cc/quoli.tgz   # choose what to record, link your account, and run Quoli in
+                                  # the background (it starts at login); then open app.quoli.cc
 \`\`\`
 
 - Requires Node.js 22.13 or newer.
 - Everything stays on your machine in \`~/.quoli\`. Outbound requests: a check of the newest version
-  number at iceq.best when Quoli starts (\`QUOLI_NO_UPDATE_CHECK=1\` turns it off), a daily
+  number at quoli.cc when Quoli starts (\`QUOLI_NO_UPDATE_CHECK=1\` turns it off), a daily
   download of public model prices from models.dev and, only once you connect a Quoli account,
   Team sync, which shares session summaries (never prompts or code) with your account and teams.
 - Run it inside a project to record only that project, or choose every project.
@@ -140,7 +140,7 @@ npx https://iceq.best/quoli.tgz   # choose what to record, link your account, an
 
 Free and open source under the MIT license (see LICENSE).
 
-More: https://iceq.best
+More: https://quoli.cc
 `,
 );
 
