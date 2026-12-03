@@ -9,6 +9,7 @@ import { clock, compact, costKind, fileName, money, span, tokenSum, usd } from "
 import { Link, paths } from "../router.ts";
 import type { Lens, Selection } from "../state.ts";
 import { ContextCard } from "./ContextCard.tsx";
+import { ReviewAcknowledgement } from "./ReviewAcknowledgement.tsx";
 import "./session-v2.css";
 
 /** Builds a board URL for the current project and session. */
@@ -152,6 +153,7 @@ export function Summary({
                 <dd>{money(totalCost, session.tokens)}</dd>
               </div>
             </dl>
+            <ReviewAcknowledgement session={session} />
 
             <div>
               <h3 className="sum-sub">Attention items</h3>

@@ -1,7 +1,14 @@
-import { AGENT_NAMES, type Collision, type CollisionSide } from "../../../shared/model.ts";
+import { useEffect, useState } from "react";
+import {
+  AGENT_NAMES,
+  type Collision,
+  type CollisionSide,
+  type SessionSummary,
+} from "../../../shared/model.ts";
 import { api, useData, useLiveEvents } from "../api.ts";
 import { setFirstRunSkipped } from "../components/FirstRun.tsx";
 import { LiveRow } from "../components/Live.tsx";
+import { ReviewAcknowledgement } from "../components/ReviewAcknowledgement.tsx";
 import { SessionName } from "../components/SessionName.tsx";
 import { SpendChart } from "../components/SpendChart.tsx";
 import {
@@ -15,11 +22,20 @@ import {
   useNow,
 } from "../components/ui.tsx";
 import { ago, compact, money, plural, tokenSum, usd } from "../format.ts";
-import { Link, paths } from "../router.ts";
+import { isAcknowledged, useReviewVersion } from "../review-progress.ts";
+import { Link, paths, useLocation } from "../router.ts";
 import "./home-v2.css";
 
 /** Home: review-first view of actionable agent work, live activity, and trends. */
 export function DashboardPage() {
+  useReviewVersion();
+  const { search } = useLocation();
+  const reviewView = new URLSearchParams(search).get("review");
+  const [shown, setShown] = useState(25);
+  const [notice, setNotice] = useState<SessionSummary | null>(null);
+  useEffect(() => {
+    if (notice) document.querySelector<HTMLButtonElement>("[data-review-notice] button")?.focus();
+  }, [notice]);
   const [overview, refresh, error] = useData("overview", api.overview);
   const [projects, refreshProjects] = useData("projects", api.projects);
   const [usage, refreshUsage, usageError] = useData("usage:14", () => api.usage(14));
@@ -56,46 +72,86 @@ export function DashboardPage() {
     );
   }
 
-  const { live, needsReview } = overview;
+  const { live } = overview;
+  const reviewed = overview.needsReview.filter(({ session }) => isAcknowledged(session));
+  const needsReview = overview.needsReview.filter(({ session }) => !isAcknowledged(session));
+  const queue = reviewView === "reviewed" ? reviewed : needsReview;
   const attention = new Set([
     ...live.map((s) => s.id),
     ...needsReview.map(({ session }) => session.id),
   ]);
   const recent = overview.recent.filter((s) => !attention.has(s.id));
   const budgets = settings?.settings;
-  const reviewPreview = needsReview.slice(0, 4);
+  const reviewPreview = queue.slice(0, reviewView ? shown : 4);
 
   return (
     <div className="page wide home-page">
-      <PageHead title="Home">
-        Review completed agent work first. Live activity and spend trends stay close by.
-      </PageHead>
+      <PageHead title="Home">Completed work, live activity and capture health.</PageHead>
       {error && <ErrorState title="Showing the last data we had" message={error} retry={refresh} />}
 
       <div className="home-main-grid">
         <section className="panel home-lead" aria-labelledby="home-review">
           <div className="home-lead__head">
             <div className="home-lead__title">
-              <h2 id="home-review">Work needing review</h2>
-              <span className="home-count">{needsReview.length}</span>
+              <h2 id="home-review">
+                {reviewView === "reviewed" ? "Reviewed by you" : "Work needing review"}
+              </h2>
+              <span className="home-count">{queue.length}</span>
             </div>
             <p className="home-lead__meta">Derived from recorded signals · last 7 days</p>
           </div>
+          <nav className="home-review-views" aria-label="Personal review queue">
+            <Link
+              to="/?review=pending"
+              aria-current={reviewView !== "reviewed" ? "page" : undefined}
+            >
+              Pending ({needsReview.length})
+            </Link>
+            <Link
+              to="/?review=reviewed"
+              aria-current={reviewView === "reviewed" ? "page" : undefined}
+            >
+              Reviewed by you ({reviewed.length})
+            </Link>
+          </nav>
           <p className="home-lead__sub">
-            Review prompts from recorded evidence. They flag what to inspect, not what is correct.
+            Derived signals guide inspection, not correctness. Personal progress stays in this
+            browser; new recorded events or usage reopen reviewed work.
           </p>
+          {notice &&
+            overview.needsReview.some(
+              ({ session }) =>
+                session.id === notice.id && session.evidenceKey === notice.evidenceKey,
+            ) &&
+            isAcknowledged(notice) && (
+              <div className="home-review-notice" data-review-notice role="status">
+                <span>Session reviewed for now.</span>
+                <ReviewAcknowledgement
+                  session={notice}
+                  onChange={() => {
+                    setNotice(null);
+                    document
+                      .querySelector<HTMLAnchorElement>(".home-review-views a[aria-current]")
+                      ?.focus();
+                  }}
+                />
+              </div>
+            )}
 
-          {needsReview.length === 0 ? (
-            <EmptyState title="Nothing to review">
+          {queue.length === 0 ? (
+            <EmptyState
+              title={reviewView === "reviewed" ? "No personal reviews yet" : "Nothing pending"}
+            >
               <span>
-                No session in the last 7 days met review criteria. New recorded signals will appear
-                here.
+                {reviewView === "reviewed"
+                  ? "Use Reviewed for now after inspecting a session."
+                  : "No unacknowledged session in the last 7 days meets review criteria."}
               </span>
             </EmptyState>
           ) : (
             <>
               <ul className="home-review-list">
-                {reviewPreview.map(({ session, reasons }) => {
+                {reviewPreview.map(({ session, reasons, hasEdits }) => {
                   const project =
                     projects?.find((p) => p.id === session.projectId)?.name ?? "Unknown project";
                   const when = session.live
@@ -137,12 +193,24 @@ export function DashboardPage() {
                         <Link
                           className="btn home-review-cta"
                           to={paths.board(session.projectId, session.id, {
-                            lens: "review",
+                            lens: hasEdits ? "review" : "summary",
                             selection: null,
                           })}
                         >
-                          Open changes
+                          {hasEdits ? "Open changes" : "Inspect session"}
                         </Link>
+                        <ReviewAcknowledgement
+                          session={session}
+                          onChange={(done) => {
+                            setNotice(done ? session : null);
+                            if (!done)
+                              document
+                                .querySelector<HTMLAnchorElement>(
+                                  ".home-review-views a[aria-current]",
+                                )
+                                ?.focus();
+                          }}
+                        />
                       </div>
                     </li>
                   );
@@ -150,13 +218,41 @@ export function DashboardPage() {
               </ul>
               <div className="home-review-foot">
                 <span>
-                  Showing {reviewPreview.length} of {needsReview.length} needing review
+                  Showing {reviewPreview.length} of {queue.length}
                 </span>
-                <Link to={paths.sessions()} className="panel-link">
-                  All sessions
-                </Link>
+                {!reviewView && (
+                  <Link to="/?review=pending" className="panel-link">
+                    View full review queue
+                  </Link>
+                )}
+                {reviewView && reviewPreview.length < queue.length && (
+                  <button type="button" className="btn" onClick={() => setShown(shown + 25)}>
+                    Show next {Math.min(25, queue.length - shown)}
+                  </button>
+                )}
               </div>
             </>
+          )}
+          {(overview.captureHealth?.length ?? 0) > 0 && (
+            <details className="home-health">
+              <summary>Capture &amp; pricing attention ({overview.captureHealth.length})</summary>
+              <p className="faint">
+                Missing usage and prices affect coverage, not whether code changed.
+              </p>
+              <ul className="home-review-list">
+                {overview.captureHealth.map(({ session, reasons }) => (
+                  <li key={session.id} className="home-health-item">
+                    <Link to={paths.board(session.projectId, session.id)}>
+                      <SessionName session={session} />
+                    </Link>
+                    <span className="faint">{reasons.join(" · ")}</span>
+                    {reasons.some((r) => r.includes("prices")) && (
+                      <Link to={paths.settings("prices")}>Inspect prices</Link>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </section>
 

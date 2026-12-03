@@ -4,6 +4,7 @@ import { branchLine, prSummary } from "../../../shared/review.ts";
 import { isTypingTarget, modalOpen } from "../a11y.ts";
 import { api, useData } from "../api.ts";
 import { RecordedChange } from "../components/Diff.tsx";
+import { ReviewAcknowledgement } from "../components/ReviewAcknowledgement.tsx";
 import { EmptyState, ErrorState, Loading } from "../components/ui.tsx";
 import { ago, clock, fileName, plural } from "../format.ts";
 import { Link, paths } from "../router.ts";
@@ -430,16 +431,7 @@ export function ReviewLens(p: Props) {
               >
                 Next
               </button>
-              {current && (
-                <label className="rv-check rv-mobile-check">
-                  <input
-                    type="checkbox"
-                    checked={reviewed.has(current.path)}
-                    onChange={() => toggle(current.path)}
-                  />
-                  Reviewed
-                </label>
-              )}
+              <ReviewAcknowledgement session={session} />
             </div>
           </fieldset>
           <nav className="rv-list" aria-label="Changed files">
@@ -464,6 +456,7 @@ export function ReviewLens(p: Props) {
                 ))}
               </fieldset>
             </div>
+            <ReviewAcknowledgement session={session} />
             <div
               className="rv-bar"
               role="progressbar"
@@ -475,8 +468,8 @@ export function ReviewLens(p: Props) {
               <i style={{ width: `${(done / review.files.length) * 100}%` }} />
             </div>
             <p className="rv-scope">
-              Your own checklist, kept in this browser. It is not shared with anyone and is not an
-              approval.
+              Your file checklist stays in this browser. Use Reviewed for now to acknowledge the
+              session. Neither is shared approval.
             </p>
             <FileGroups
               groups={groups}

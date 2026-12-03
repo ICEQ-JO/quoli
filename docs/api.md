@@ -39,7 +39,8 @@ Retention runs at startup, hourly, and when settings change.
 
 - `DELETE` also needs `Content-Type: application/json`; send `{}` as the body.
 - `hookStatus`: `installed` when a hook command containing `server/hook.mjs` is in `<root>/.claude/settings.local.json`; `receiving` when installed and at least one event exists for the root; otherwise `not_connected`.
-- `Overview.needsReview` covers ended sessions that started in the last 7 days (max 20). Reasons are derived: "N failed tool calls", "N files changed" (10 or more edited files), "No command was run after the last edit". They never claim correctness.
+- `Overview.needsReview` covers all ended sessions that started in the last 7 days, without the former 20-item/recent-500 truncation. Derived reasons include failures, many edited files, no command after the last edit, possible loops and long duration. Each item includes `hasEdits` to choose Changes versus Overview. Reasons never claim correctness. `Overview.captureHealth` separately lists seven-day sessions with missing usage or model prices, including live sessions.
+- `SessionSummary.evidenceKey` identifies the recorded event/usage snapshot for browser-local personal acknowledgement. Additional events or changed usage reopen it; prices, display names, repository-now state and agent notes do not. Older servers may omit this field; acknowledgement is unavailable then. No acknowledgement mutation or approval is sent to the server.
 - `Overview.tokens` sums transcript usage rows by their own timestamps. `counts.sessionsToday` counts sessions with any event since local midnight.
 - `PUT /api/settings` rejects unknown keys and out-of-range values with `400 { error }`. Redaction applies at ingest time only; it never rewrites stored events.
 - `Settings.budgetDailyUsd` / `budgetMonthlyUsd`: `null` (no budget) or a number > 0 and ≤ 1,000,000. Budgets are local and only shown against estimated spend; Quoli never stops or throttles an agent.

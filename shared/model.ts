@@ -72,6 +72,8 @@ export const isAgentKind = (v: unknown): v is AgentKind =>
 
 export interface SessionSummary {
   id: string;
+  /** Recorded event/usage snapshot; absent when connected to an older local server. */
+  evidenceKey?: string;
   /** Which coding agent produced the session (recorded by its adapter). */
   agent: AgentKind;
   /** The agent's version when it reported one; null otherwise. */
@@ -573,7 +575,9 @@ export interface Overview {
   /** Parallel sessions that edited the same files, most urgent first (#17). */
   collisions: Collision[];
   /** Derived; each reason is a plain sentence, e.g. "2 failed tool calls". */
-  needsReview: { session: SessionSummary; reasons: string[] }[];
+  needsReview: { session: SessionSummary; reasons: string[]; hasEdits: boolean }[];
+  /** Capture/pricing gaps, separate from work inspection. Last seven days, including live work. */
+  captureHealth: { session: SessionSummary; reasons: string[] }[];
   /** Most recent sessions first, at most 10. */
   recent: SessionSummary[];
   /** Calendar day / last 7 days in the server's local time. */

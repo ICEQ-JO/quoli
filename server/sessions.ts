@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type AgentKind,
   type AgentNode,
@@ -165,6 +166,11 @@ export function deriveSession(
   const title = promptTitle(turns.map((t) => t.prompt)) ?? `Session ${first.sessionId.slice(0, 8)}`;
   return {
     id: first.sessionId,
+    evidenceKey: createHash("sha256")
+      .update(
+        JSON.stringify([events, [...usage].sort((a, b) => a.messageId.localeCompare(b.messageId))]),
+      )
+      .digest("hex"),
     agent,
     agentVersion,
     projectId: projectId(root),
