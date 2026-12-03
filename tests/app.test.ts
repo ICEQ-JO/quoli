@@ -443,7 +443,7 @@ test("only the Quoli website may read and change this server from another origin
     const { port } = (await call("GET", "/api/settings")).body.info;
     const at = (path: string, init: RequestInit = {}) =>
       fetch(`http://127.0.0.1:${port}${path}`, init);
-    const site = "https://app.iceq.best";
+    const site = "https://app.quoli.cc";
     const read = await at("/api/projects", { headers: { Origin: site } });
     assert.equal(read.headers.get("access-control-allow-origin"), site);
     const pre = await at("/api/settings", {
@@ -454,15 +454,15 @@ test("only the Quoli website may read and change this server from another origin
     assert.equal(pre.headers.get("access-control-allow-private-network"), "true");
     assert.equal((await call("PUT", "/api/settings", {}, { Origin: site })).status, 200);
     // The marketing site, journal and account pages are not the app: no access either.
-    const landing = await at("/api/projects", { headers: { Origin: "https://iceq.best" } });
+    const landing = await at("/api/projects", { headers: { Origin: "https://quoli.cc" } });
     assert.equal(landing.headers.get("access-control-allow-origin"), null);
     assert.equal(
-      (await call("PUT", "/api/settings", {}, { Origin: "https://iceq.best" })).status,
+      (await call("PUT", "/api/settings", {}, { Origin: "https://quoli.cc" })).status,
       403,
     );
     // Any other website gets no CORS headers (so the browser hides the answer) and no changes.
     const evil = await at("/api/projects", {
-      headers: { Origin: "https://iceq.best.evil.example" },
+      headers: { Origin: "https://quoli.cc.evil.example" },
     });
     assert.equal(evil.headers.get("access-control-allow-origin"), null);
     const evilPre = await at("/api/settings", {
@@ -471,9 +471,20 @@ test("only the Quoli website may read and change this server from another origin
     });
     assert.equal(evilPre.headers.get("access-control-allow-origin"), null);
     assert.equal(
-      (await call("PUT", "/api/settings", {}, { Origin: "http://iceq.best" })).status,
+      (await call("PUT", "/api/settings", {}, { Origin: "http://quoli.cc" })).status,
       403,
     );
+    // Retired app domains and lookalikes must not retain access after the move.
+    for (const origin of [
+      "https://app.iceq.best",
+      "https://www.quoli.cc",
+      "https://app.quoli.cc.evil.example",
+      "http://app.quoli.cc",
+    ]) {
+      const denied = await at("/api/projects", { headers: { Origin: origin } });
+      assert.equal(denied.headers.get("access-control-allow-origin"), null, origin);
+      assert.equal((await call("PUT", "/api/settings", {}, { Origin: origin })).status, 403);
+    }
     // The hooks' endpoint stays closed to web pages.
     const ingest = await at("/ingest", { method: "OPTIONS", headers: { Origin: site } });
     assert.equal(ingest.headers.get("access-control-allow-origin"), null);

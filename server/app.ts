@@ -110,7 +110,7 @@ export function mergeSettings(current: Settings, input: unknown): Settings {
 }
 
 /**
- * The Quoli website opens the full app from the web (/studio/ on iceq.best, or app.iceq.best) and
+ * The Quoli website opens the full app from the web (/studio/ on quoli.cc, or app.quoli.cc) and
  * reads this server straight from the browser; nothing passes through the site. These origins,
  * and only these, get CORS headers. QUOLI_SITE_ORIGINS (comma separated) adds more for tests.
  */
@@ -119,7 +119,7 @@ export function mergeSettings(current: Settings, input: unknown): Settings {
  * journal and account pages never need it, so a bug there cannot reach anyone's recorded sessions.
  */
 export const siteOrigins = () => [
-  "https://app.iceq.best",
+  "https://app.quoli.cc",
   ...(process.env.QUOLI_SITE_ORIGINS ?? "").split(",").filter(Boolean),
 ];
 
@@ -524,7 +524,7 @@ export function createApp(store: Store, port: () => number, token?: string) {
       if (key !== undefined) {
         if (key !== "" && !(typeof key === "string" && /^qk_[0-9a-f]{48}$/.test(key.trim()))) {
           throw new BadRequest(
-            "That is not a sync key: copy it from your Quoli account at iceq.best/app (qk_…)",
+            "That is not a sync key: copy it from your Quoli account at quoli.cc/app (qk_…)",
           );
         }
         c.key = (key as string).trim();

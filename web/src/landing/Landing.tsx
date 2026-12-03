@@ -56,7 +56,7 @@ const questions = [
   {
     question: "Does it work on macOS and Windows?",
     answer:
-      "Yes: macOS, Windows and Linux, with Node.js 22.13 or newer. One command sets it up and keeps Quoli running in the background, starting again at login. Then open app.iceq.best.",
+      "Yes: macOS, Windows and Linux, with Node.js 22.13 or newer. One command sets it up and keeps Quoli running in the background, starting again at login. Then open app.quoli.cc.",
   },
   {
     question: "Which coding agents does Quoli support?",
@@ -136,7 +136,7 @@ function Doors() {
 }
 
 function InstallCommand() {
-  const INSTALL = "npx https://iceq.best/quoli.tgz";
+  const INSTALL = "npx https://quoli.cc/quoli.tgz";
   const [copied, setCopied] = useState(false);
   return (
     <div className="install-command">
@@ -285,7 +285,7 @@ function InformationPage({ page }: { page: string }) {
               usage on your computer, in the .quoli folder of your home folder. Common credential
               formats are redacted before they are stored; redaction is best-effort.
             </p>
-            <h2>The app at app.iceq.best</h2>
+            <h2>The app at app.quoli.cc</h2>
             <p>
               The page comes from this website, but your browser reads Quoli straight from your own
               computer. Sessions, prompts and code never pass through our servers. Your browser may
@@ -293,7 +293,7 @@ function InformationPage({ page }: { page: string }) {
             </p>
             <h2>What leaves your computer</h2>
             <p>
-              When Quoli starts, it checks iceq.best for the newest version number. Once a day it
+              When Quoli starts, it checks quoli.cc for the newest version number. Once a day it
               downloads public model prices from models.dev (Settings can turn this off). Nothing
               else, unless you link a Quoli account and turn on Team sync: then session summaries
               are shared with your account and teams (agent, model, repository, branch, activity
@@ -416,7 +416,7 @@ function SiteFooter() {
         <div className="footer-graph">
           <div className="footer-branch kind-1">
             <h3>Product</h3>
-            <a href="https://app.iceq.best">Open the app</a>
+            <a href="https://app.quoli.cc">Open the app</a>
             <a href="/landing/#product">Four lenses</a>
             <a href="/landing/#get-started">Get started</a>
             <a href="/app/">Team dashboard</a>
@@ -516,7 +516,7 @@ export function Landing() {
           >
             <Moon dark={dark} />
           </button>
-          <a className="nav-cta" href="https://app.iceq.best">
+          <a className="nav-cta" href="https://app.quoli.cc">
             Open the app
           </a>
         </div>
@@ -755,7 +755,7 @@ export function Landing() {
                 <span className="step-num">03</span>
                 <h3>Review with context.</h3>
                 <p>
-                  Open <a href="https://app.iceq.best">app.iceq.best</a>, connected to Quoli on your
+                  Open <a href="https://app.quoli.cc">app.quoli.cc</a>, connected to Quoli on your
                   computer. Prompts and code stay there. Enable team summary sharing only if you
                   want it.
                 </p>

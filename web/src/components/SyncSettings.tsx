@@ -4,7 +4,7 @@ import { ago } from "../format.ts";
 import { ErrorState, Loading } from "./ui.tsx";
 
 /** The Quoli account page: sign in, join a team and get a sync key. */
-export const ACCOUNT_PAGE = "https://iceq.best/app/";
+export const ACCOUNT_PAGE = "https://quoli.cc/app/";
 
 /** What a summary contains; the same allow-list as `toUpload` in server/sync.ts. */
 const SENT = [
@@ -119,7 +119,7 @@ export function SyncSettings() {
               <p className="faint">
                 Opens your browser: sign in with GitHub at{" "}
                 <a href={ACCOUNT_PAGE} target="_blank" rel="noreferrer">
-                  iceq.best/app
+                  quoli.cc/app
                 </a>{" "}
                 and approve the code shown here. Team sync then turns on by itself.
               </p>
