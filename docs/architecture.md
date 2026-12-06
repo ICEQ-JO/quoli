@@ -6,7 +6,9 @@ The owner requested research into project-only agent-assisted activation and an
 open-source plus SaaS model. The [proposal](project-first-saas-plan.md) and
 [primary-source research](research/project-first-saas.md) compare local, native
 telemetry and outbound hosted ingestion paths. They describe future choices, not
-delivered capabilities or permission to upload detailed evidence. Current startup,
+delivered capabilities or permission to upload existing evidence. Owner clarification
+sets the target as a complete cloud project record and all Quoli functionality,
+with project-scoped collection and a self-hostable open-source service. Current startup,
 capture, local pairing and opt-in summary sync below remain the shipped behavior.
 
 ## Production V2 workflow (#119–#122)

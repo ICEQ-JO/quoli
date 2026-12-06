@@ -2,7 +2,8 @@
 
 Date: 2026-12-07. Status: **research-backed proposal, not an implementation commitment**.
 Tracking: [#134](https://github.com/ICEQ-JO/quoli/issues/134).
-Roadmap: Phase 1.5 usability/trust, Phase 3 agent integrations, Phase 5 hosted.
+Roadmap: Phase 1.5 usability/trust, Phase 2 code context, Phase 3 agent integrations,
+Phase 5 hosted.
 Baseline inspected: `main` at `72d5d0d` (2026-12-03).
 
 The owner requested a fundamental rethink of the machine installation → separate web
@@ -16,28 +17,41 @@ Primary-source findings, limitations and alternative patterns are recorded in th
 on the date above. Described vendor features are documented capabilities, not
 integrations tested by Quoli. Product choices below are recommendations.
 
-## 1. Recommendation
+## 1. Direction: the complete Quoli service in the cloud
 
-Make **the connected project** the product's primary object. A computer is a source
-of project evidence, not the thing a customer signs up to monitor.
+**Owner clarification, 2026-12-07:** all of Quoli's project evidence and functionality
+must live in the SaaS. This supersedes this document's earlier local-default,
+optional-detailed-sync product recommendation. Project-only scope remains required.
+Implementation is still future work; this clarification does not upload existing data.
 
-Offer two deliberate starting paths:
+Make **the connected project** the product's primary object. Quoli Cloud is the
+persistent system of record and runs the full project experience. The local agent
+integration captures supported evidence, reads approved project context and delivers
+it to the service. Its disk is an offline buffer/cache, not the permanent home of
+features that the cloud cannot provide.
 
-- **Quoli Local:** free, MIT-licensed, no account, project-only recording and a
-  dashboard served locally. The agent sets it up and returns the project link.
-- **Quoli Cloud:** create/select a hosted project, give the existing coding agent
-  the project setup prompt, approve its project connection, choose what may leave
-  the machine, and use one persistent hosted project URL. The website reads the
-  hosted service; its normal operation does not depend on localhost access.
+The normal journey is one account, one project connection and one hosted project
+URL. Connecting a project explicitly authorizes ongoing storage of that project's
+captured evidence and supporting artifacts in the chosen service. There is no
+local-only/summary-only/detailed-sync mode picker in the new SaaS onboarding.
 
-Retain local evidence by default until the person explicitly enables a cloud data
-policy for that project. The hosted onboarding should explain exactly what its
-selected policy makes available. A Cloud account or repository association alone
-must not turn detailed upload on.
+Open source means people can inspect, modify and **self-host the complete Quoli
+service**, including the dashboard, ingest, storage and derivation components.
+Quoli Cloud sells managed operation and collaboration on that same product. It is
+not necessary to launch a separate account-free local desktop product first.
+Existing local installations remain compatible during an explicit migration.
 
-The strongest SaaS hypothesis is durable, collaborative **project review**, not a
-paid visual wrapper around a service the customer must troubleshoot on a laptop.
-The free local product must solve a complete review job on its own.
+“All of Quoli” means supported captured prompts/replies/tool activity and outputs,
+usage/cost records, changes, relevant source snapshots and code-graph facts, Git
+context, infrastructure configuration, analytics, review progress, session names,
+layouts and product settings. These need durable server-side homes and appropriate
+project/user access control. Unsupported capture and missing source remain visible;
+this does not promise hidden reasoning, every laptop file or live deployments.
+
+The capture and indexing boundary stays the selected project. Credentials and key
+material remain protected; redaction, exclusions and bounded payloads still apply.
+A versioned project-connection disclosure explains this full evidence contract once,
+without presenting routine upload as an optional second product.
 
 ### What this changes
 
@@ -48,7 +62,7 @@ The free local product must solve a complete review job on its own.
 | Hosted UI normally reads a local API | Hosted UI reads durable hosted project data |
 | Separate local app, pairing gate and account/team surface | One project workspace; account/billing are supporting settings |
 | Laptop online/pairing status can block the whole web app | Project history remains available; capture freshness is a project status |
-| Device-wide summary sync to every joined team | Project-bound grant, explicit destination workspace and field policy |
+| Device-wide summary sync to every joined team | Full project evidence stored under a project-bound grant and workspace access rules |
 | Setup succeeds when files are written | Setup completes only after the expected project event is received |
 
 ### The unavoidable boundary
@@ -91,7 +105,7 @@ cover related workflow and validation increments. This plan does not close them.
 
 ## 3. The proposed user journey
 
-### Hosted: the primary commercial journey
+### One hosted project journey
 
 1. Open Quoli and choose **Connect a project**. Sign in and create/select the
    workspace and project. Do not require GitHub installation or billing first.
@@ -102,8 +116,9 @@ cover related workflow and validation increments. This plan does not close them.
    and starts a browser approval request. It does not invent installation commands
    or manually rewrite unrelated agent configuration.
 4. The person approves the local-checkout-to-project binding in the browser. Show
-   workspace, project, repository identity, selected agent, expiry and requested data
-   policy. Approval must be tied to a request initiated on that machine.
+   workspace, project, repository identity, selected agent, expiry and the full
+   project-evidence storage contract. Approval must be tied to a request initiated
+   on that machine; it enables ongoing capture and upload for this project.
 5. The helper enables only this repository's adapter. Agent-specific trust/reload
    steps remain visible. The agent cannot approve the browser consent for the user.
 6. A setup diagnostic verifies configuration and connectivity. Then wait for a real
@@ -120,7 +135,7 @@ Proposed setup prompt, **not a working command or published endpoint today**:
 
 > Connect this repository to Quoli project <workspace/project> using the official
 > setup guide. Enable only the agent I am using and only this repository. Show the
-> changes, let me approve the project and data policy in the browser, verify the
+> changes, let me approve this project's cloud evidence connection in the browser, verify the
 > first recorded event, and return the project dashboard URL. Do not enable global
 > recording, upload earlier sessions, or put credentials in tracked files.
 
@@ -131,17 +146,18 @@ prompt, model-visible setup output, repository config, issue or dashboard URL.
 A short-lived connection code must still require authenticated browser approval;
 possession of the locator/code alone must not authorize upload.
 
-### Local: a complete account-free journey
+### Open-source deployment: the same service, self-hosted
 
-The prompt can instead ask: **Set up Quoli locally for this repository only.**
-The same helper enables a local project binding and returns a loopback project URL.
-The local dashboard serves its own API, avoiding the hosted-page-to-localhost bridge.
-Opening review starts the local server when necessary. Capture uses project hooks
-and a local queue even when that dashboard process is closed.
+An OSS operator runs the complete Quoli service at their own URL and configures the
+same agent integration to use that endpoint. The project connection, ingest schema,
+source-artifact contract and dashboard are the same. A localhost deployment can be
+used for development, but the product architecture does not depend on a special
+laptop-only evidence mode or a public web page reaching into the browser's computer.
 
-The difference between modes is explicit: Local history needs access to its local
-store; hosted history needs an approved cloud policy. Both use the same session
-vocabulary and reusable review components. We do not maintain unrelated products.
+A self-hosted instance uses its own identity/access configuration. It must not need
+a Quoli Cloud account, license-server availability or outbound evidence submission
+to Quoli Cloud. Existing local-only installations are a migration concern, not a
+second starting path that every new SaaS user must choose between.
 
 ### What “always on for this project” means
 
@@ -190,20 +206,18 @@ build a second parallel OTLP ingestion stack unless it wins that experiment.
 flowchart LR
   Agent[Supported agent in connected checkout] --> Adapter[Project hook or plugin]
   Adapter --> Policy[Validate project and redact]
-  Policy --> Queue[(Local append-only evidence and outbox)]
-  Queue --> Local[Local dashboard when opened]
+  Policy --> Queue[(Redacted local delivery buffer)]
   Queue --> Upload[Short-lived outbound uploader]
-  Upload --> Grant{Project cloud grant enabled?}
-  Grant -->|Yes, allowed fields only| Ingest[Authenticated project ingest]
-  Ingest --> Store[(Hosted immutable events and bounded artifacts)]
+  Upload --> Ingest[Authenticated project-bound ingest]
+  Ingest --> Store[(Durable project evidence, context and user state)]
   Store --> Views[Derived project/session views]
   Views --> Web[Persistent hosted project dashboard]
 ```
 
 No inbound cloud-to-laptop channel or remote command execution is required. The
 uploader is event-triggered and bounded; an optional project worker may drain while
-work continues. It must not require OS login installation. Local-only mode never
-reaches the uploader's network path. Reuse `background.ts` and spool logic where
+work continues. It must not require OS login installation. A paused or unconnected
+project never reaches the uploader's network path. Reuse `background.ts` and spool logic where
 correct, but remove their dependence on global hook installation and a machine-wide
 API server. Avoid one permanent daemon per repository.
 
@@ -214,7 +228,8 @@ document this guarantee. Do not promise immediate unattended recovery while also
 claiming no process remains running.
 
 Start hosted implementation with the existing auth/Postgres foundation for project
-control and bounded event storage, plus object storage only for approved artifacts.
+control, evidence and user state, plus object storage for project source/context
+artifacts included in the connection contract.
 Keep one ingest contract and reuse derivation/UI code where its inputs are portable.
 Local filesystem/Git-dependent functions need explicit hosted artifacts or unavailable
 states; a cloud copy of the current `createApp` cannot read a customer's disk. Do not
@@ -230,7 +245,7 @@ Separate these concepts instead of naming all of them “project”:
 | --- | --- |
 | Workspace | Hosted collaboration and access boundary |
 | Project | Stable user-created product identity, cloud UUID when hosted |
-| Checkout binding | Explicit association of a local root with a project and mode |
+| Checkout binding | Explicit association of a local root with a project and service endpoint |
 | Worktree | A distinct checked-out branch/work area, optionally grouped under that project |
 | Source installation | Agent/runtime emitting evidence, with revocable project credentials |
 | Session | Agent's recorded run, namespaced by source so IDs cannot collide |
@@ -265,41 +280,57 @@ Recommended configuration boundary:
 - Missing, corrupt, stale or unknown project policy: stop capture/upload for that
   binding and explain recovery. Never fall back to record-everything.
 
-## 6. Data contracts and user consent
+## 6. Full project evidence contract
 
-Treat recording, account connection, uploading and team access as separate acts.
-The default existing privacy promise remains until a new project policy is approved.
+The SaaS stores the project's supported Quoli record. Connection approval covers
+ongoing capture, upload and processing under a named workspace/project. It clearly
+shows who can read the evidence, exclusions, retention and how to pause or revoke.
+A separate upload toggle or summary-only tier is not the new product default.
 
-| Policy | Stored remotely | Hosted experience | Local experience |
-| --- | --- | --- | --- |
-| Local only | Nothing | No private project evidence; optional setup/account metadata only with consent | Full captured local review |
-| Summary sharing | Explicit agent/model/time/count/cost/repository/branch allow-list | Trends and team activity; no detailed session review | Full captured local review |
-| Detailed project review | Approved normalized prompts/replies, tool events, repo-relative paths and bounded edit/diff artifacts | Durable session review and collaboration for uploaded evidence | Local evidence and offline queue |
+| Quoli capability | Durable service-side data required |
+| --- | --- |
+| Session Overview and Activity | Supported recorded prompts/replies, tool inputs/results, failures, timing, subagent relationships, usage rows and capture/omission provenance |
+| Changes and review | Recorded edits, revision-bound diffs and changed-file artifacts; review progress and acknowledgements bound to evidence versions |
+| Code, routes and database views | Admitted project source snapshots and/or versioned graph facts with source locations, coverage limits and links to the corresponding snapshot |
+| Git | Captured commit/ref/branch context, session associations, relevant commit diffs and separately labelled working-tree snapshots |
+| Infrastructure | Detected service/config facts and admitted source configuration; recorded local Docker measurements explicitly identified as historical/local |
+| Analytics and cost | Durable usage/event inputs, model-price versions and reproducible aggregates; unknown values remain unknown |
+| Personal and workspace product state | Session names, saved views/filters/layouts, review state, project settings, account/membership/permission and retention configuration, each at its correct scope |
 
-Do not add a menu of arbitrary field toggles in the first release. Present named,
-versioned policies with representative payload previews, exclusions, retention,
-who can read them, and an explicit confirm action. Users can choose Local without
-an account. Summary remains available for existing use cases; it is not marketed
-as full hosted review.
+Browser-only localStorage is insufficient for durable user state in the target
+product. Migrate the state users expect to follow their account to authenticated
+server storage; temporary UI caches can remain browser-local. Separate mutable
+preferences/review actions from the append-only captured event record.
 
-**Detailed review has a source problem:** events and edit hunks do not reproduce the
-entire codebase. A hosted Code or Infra lens can only use uploaded artifacts, a
-consented repository-provider connection, or a separately approved project snapshot.
-Start with session events and bounded changed-file artifacts. If source/config is
-unavailable, say so; never silently read live laptop state or display today's code
-as historical source. Committed source enrichment via a selected-repository GitHub
-App is later work. It still cannot fetch uncommitted local files.
+Events and edit hunks do not reproduce the repository. Full Code/Git/Infra capability
+therefore requires a **project-context synchronization contract** as well as session
+ingest. Capture admitted source/config snapshots or graph facts at identified
+revisions, including supported uncommitted context; propagate updates and deletions.
+Bound scans to enrolled roots, honor exclusions, deduplicate content and report
+omitted/oversized/unsupported files. Content hashes aid deduplication, not tenant
+authorization. Avoid a whole-laptop scanner.
 
-Exclude environment files, key material, binaries, arbitrary directory scans and
-unbounded output from artifacts. Best-effort secret redaction is not proof that
-sensitive business information has been removed. A changed file excluded by policy
-must show an omission, not disappear from coverage. Source snapshots, graph facts
-and filenames can themselves disclose sensitive architecture.
+The initial review slice can ship before every lens, but that is staged delivery,
+not the final SaaS scope. The full-product release gate includes all supported
+lenses and analytics using remotely stored evidence, with the capture machine off.
+A selected-repository GitHub App can later enrich committed source/PR/CI context;
+it cannot supply uncommitted local source. Every view distinguishes its captured
+revision from live runtime state. Deployments and provider connections remain
+unsupported unless actually integrated, regardless of where the UI is hosted.
 
-Only new evidence after the granted boundary is eligible. Do not automatically
-upload historical sessions, local databases, existing summaries into new teams, or
-queued records captured under a different policy. A future explicit backfill needs
-its own preview/scope; it is outside the first release.
+Exclude environment files, credential/key material, binaries and unbounded output
+from ordinary artifacts. Best-effort redaction is not proof that business-sensitive
+content is removed; onboarding must say that prompts, commands, tool results and
+project source can contain it. Project root scoping alone cannot prevent an agent
+from embedding outside-project information. Omitted evidence remains explicit.
+
+A new connection captures/uploads new evidence from its approved start boundary.
+Existing local sessions and old summary-sync consent do not become authorized
+backfill. A migration can import selected earlier project history only after a
+separate explicit preview/approval. Workspace memberships do not automatically
+broadcast project evidence to every team. Runtime credentials remain local or in an
+appropriate server secret store; “store all Quoli data” does not mean putting raw
+secrets into review payloads.
 
 ## 7. Authentication, evidence delivery and trust
 
@@ -333,7 +364,7 @@ Minimum delivery contract:
    visible. “Exactly once” is not a marketing claim.
 4. Retries with bounded backoff, queue-size limits, crash recovery, corruption handling
    and schema compatibility. Queue-full/storage failure is a visible capture gap.
-5. Revoked/offline grants stop transmission. Keep local evidence usable. Pending
+5. Revoked/offline grants stop transmission. Keep the delivery queue recoverable. Pending
    evidence is evaluated against current permission and its original consent epoch.
 6. Local capture status, last received event and last uploaded event remain distinct.
    An idle session is not automatically “not recording”; a heartbeat alone is not
@@ -374,8 +405,8 @@ tarball URL. Auto-updates must not silently expand capture or cloud consent.
 ## 9. One dashboard and truthful status
 
 Proposed hosted route: `app.quoli.cc/<workspace>/<project>` with durable IDs behind
-human-readable slugs. Local equivalent: a loopback project route. These are proposed
-routes, not claims about today's router.
+human-readable slugs. A self-hosted instance serves the same route structure on its
+own origin. These are proposed routes, not claims about today's router.
 
 Project workspace: **Overview, Sessions, Changes/Review, Code, Git, Infrastructure**
 using the existing V2 components where appropriate. Account, project permissions,
@@ -388,7 +419,7 @@ Every project should answer at a glance:
 - Which project and source am I looking at?
 - Is the agent integration configured, awaiting approval, verified or reporting a gap?
 - When was evidence last received, and is anything waiting to upload?
-- Is this local-only, shared summaries or detailed project review? Who can read it?
+- Which service stores this project, what is synchronized, and who can read it?
 - What needs review, and what have I personally finished?
 
 Useful first-run states are `not connected`, `awaiting local approval`, `awaiting
@@ -406,17 +437,16 @@ calling that edition open source. See the OSI and vendor sources in the ledger.
 
 | Product | Complete user value | Commercial boundary |
 | --- | --- | --- |
-| Local OSS | Project recording, local review/search/maps, export, local data controls | No account, expiration or artificial evidence lock-in |
-| Self-hosted project service | Same documented event contract and project UI on the user's infrastructure | A deployment we explicitly support/test, not “clone it and good luck” |
+| Complete OSS service | Full capture/ingest/dashboard, source context, maps, review, analytics and data controls on the operator's infrastructure | No Quoli Cloud account or artificial evidence lock-in; deployment support limits are explicit |
 | Quoli Cloud | Managed durable history, multi-device access, collaboration, operated storage/retention and reliable updates | Charge for managed service and useful shared workflow |
 | Later enterprise | Procurement, support, managed deployment and governance requirements | Only add when customers demonstrate demand; decide license boundaries separately |
 
-Recommend one open codebase for the local core, collector and minimal hosted service
-at first. Monetize operation and collaboration instead of engineering artificial
-feature gaps. Existing contributors, license obligations and trademark policy need
+Recommend one open codebase for the project collector and complete service.
+Staged delivery is allowed; a permanently reduced hosted product is not the target.
+Monetize operation and collaboration instead of engineering artificial feature gaps. Existing contributors, license obligations and trademark policy need
 review before any future open-core change; no relicensing is proposed here.
 
-Do not paywall basic isolation, deletion, secret redaction, local export or the
+Do not paywall basic isolation, deletion, secret redaction, data export or the
 ability to revoke a compromised credential. Publish limitations and upgrade paths.
 Self-hosting maturity is a separate promise: a local SQLite tool does not imply a
 production multi-tenant deployment, backups or operational support.
@@ -459,17 +489,19 @@ remain unperformed. Prove an unrelated repository emits/persists/uploads nothing
 **Non-goals:** production OTLP stack, all-agent parity, billing.
 **Dependencies:** approval of this direction; existing adapters.
 
-### B. Deliver account-free project activation — Phase 1.5/3
+### B. Deliver deterministic project-scoped capture setup — Phase 1.5/3
 
-**Value:** one setup action in an existing agent produces a usable local project.
+**Value:** one setup action in an existing agent prepares exactly this repository
+for the full service, with an inspectable and reversible integration.
 
 **Acceptance:** deterministic setup/doctor/open/remove, selected-agent local config,
-project-only default, first-event verification, no login item/global hooks, and a
-same-origin local dashboard. Missing/corrupt policy fails closed. Other hooks survive.
+project-only default, first-event diagnostic, no login item/global hooks, and a
+structured result for the hosted connection flow. Missing/corrupt policy fails closed.
+Other hooks survive. A synthetic sink can verify the adapter before cloud ingest.
 
 **Test/privacy:** temporary home/config, two repos, nested repo, symlink, worktree,
 spaces/case differences, install retry/rollback and uninstall. Keep synthetic demo.
-**Non-goals:** cloud upload, editor/desktop distribution.
+**Non-goals:** a separate local dashboard product, editor/desktop distribution.
 **Dependencies:** A. Reuse local spool and review engine.
 
 ### C. Add hosted projects and scoped connection grants — Phase 5
@@ -477,11 +509,11 @@ spaces/case differences, install retry/rollback and uninstall. Keep synthetic de
 **Value:** a person approves exactly one checkout, destination and policy.
 
 **Acceptance:** project identity independent of paths; one shell for project and
-account; expiring browser approval; write-only project grant; revocation and named
-policy consent; a second tenant cannot read, bind or ingest into the first.
+account; expiring browser approval; write-only project grant; revocation and the full project
+evidence disclosure; a second tenant cannot read, bind or ingest into the first.
 
 **Test/privacy:** cross-tenant and expired/replayed/wrong-project grant tests,
-account switching, local-only exit and public-code phishing cases. No implicit
+account switching, cancel-without-capture and public-code phishing cases. No implicit
 inheritance from current summary sync.
 **Non-goals:** detailed ingest, billing, provider connectors.
 **Dependencies:** B and existing auth/link schema review.
@@ -493,15 +525,17 @@ inheritance from current summary sync.
 **Acceptance:** normalized/redacted append-only envelopes, idempotency, consent
 boundary, bounded durable outbox, acknowledgements, retries, schema negotiation,
 backpressure and visible gaps. Record a batch offline, restart, upload once without
-count duplication. Revocation stops upload and does not break local work.
+count duplication. Revocation stops upload and does not block the coding agent
+or discard queued evidence without an explicit data-lifecycle decision.
 
 **Test/privacy:** duplicate/reordered/missing/malformed/oversized events, storage full,
 crash during acknowledgement, revoked policy with pending data, and unrelated-root
 fixtures. Tenant authorization is enforced server-side.
-**Non-goals:** arbitrary full-source upload, auto historical backfill.
+**Non-goals:** arbitrary filesystem upload, auto historical backfill. Project source
+context synchronization is a required following increment, not permanently excluded.
 **Dependencies:** C; implement the mechanism chosen in A.
 
-### E. Deliver the hosted review vertical slice — Phase 1.5/5
+### E. Deliver hosted review, then full project context — Phase 1.5/2/5
 
 **Value:** open the persistent project URL from another browser while the recording
 machine is offline and inspect approved uploaded work.
@@ -514,8 +548,29 @@ text. Project history never depends on a browser-to-localhost request.
 **Test/privacy:** synthetic two-user authorization, second-browser/offline-source
 walkthrough, data omission, partial upload, stale fetch, new evidence after review,
 and desktop/narrow/keyboard/axe. No correctness or exclusive-authorship claim.
-**Non-goals:** all project-lens parity, public links, GitHub App.
+**Non-goals for this first slice:** public links and GitHub App. Full lens parity
+is required by E2 before claiming the complete SaaS product.
 **Dependencies:** D; reconcile #125–#130 and pending #131 before duplicating work.
+
+### E2. Deliver cloud source/context and full lens parity — Phase 2/5
+
+**Value:** all supported Quoli project views work from another device with the
+capture machine offline. This is required product scope, not an optional expansion.
+
+**Acceptance:** synchronize admitted source/config snapshots and/or indexed facts,
+Git/ref/diff context and recorded infrastructure observations at identified revisions.
+Code/Routes/Database, Git, Infrastructure and Analytics read stored service data.
+Session names, review progress, layouts and expected account/project settings persist
+across browsers. No normal view silently falls back to laptop APIs. Exclusions,
+unsupported inputs, freshness and missing revisions stay visible.
+
+**Test/privacy:** a synthetic source update, rename, deletion, branch/worktree change
+and uncommitted edit remain inspectable after the source stops. Verify tenant
+isolation for blobs/facts, secrets/excluded-file omission, revision consistency,
+retention/deletion and cross-browser state. Measure scan/upload/storage costs.
+**Non-goals:** unlimited file sizes, unsupported languages or invented live deployment
+state. Split source/Git/Infra/state into bounded M issues before implementation.
+**Dependencies:** D/E; this milestone is a group of M increments, not a single M task.
 
 ### F. Complete multi-agent and source lifecycle — Phase 3/5
 
@@ -530,7 +585,8 @@ selected-team membership and per-project pause/disconnect.
 same session ID from two sources, renamed/forked repos, removed collaborator, and
 worktree outside root. Document harness gaps rather than inventing parity.
 **Non-goals:** automatic installation for every collaborator or machine-wide scanning.
-**Dependencies:** E; split by adapter if M scope is exceeded.
+**Dependencies:** E; coordinate context contracts with E2 and split by adapter if
+M scope is exceeded.
 
 ### G. Migrate existing installations safely — Phase 1.5/5
 
@@ -543,7 +599,7 @@ legacy URLs and unrelated hooks; local and hosted deletion cannot re-upload data
 Provide a local evidence export before migration; cloud import/backfill is separate.
 
 **Test/privacy:** throwaway legacy fixtures, rollback, pending uploads at deletion,
-upgrade/downgrade compatibility and cloud-disabled operation. Keep
+upgrade/downgrade compatibility and an explicitly configured self-hosted endpoint. Keep
 old paths during the transition; remove only after rollout evidence supports it.
 **Non-goals:** migrating private customer data during development, all-cloud HA promise.
 **Dependencies:** E/F; use synthetic legacy fixtures, not real stores.
@@ -560,7 +616,7 @@ synthetic project without weakening authorization.
 **Test/privacy:** disposable deployment and stores; restore and cross-tenant tests;
 no vendor credentials embedded in images or an obligation to contact Quoli Cloud.
 **Non-goals:** Kubernetes matrix, enterprise support or high-availability promises.
-**Dependencies:** E, stable event schema and lifecycle rules in G.
+**Dependencies:** E/E2, stable event/context schemas and lifecycle rules in G.
 
 ### I. Pilot and validate the commercial model — Phase 1.5/5
 
@@ -578,7 +634,8 @@ Measure cost with synthetic load and defined retention. Real OS/browser/agent te
 remain visible gates. Existing free-tier hosting terms and commercial deployment
 requirements must be verified before charging.
 **Non-goals:** feature expansion to manufacture conversion or unproven price tiers.
-**Dependencies:** E and safe removal/deletion; broader rollout depends on G, and
+**Dependencies:** E can validate an early review slice with honest scope; a full
+product pilot requires E2. Broader rollout depends on G, and
 public supported self-hosting depends on H.
 
 ## 12. Migration and rollout rules
@@ -599,7 +656,7 @@ test the migration.
 Publish an immutable version for each rollout, compatibility expectations and rollback
 instructions. The current hosted build/package is labelled 0.3.10; replacing code
 under the same version is not a dependable update plan for cached installers.
-Do not make a license key/network round trip necessary to use Local.
+Do not make a Quoli Cloud license check necessary to run the self-hosted OSS service.
 
 ## 13. Success criteria and unresolved decisions
 
@@ -611,30 +668,30 @@ Proposed product targets to test, **not measured results**:
 - They can name the selected project, what is captured and who can see it without docs.
 - Reopening that agent in the checkout resumes capture without another install prompt.
 - An unrelated repo and nested independent repo produce zero persisted/uploaded events.
-- Cloud users can read uploaded evidence with the source offline; Local users can
-  review without an account or network connection after installation.
+- Cloud users can use every supported Quoli view and their saved product state
+  with the source offline. Self-hosted users get the same capability from their
+  own service without a Quoli Cloud account.
 - Reconnect/retry never duplicates evidence/cost; paused/revoked/deleted evidence
   does not leak through the outbox.
 - Users can finish a review, return later, and identify newly changed evidence.
 - Pilot users return for a second real task and can describe a decision Quoli helped.
 
-Decisions still requiring owner/user evidence:
+Decided direction and remaining implementation/business questions:
 
-1. Is the first commercial product summary analytics or detailed shared review?
-   **Recommendation:** detailed project review, with explicit cloud consent; retain
-   summaries as a distinct lighter policy. Summary-only SaaS cannot deliver the full
-   remote dashboard experience implied by the original request.
-2. Which source artifacts are acceptable in the first detailed policy? Start with
-   bounded edit/diff evidence; defer repository-wide indexing/snapshots.
+1. Full project evidence and functionality in SaaS is **decided by the owner**.
+   Summary-only and laptop-dependent detail are not the target architecture.
+2. Define the bounded project source/context contract and its revision model. This
+   is an implementation question, not whether to support Code/Git/Infra remotely.
 3. Does native export satisfy enough of Quoli's contract to eliminate the helper
    for one profile? Increment A decides with runtime evidence.
 4. What is the minimum genuinely supported self-hosting promise at launch?
 5. Does willingness to pay track active contributors, projects or retained evidence?
 6. What pilot cohort and agent/OS combination should receive the first vertical slice?
 
-Planning assumption: preserve explicit per-project consent and the existing
-local-default promise until the owner selects the commercial data policy. Research
-and an account connection are not permission to change capture or sharing defaults.
+Owner direction: new SaaS project connection includes informed consent to store
+the complete supported project record in that service. Existing local histories
+and old summary grants remain unchanged until explicitly migrated. This plan update
+is not an action that enables capture or uploads data.
 
 ## 14. What to avoid
 
@@ -645,5 +702,6 @@ Do not make a remote MCP connection look like full passive observation. Do not
 replace explicit consent with a vague “connect” button. Do not promise complete
 capture, hidden reasoning, exact ownership, safe code or deployed correctness.
 
-The next action is to review the project/data boundary and approve increment A/B.
+The next action is to approve the bounded capture feasibility and project-connection
+implementation scope in A/B/C; the cloud-first product boundary is already decided.
 No implementation should begin by rebuilding the dashboard or launching billing.

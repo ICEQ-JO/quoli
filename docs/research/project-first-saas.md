@@ -4,6 +4,16 @@ Checked: 2026-12-07. Research issue: [#134](https://github.com/ICEQ-JO/quoli/iss
 Decision proposal and implementation sequence: [project-first plan](../project-first-saas-plan.md).
 Baseline: Quoli `main` at `72d5d0d`.
 
+## Owner decision after the initial research
+
+The owner clarified that the SaaS must store the complete supported Quoli project
+record and power all of its functionality. This supersedes the initial recommendation
+to lead with a local product and optional detailed sync. The service is the durable
+project home; local integration is collection and offline delivery. Open source
+means the complete service can also be self-hosted. New project connection includes
+an explicit full-evidence storage disclosure; legacy local history/summary grants
+are not silently migrated. Vendor/source facts below remain unchanged.
+
 ## Method and confidence
 
 Read current Quoli onboarding, scope, connection, background, auth/pairing, upload,
@@ -323,15 +333,17 @@ operations because a developer can run the local app.
 5. **An always-available hosted dashboard requires remote evidence.** Summary-only
    sync cannot power remote detailed review; events alone cannot power full source
    exploration. Scope the promise and uploads accordingly.
-6. **Unified UI does not mean merged trust boundaries.** Local UI, hosted project
-   evidence, agent ingest and human account access have different permissions. One
-   shell should make them clear instead of silently bridging them.
+6. **Unified UI does not mean merged trust boundaries.** Project capture, hosted
+   evidence and human account access have different permissions. One complete
+   service should enforce these without depending on laptop-only feature state.
 7. **OSS plus SaaS is viable as a model, unproven for Quoli.** Operated collaboration
    is a reasonable commercial hypothesis. Research did not validate customers, price,
    margin, retention or acquisition.
 8. **The first proof is a vertical slice.** One repository, one harness, first real
-   event, visible scope, durable upload if approved, review from another browser,
-   then stop/revoke/remove. Graph expansion and billing can wait.
+   event, visible scope, durable upload through the approved project connection,
+   review from another browser, then stop/revoke/remove. Full cloud source/Git/Infra
+   and durable product state are required follow-up scope before full-product launch;
+   staged review delivery must not become a permanently reduced SaaS.
 
 ## D. Rejected shortcuts and remaining unknowns
 
