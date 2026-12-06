@@ -89,6 +89,12 @@ agents, and students and instructors are an intended audience alongside professi
 
 Each phase is something a developer can use on its own.
 
+Owner-requested research (2026-12-07, [#134](https://github.com/ICEQ-JO/quoli/issues/134))
+proposes [project-first onboarding and an open-source hosted service](project-first-saas-plan.md)
+across Phases 1.5, 3 and 5. The plan challenges machine-wide setup and separates
+account-free local review from explicitly approved project cloud evidence. It is a
+proposal for later work; no capture, sharing default or license changes are delivered.
+
 | Phase | Outcome | Status |
 | --- | --- | --- |
 | **0 — Foundation** | Claude Code hooks → local server; sessions, tool calls, tokens; four lenses; replay; demo | **Built** (proof of concept) |
