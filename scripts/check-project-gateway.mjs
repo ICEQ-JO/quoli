@@ -334,10 +334,23 @@ function cleanup() {
     const listed = listOwnedByLabel(kind);
     if (listed.error) errors.push(`post-cleanup label lookup (${kind}): ${listed.error}`);
     for (const id of listed.ids) {
-      if (hasRunLabel(kind, id)) leftovers.push(`label-${kind}:${id}`);
+      // Any ID still returned by the run-label filter is a leftover/error.
+      leftovers.push(`label-${kind}:${id}`);
     }
     for (const name of kind === "container" ? [pgName, apiName] : [net]) {
-      if (hasRunLabel(kind, name)) leftovers.push(`${kind}:${name}`);
+      const fmt =
+        kind === "container"
+          ? `{{ index .Config.Labels "${OWNED_LABEL}" }}`
+          : `{{ index .Labels "${OWNED_LABEL}" }}`;
+      const res = dockerMaybe(["inspect", "--format", fmt, name], { timeout: 10_000 });
+      if (res.status === 0 && String(res.stdout || "").trim() === runId) {
+        leftovers.push(`${kind}:${name}`);
+      } else if (res.status !== 0) {
+        const msg = `${res.stderr || ""} ${res.stdout || ""}`;
+        if (!/No such|not found/i.test(msg)) {
+          errors.push(`post-cleanup inspect (${name}): ${safe(msg.trim()).slice(0, 200)}`);
+        }
+      }
     }
   }
 
@@ -439,25 +452,29 @@ function selfTestUnlabelledCollisionSurvivesCleanup() {
   const suffix = `${process.pid}-${randomBytes(2).toString("hex")}`;
   const canaryNet = `quoli-gwcheck-canary-${suffix}-net`;
   const canaryCtr = `quoli-gwcheck-canary-${suffix}-ctr`;
-  const created = [];
+  const created = []; // {kind,id,name} recorded only from confirmed creation stdout
+  const canaryCleanupErrors = [];
   try {
     const netRes = dockerMaybe(["network", "create", canaryNet], { timeout: 15_000 });
-    if (netRes.status !== 0)
+    const netId = String(netRes.stdout || "").trim();
+    if (netRes.status !== 0 || !netId)
       throw new Error(
-        `canary network create failed: ${safe((netRes.stderr || "").trim()).slice(0, 200)}`,
+        `canary network create not confirmed: ${safe((netRes.stderr || "").trim()).slice(0, 200)}`,
       );
-    created.push(["network", canaryNet]);
+    created.push({ kind: "network", id: netId, name: canaryNet });
+
     const ctrRes = dockerMaybe(
       ["create", "--name", canaryCtr, "--network", canaryNet, PG_IMAGE, "true"],
       { timeout: 30_000 },
     );
-    if (ctrRes.status !== 0)
+    const ctrId = String(ctrRes.stdout || "").trim();
+    if (ctrRes.status !== 0 || !ctrId)
       throw new Error(
-        `canary container create failed: ${safe((ctrRes.stderr || "").trim()).slice(0, 200)}`,
+        `canary container create not confirmed: ${safe((ctrRes.stderr || "").trim()).slice(0, 200)}`,
       );
-    created.push(["container", canaryCtr]);
+    created.push({ kind: "container", id: ctrId, name: canaryCtr });
 
-    for (const [kind, name] of created) {
+    for (const { kind, name } of created) {
       if (hasRunLabel(kind, name)) throw new Error(`canary unexpectedly labeled: ${kind}`);
       const err = removeOwned(kind, name);
       if (err) throw new Error(`canary removal attempted/failed: ${safe(err)}`);
@@ -465,10 +482,18 @@ function selfTestUnlabelledCollisionSurvivesCleanup() {
       if (inspect.status !== 0) throw new Error(`unlabelled canary was removed: ${kind}`);
     }
   } finally {
-    // remove only canary resources created by this test
-    dockerMaybe(["rm", "-f", "-v", canaryCtr], { timeout: 30_000 });
-    dockerMaybe(["network", "rm", canaryNet], { timeout: 30_000 });
+    // Remove only confirmed-created canaries by recorded immutable IDs, reverse order.
+    for (const { kind, id } of [...created].reverse()) {
+      const args = kind === "container" ? ["rm", "-f", "-v", id] : ["network", "rm", id];
+      const res = dockerMaybe(args, { timeout: 30_000 });
+      if (res.status !== 0) {
+        const msg = `${res.stderr || ""} ${res.stdout || ""}`;
+        canaryCleanupErrors.push(`${kind}:${id}: ${safe(msg.trim()).slice(0, 200)}`);
+      }
+    }
   }
+  if (canaryCleanupErrors.length > 0)
+    throw new Error(`canary cleanup failed: ${canaryCleanupErrors.join("; ")}`);
 }
 function startRestProxy(targetPort) {
   return new Promise((resolve, reject) => {
