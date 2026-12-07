@@ -11,6 +11,14 @@ or upload. Production requires the separate hosted grant migration (#138),
 onboarding (#139) and durable ingest (#140). No private history is read/backfilled.
 Full hosted lens parity remains a release gate; this is not a finished SaaS.
 
+Phase 1.5/3 #137 adds opt-in `quoli project setup/doctor/remove <repo>` for Claude
+Code. A standalone hook validates the exact Git checkout before redacted, sealed
+loopback delivery; unrelated/nested repositories and other worktrees fail closed.
+Settings preserve unrelated hooks, and doctor separates configuration from evidence.
+This preview has no offline buffer, automatic receiver startup or hosted delivery.
+See [project capture](project-capture.md) for coverage and limits. The release packer
+ships the standalone hook; legacy setup behavior is unchanged.
+
 ## Production V2 workflow (#119–#122)
 
 V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.

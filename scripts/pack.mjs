@@ -62,7 +62,7 @@ await build({
 });
 
 // 3. Files `quoli setup` copies into each agent's configuration, read beside the bundle.
-for (const f of ["hook.mjs", "opencode-plugin.js", "pi-extension.ts"]) {
+for (const f of ["hook.mjs", "project-hook.mjs", "opencode-plugin.js", "pi-extension.ts"]) {
   cpSync(join(root, "server", f), join(out, "server", f));
 }
 
@@ -144,7 +144,12 @@ More: https://quoli.cc
 `,
 );
 
-for (const f of ["cli.mjs", "codegraph-worker.mjs", "grammars/web-tree-sitter.wasm"])
+for (const f of [
+  "cli.mjs",
+  "project-hook.mjs",
+  "codegraph-worker.mjs",
+  "grammars/web-tree-sitter.wasm",
+])
   if (!existsSync(join(out, "server", f))) throw new Error(`${f} missing`);
 // The newest version, which the permanent link (quoli.tgz) hands over to (server/cli.ts).
 writeFileSync(join(out, "quoli.json"), `${JSON.stringify({ version: pkg.version })}\n`);
