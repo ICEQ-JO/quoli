@@ -5,6 +5,7 @@ import { AGENT_NAMES, type AgentKind } from "../../../shared/model.ts";
 import { Mark } from "../components/Mark.tsx";
 import { ago, compact, usd } from "../format.ts";
 import { Activity } from "./Activity.tsx";
+import { HostedProjects, projectsEnabled } from "./HostedProjects.tsx";
 import { type LiveRow, overlaps } from "./live.ts";
 
 /**
@@ -34,11 +35,13 @@ interface Account {
 }
 
 function takeConnectCode(): string | null {
-  const fromUrl = new URLSearchParams(location.search).get("connect");
+  const url = new URL(location.href);
+  const fromUrl = url.searchParams.get("connect");
   try {
     if (fromUrl && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(fromUrl)) {
       sessionStorage.setItem(PENDING, fromUrl.toUpperCase());
-      history.replaceState(null, "", location.pathname);
+      url.searchParams.delete("connect");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
     return sessionStorage.getItem(PENDING);
   } catch {
@@ -301,6 +304,9 @@ function SignedIn({
             setTimeout(loadAccount, 4000);
           }}
         />
+      )}
+      {projectsEnabled() && (
+        <HostedProjects key={session.user.id} client={client} userId={session.user.id} />
       )}
       <Computers client={client} me={me} account={account} />
       {account && (account.computers > 0 || account.sessions > 0) && (
