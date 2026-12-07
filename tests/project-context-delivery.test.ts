@@ -539,12 +539,13 @@ test("redaction-unstable path is rejected before stage and on corrupt persisted-
   }
 });
 
-test("two-process public publish keeps one immutable pending while lease is held", async () => {
+test("two-process public publish keeps one immutable pending while lease is held", {
+  timeout: 20_000,
+}, async () => {
   const f = await fixture();
-  const node24 = "/home/iceq/.nvm/versions/node/v24.16.0/bin/node";
+  const node = process.execPath;
   const marker = join(f.temp, "request.arrived");
   const release = join(f.temp, "request.release");
-  const portFile = join(f.temp, "port.txt");
   const calls: Array<Record<string, unknown>> = [];
   const server = (await import("node:http")).createServer(async (req, res) => {
     let body = "";
@@ -554,7 +555,7 @@ test("two-process public publish keeps one immutable pending while lease is held
     writeFileSync(marker, "1");
     const start = Date.now();
     while (!existsSync(release)) {
-      if (Date.now() - start > 10_000) break;
+      if (Date.now() - start > 8_000) break;
       await new Promise((r) => setTimeout(r, 25));
     }
     res.setHeader("content-type", "application/json");
@@ -575,8 +576,7 @@ test("two-process public publish keeps one immutable pending while lease is held
   // point binding at local server
   const link = JSON.parse(readFileSync(projectLinkFile(f.root), "utf8")) as Record<string, unknown>;
   (link.service as Record<string, unknown>).url = `http://127.0.0.1:${port}`;
-  writeFileSync(projectLinkFile(f.root), JSON.stringify(link) + "\n");
-  writeFileSync(portFile, String(port));
+  writeFileSync(projectLinkFile(f.root), `${JSON.stringify(link)}\n`);
 
   const childScript = join(f.temp, "child.mjs");
   writeFileSync(
@@ -591,9 +591,14 @@ process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequ
 `,
   );
 
-  const runChild = async () => {
+  type Child = {
+    kill: () => void;
+    done: Promise<{ code: number | null; out: string; err: string }>;
+  };
+  const children: Child[] = [];
+  const runChild = async (): Promise<Child> => {
     const { spawn } = await import("node:child_process");
-    const child = spawn(node24, ["--import", "tsx", childScript, f.root, process.env.QUOLI_HOME!], {
+    const child = spawn(node, ["--import", "tsx", childScript, f.root, process.env.QUOLI_HOME!], {
       cwd: process.cwd(),
       env: { ...process.env, QUOLI_HOME: process.env.QUOLI_HOME! },
       stdio: ["ignore", "pipe", "pipe"],
@@ -609,27 +614,61 @@ process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequ
     const done = new Promise<{ code: number | null; out: string; err: string }>((resolve) =>
       child.on("close", (code) => resolve({ code, out, err })),
     );
-    return { child, done };
+    const handle: Child = {
+      kill: () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      },
+      done,
+    };
+    children.push(handle);
+    return handle;
+  };
+
+  const waitFor = async (
+    name: string,
+    done: Promise<{ code: number | null; out: string; err: string }>,
+    ms: number,
+  ) => {
+    let timer: NodeJS.Timeout | undefined;
+    const result = await Promise.race([
+      done,
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), ms);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (result === "timeout") throw new Error(`${name} timed out`);
+    return result;
   };
 
   try {
     const c1 = await runChild();
     const start = Date.now();
     while (!existsSync(marker)) {
-      if (Date.now() - start > 10_000) throw new Error("first request did not arrive");
+      if (Date.now() - start > 8_000) throw new Error("first request did not arrive");
       await new Promise((r) => setTimeout(r, 25));
     }
 
     const c2 = await runChild();
-    // while first is held, wait briefly for second to reach flush/claim and observe state
-    await new Promise((r) => setTimeout(r, 400));
-    const db = new (await import("node:sqlite")).DatabaseSync(
-      join(
-        process.env.QUOLI_HOME!,
-        "project-connections",
-        `${(await import("node:crypto")).createHash("sha256").update(f.root).digest("hex")}.context.db`,
-      ),
-    );
+    // Observed barrier: while the first HTTP request is held, child2 must complete without sending.
+    const r2 = await waitFor("child2", c2.done, 5_000);
+    assert.equal(r2.code, 0, r2.err || r2.out);
+
+    assert.equal(calls.length, 1);
+    const sent = calls[0] as {
+      p_client_sequence?: unknown;
+      p_client_recorded_at?: unknown;
+      p_manifest?: unknown;
+      p_credential?: unknown;
+    };
+    assert.equal(sent.p_client_sequence, 1);
+    assert.equal(typeof sent.p_client_recorded_at, "string");
+    assert.equal(typeof sent.p_credential, "string"); // request shape includes credential; do not print body
+
+    const dbPath = projectLinkFile(f.root).replace(/\.json$/, ".context.db");
+    const db = new (await import("node:sqlite")).DatabaseSync(dbPath);
     try {
       const row = db
         .prepare(
@@ -638,41 +677,36 @@ process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequ
         .all(PROJECT, SOURCE) as Array<{ sequence: number; recorded_at: string; manifest: string }>;
       assert.equal(row.length, 1);
       assert.equal(row[0].sequence, 1);
-      // still held: only first request should have been sent
-      assert.equal(calls.length, 1);
-      const manifest = JSON.parse(row[0].manifest) as { schema_version: number };
-      assert.equal(manifest.schema_version, 1);
+      assert.equal(row[0].recorded_at, sent.p_client_recorded_at);
+      assert.equal(row[0].manifest, JSON.stringify(sent.p_manifest));
     } finally {
       db.close();
     }
 
+    const out2 = JSON.parse(r2.out.trim()) as {
+      pendingForSource: number;
+      sequence: number;
+      digest: string | null;
+    };
+    assert.equal(out2.sequence, 1);
+    assert.equal(out2.pendingForSource, 1);
+    assert.equal(out2.digest, null);
+
+    // Release the first request only after child2 completion and state assertions.
     writeFileSync(release, "1");
-    const [r1, r2] = await Promise.all([c1.done, c2.done]);
+    const r1 = await waitFor("child1", c1.done, 5_000);
     assert.equal(r1.code, 0, r1.err || r1.out);
-    assert.equal(r2.code, 0, r2.err || r2.out);
 
     const out1 = JSON.parse(r1.out.trim()) as {
       pendingForSource: number;
       sequence: number;
       digest: string | null;
     };
-    const out2 = JSON.parse(r2.out.trim()) as {
-      pendingForSource: number;
-      sequence: number;
-      digest: string | null;
-    };
     assert.equal(out1.sequence, 1);
-    assert.equal(out2.sequence, 1);
-    // only one request was ever sent; c2 observed the held lease and did not duplicate
+    assert.equal(out1.pendingForSource, 0);
     assert.equal(calls.length, 1);
-    // final state: pending cleared by the successful ack
-    const db2 = new (await import("node:sqlite")).DatabaseSync(
-      join(
-        process.env.QUOLI_HOME!,
-        "project-connections",
-        `${(await import("node:crypto")).createHash("sha256").update(f.root).digest("hex")}.context.db`,
-      ),
-    );
+
+    const db2 = new (await import("node:sqlite")).DatabaseSync(dbPath);
     try {
       const row = db2
         .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
@@ -681,13 +715,16 @@ process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequ
     } finally {
       db2.close();
     }
-    // at least one process observed success; the other may have returned early on lease contention
-    assert.equal(out1.pendingForSource === 0 || out2.pendingForSource === 0, true);
   } finally {
-    server.close();
+    try {
+      writeFileSync(release, "1");
+    } catch {}
+    for (const c of children) c.kill();
+    await Promise.allSettled(children.map((c) => c.done));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeAllConnections?.();
     rmSync(marker, { force: true });
     rmSync(release, { force: true });
-    rmSync(portFile, { force: true });
     f.cleanup();
   }
 });
