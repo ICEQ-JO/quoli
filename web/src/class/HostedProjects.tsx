@@ -39,13 +39,22 @@ export function projectsEnabled(): boolean {
 
 type Props = { client: SupabaseClient; userId: string };
 
-function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+function CopyButton({
+  text,
+  label = "Copy",
+  disabled = false,
+}: {
+  text: string;
+  label?: string;
+  disabled?: boolean;
+}) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
     <span className="class-copy">
       <button
         type="button"
         className="btn"
+        disabled={disabled}
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(text);
@@ -67,7 +76,7 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
   );
 }
 
-export function HostedProjects({ client }: Props) {
+export function HostedProjects({ client, userId }: Props) {
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,11 +97,22 @@ export function HostedProjects({ client }: Props) {
   selectedRef.current = selectedId;
 
   useEffect(() => {
+    mounted.current = true;
     return () => {
       mounted.current = false;
       selEpoch.current += 1;
     };
   }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clear secret prompt/state when the signed-in account changes
+  useEffect(() => {
+    selEpoch.current += 1;
+    setCode(null);
+    setStatus(null);
+    setStatusError(null);
+    setActionError(null);
+    setBusy(null);
+  }, [userId]);
 
   const packageProblem = packageUrlProblem(PACKAGE_URL);
   const serviceProblem = serviceUrlProblem(SERVICE_URL) ?? publishableKeyProblem(SERVICE_KEY);
@@ -125,20 +145,28 @@ export function HostedProjects({ client }: Props) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload list when the signed-in account changes
   const loadProjects = useCallback(async () => {
     const id = ++req.current;
     setLoading(true);
     setListError(null);
-    const { data, error } = await client.rpc("project_list");
-    if (!mounted.current || id !== req.current) return;
-    if (error) {
-      setListError(formatError(error));
+    try {
+      const { data, error } = await client.rpc("project_list");
+      if (!mounted.current || id !== req.current) return;
+      if (error) {
+        setListError(formatError(error));
+        setProjects(null);
+      } else {
+        setProjects(parseProjectRows(data));
+      }
+    } catch {
+      if (!mounted.current || id !== req.current) return;
+      setListError(formatError(null));
       setProjects(null);
-    } else {
-      setProjects(parseProjectRows(data));
+    } finally {
+      if (mounted.current && id === req.current) setLoading(false);
     }
-    setLoading(false);
-  }, [client]);
+  }, [client, userId]);
 
   useEffect(() => {
     void loadProjects();
@@ -156,32 +184,43 @@ export function HostedProjects({ client }: Props) {
     async (projectId: string) => {
       const id = ++statusReq.current;
       const epoch = selEpoch.current;
-      const { data, error } = await client.rpc("project_status", { p_project_id: projectId });
-      if (
-        !mounted.current ||
-        id !== statusReq.current ||
-        epoch !== selEpoch.current ||
-        selectedRef.current !== projectId
-      )
-        return;
-      if (error) {
-        setStatusError(formatError(error));
-        return;
+      try {
+        const { data, error } = await client.rpc("project_status", { p_project_id: projectId });
+        if (
+          !mounted.current ||
+          id !== statusReq.current ||
+          epoch !== selEpoch.current ||
+          selectedRef.current !== projectId
+        )
+          return;
+        if (error) {
+          setStatusError(formatError(error));
+          return;
+        }
+        const parsed = parseProjectStatus(data);
+        if (
+          !mounted.current ||
+          id !== statusReq.current ||
+          epoch !== selEpoch.current ||
+          selectedRef.current !== projectId
+        )
+          return;
+        if (!parsed || parsed.project_id !== projectId) {
+          setStatusError("The project service returned an unexpected response.");
+          return;
+        }
+        setStatus(parsed);
+        setStatusError(null);
+      } catch {
+        if (
+          !mounted.current ||
+          id !== statusReq.current ||
+          epoch !== selEpoch.current ||
+          selectedRef.current !== projectId
+        )
+          return;
+        setStatusError(formatError(null));
       }
-      const parsed = parseProjectStatus(data);
-      if (
-        !mounted.current ||
-        id !== statusReq.current ||
-        epoch !== selEpoch.current ||
-        selectedRef.current !== projectId
-      )
-        return;
-      if (!parsed || parsed.project_id !== projectId) {
-        setStatusError("The project service returned an unexpected response.");
-        return;
-      }
-      setStatus(parsed);
-      setStatusError(null);
     },
     [client],
   );
@@ -232,26 +271,31 @@ export function HostedProjects({ client }: Props) {
     const epoch = selEpoch.current;
     setBusy("create");
     setActionError(null);
-    const { data, error } = await client.rpc("project_create", {
-      p_name: trimmed,
-      p_consent: PROJECT_CONSENT,
-    });
-    if (!mounted.current || epoch !== selEpoch.current) return;
-    if (error) {
-      setActionError(formatError(error));
-      setBusy(null);
-      return;
+    try {
+      const { data, error } = await client.rpc("project_create", {
+        p_name: trimmed,
+        p_consent: PROJECT_CONSENT,
+      });
+      if (!mounted.current || epoch !== selEpoch.current) return;
+      if (error) {
+        setActionError(formatError(error));
+        return;
+      }
+      const row = parseCreatedProject(Array.isArray(data) ? data[0] : data);
+      if (!row) {
+        setActionError("The project service returned an unexpected response.");
+        return;
+      }
+      setName("");
+      await loadProjects();
+      if (!mounted.current || epoch !== selEpoch.current) return;
+      select(row.project_id);
+    } catch {
+      if (!mounted.current || epoch !== selEpoch.current) return;
+      setActionError(formatError(null));
+    } finally {
+      if (mounted.current && epoch === selEpoch.current) setBusy(null);
     }
-    const row = parseCreatedProject(Array.isArray(data) ? data[0] : data);
-    if (!row) {
-      setActionError("The project service returned an unexpected response.");
-      setBusy(null);
-      return;
-    }
-    setName("");
-    await loadProjects();
-    if (!mounted.current || epoch !== selEpoch.current) return;
-    select(row.project_id);
   };
 
   const mintCode = async () => {
@@ -272,25 +316,32 @@ export function HostedProjects({ client }: Props) {
     const epoch = selEpoch.current;
     setBusy("mint");
     setActionError(null);
-    const { data, error } = await client.rpc("project_setup_start", {
-      p_project_id: projectId,
-      p_consent: PROJECT_CONSENT,
-    });
-    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
-    if (error) {
-      setActionError(formatError(error));
-      setBusy(null);
-      return;
+    try {
+      const { data, error } = await client.rpc("project_setup_start", {
+        p_project_id: projectId,
+        p_consent: PROJECT_CONSENT,
+      });
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      if (error) {
+        setActionError(formatError(error));
+        return;
+      }
+      const parsed = parseSetupCode(data);
+      if (!parsed) {
+        setActionError("The project service returned an unexpected response.");
+        return;
+      }
+      setCode(parsed);
+      setNow(Date.now());
+    } catch {
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      setActionError(formatError(null));
+    } finally {
+      if (mounted.current && epoch === selEpoch.current && selectedRef.current === projectId)
+        setBusy(null);
     }
-    const parsed = parseSetupCode(data);
-    if (!parsed) {
-      setActionError("The project service returned an unexpected response.");
-      setBusy(null);
-      return;
-    }
-    setCode(parsed);
-    setNow(Date.now());
-    setBusy(null);
   };
 
   const cancelCodes = async () => {
@@ -299,15 +350,23 @@ export function HostedProjects({ client }: Props) {
     const epoch = selEpoch.current;
     setBusy("cancel");
     setActionError(null);
-    const { error } = await client.rpc("project_setup_cancel", { p_project_id: projectId });
-    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
-    if (error) {
-      setActionError(formatError(error));
-      setBusy(null);
-      return;
+    try {
+      const { error } = await client.rpc("project_setup_cancel", { p_project_id: projectId });
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      if (error) {
+        setActionError(formatError(error));
+        return;
+      }
+      setCode(null);
+    } catch {
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      setActionError(formatError(null));
+    } finally {
+      if (mounted.current && epoch === selEpoch.current && selectedRef.current === projectId)
+        setBusy(null);
     }
-    setCode(null);
-    setBusy(null);
   };
 
   const revoke = async (sourceId: string) => {
@@ -316,27 +375,34 @@ export function HostedProjects({ client }: Props) {
     const epoch = selEpoch.current;
     setBusy(`revoke:${sourceId}`);
     setActionError(null);
-    const { data, error } = await client.rpc("project_source_revoke", {
-      p_project_id: projectId,
-      p_source_id: sourceId,
-    });
-    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
-    if (error) {
-      setActionError(formatError(error));
-      setBusy(null);
-      return;
+    try {
+      const { data, error } = await client.rpc("project_source_revoke", {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+      });
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      if (error) {
+        setActionError(formatError(error));
+        return;
+      }
+      if (data !== true && data !== false) {
+        setActionError("The project service returned an unexpected response.");
+        return;
+      }
+      setCode(null); // a revoked source may have used a visible code; clear stale prompt
+      await loadStatus(projectId);
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      await loadProjects();
+    } catch {
+      if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId)
+        return;
+      setActionError(formatError(null));
+    } finally {
+      if (mounted.current && epoch === selEpoch.current && selectedRef.current === projectId)
+        setBusy(null);
     }
-    if (data !== true && data !== false) {
-      setActionError("The project service returned an unexpected response.");
-      setBusy(null);
-      return;
-    }
-    setCode(null); // a revoked source may have used a visible code; clear stale prompt
-    await loadStatus(projectId);
-    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
-    await loadProjects();
-    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
-    setBusy(null);
   };
 
   return (
@@ -472,7 +538,7 @@ export function HostedProjects({ client }: Props) {
                 <button
                   type="button"
                   className="btn"
-                  disabled={!code || busy === "cancel"}
+                  disabled={!selectedId || busy === "cancel"}
                   onClick={() => void cancelCodes()}
                 >
                   {busy === "cancel" ? "Cancelling…" : "Cancel pending codes"}
@@ -494,7 +560,7 @@ export function HostedProjects({ client }: Props) {
                       <span className={expired ? "form-error" : "faint"}>
                         {expiryLabel(code.expires_at, now)}
                       </span>
-                      <CopyButton text={code.code} />
+                      <CopyButton text={code.code} disabled={expired} />
                     </div>
                   </div>
                   {expired && (
