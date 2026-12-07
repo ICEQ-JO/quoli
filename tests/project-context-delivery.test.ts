@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { captureProjectContext } from "../server/project-context-capture.ts";
-import {
-  ProjectContextOutbox,
-  projectContextCli,
-  publishProjectContext,
-} from "../server/project-context-delivery.ts";
+import { ProjectContextOutbox, publishProjectContext } from "../server/project-context-delivery.ts";
 import {
   linkProject,
   loadProjectLink,
@@ -189,8 +185,7 @@ test("publish stores immutable pending capture, retries same sequence after offl
     }
     // new identical-content recapture gets new sequence
     const again = await publishProjectContext(f.root, {
-      fetchImpl: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      fetchImpl: async () => {
         return Response.json({
           schema_version: 1,
           project_id: PROJECT,
@@ -611,9 +606,10 @@ process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequ
     child.stderr.on("data", (d) => {
       err += String(d);
     });
-    const done = new Promise<{ code: number | null; out: string; err: string }>((resolve) =>
-      child.on("close", (code) => resolve({ code, out, err })),
-    );
+    const done = new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      child.on("error", () => resolve({ code: -1, out: "", err: "publish child could not start" }));
+      child.on("close", (code) => resolve({ code, out, err }));
+    });
     const handle: Child = {
       kill: () => {
         try {
@@ -721,8 +717,8 @@ process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequ
     } catch {}
     for (const c of children) c.kill();
     await Promise.allSettled(children.map((c) => c.done));
-    await new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(marker, { force: true });
     rmSync(release, { force: true });
     f.cleanup();

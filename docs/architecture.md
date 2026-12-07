@@ -511,8 +511,17 @@ validation and hard capacity guard admission. Retry identity is source sequence,
 so identical-content recaptures remain distinct and late older captures cannot
 move latest backward. Coordinator validation passed 75 SQL assertions and four
 observed-blocking duplicate/conflict/revoke/quota races with prior project
-migrations installed. This is inventory_ready metadata only: capture client,
-source-byte admission and hosted Code/Routes/Database parity remain open.
+migrations installed. Phase 2/5 [#180](https://github.com/ICEQ-JO/quoli/issues/180)
+adds the explicit [inventory capture/publish command](project-context-client.md).
+It retries one immutable local pending request, preserves its source sequence and
+recorded time after uncertain responses, and checks source authority before send.
+Capture excludes sensitive files, symlinks and nested repositories; bounded final
+file/Git checks detect observable edits, without an atomic snapshot or hostile
+ancestor-swap guarantee. Coordinator validation passed 414 full-suite tests before
+the additional two-process lease test, 33 targeted tests (capture/delivery rerun
+after final edits), typecheck, build,
+and a copied-package lost-response/retry smoke. This is inventory_ready metadata
+only: source-byte admission and hosted Code/Routes/Database parity remain open.
 
 ## Public domain migration — Phase 1.5 #132
 

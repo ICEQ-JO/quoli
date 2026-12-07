@@ -377,8 +377,6 @@ export function captureProjectContext(
   if (!statusRaw) fail("Unable to inspect checkout status");
   const trackedRaw = gitNulBuffers(root, ["ls-files", "-z"]);
   if (!trackedRaw) fail("Unable to inspect tracked files");
-  const stageRaw = gitNulBuffers(root, ["ls-files", "-s", "-z"]);
-  if (!stageRaw) fail("Unable to inspect tracked files");
 
   const statusTokens: string[] = [];
   for (const b of statusRaw) {
@@ -395,16 +393,21 @@ export function captureProjectContext(
     if (norm.nestedRepo) nestedRepoCandidates.add(norm.path);
     else trackedTokens.push(norm.path);
   }
-  const stageTokens: string[] = [];
-  for (const b of stageRaw) {
-    const s = decodeUtf8Strict(b);
-    if (s === null) fail("Checkout contains a path that cannot be represented safely");
-    stageTokens.push(s);
-  }
-
   const parsedStatus = parseStatus(statusTokens);
   const status = parsedStatus.entries;
   for (const p of parsedStatus.nestedRepo) nestedRepoCandidates.add(p);
+  // Query index provenance only after excluding sensitive/unsafe names.
+  const provenancePaths = [...new Set([...trackedTokens, ...status.keys()])].filter(
+    (path) => validPathShape(path) && !sensitiveName(path) && !redactionChanges(path),
+  );
+  const stageArgs = ["--literal-pathspecs", "ls-files", "-s", "-z", "--", ...provenancePaths];
+  const stageRaw = provenancePaths.length ? gitNulBuffers(root, stageArgs) : [];
+  if (!stageRaw) fail("Unable to inspect tracked files");
+  const stageTokens = stageRaw.map((raw) => {
+    const value = decodeUtf8Strict(raw);
+    if (value === null) fail("Checkout contains a path that cannot be represented safely");
+    return value;
+  });
   const stage = parseStage(stageTokens);
 
   // Mark nested repos / submodule-like tracked entries.
@@ -661,7 +664,7 @@ export function captureProjectContext(
     fail("Checkout changed during capture; retry the publish");
   }
 
-  const stageRaw2 = gitNulBuffers(root, ["ls-files", "-s", "-z"]);
+  const stageRaw2 = provenancePaths.length ? gitNulBuffers(root, stageArgs) : [];
   if (
     !stageRaw2 ||
     stageRaw2.length !== stageRaw.length ||

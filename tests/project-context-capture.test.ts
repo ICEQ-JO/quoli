@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -185,6 +186,8 @@ test("capture sorts by UTF-8 byte order and keeps unicode codepoint length valid
     // 'a' (U+0061) < 'é' (U+00E9, UTF-8 C3 A9) < '☺' (U+263A, UTF-8 E2 98 BA)
     writeFileSync(join(f.root, "é.txt"), "e\n");
     writeFileSync(join(f.root, "b.txt"), "b\n");
+    const quoted = "space ' $(touch canary).txt";
+    writeFileSync(join(f.root, quoted), "synthetic\n");
     git(f.root, ["add", "."]);
     const c = captureProjectContext(f.root);
     const names = c.manifest.files.map((x) => x.path);
@@ -192,6 +195,8 @@ test("capture sorts by UTF-8 byte order and keeps unicode codepoint length valid
     const e = names.indexOf("é.txt");
     assert.ok(b >= 0 && e >= 0);
     assert.ok(b < e); // 'b' (62) < C3
+    assert.ok(names.includes(quoted));
+    assert.equal(existsSync(join(f.root, "canary")), false);
   } finally {
     f.cleanup();
   }
