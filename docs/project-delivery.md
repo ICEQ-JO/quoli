@@ -82,8 +82,9 @@ Synthetic tests exercise restart, redaction, stable replay after commit/response
 loss, malformed/partial responses, source changes, bounded admission, concurrent
 consumers/producers and unrelated/nested checkout rejection. These fake-transport
 tests do not establish receiver idempotency alone; the SQL checks below verify the
-receiver separately against Postgres. No real sessions are uploaded. Native capture activation, background draining,
-source recovery UI and full Supabase/runtime acceptance remain open.
+receiver separately against Postgres. No real sessions are uploaded. Explicit Claude
+hook admission is available through `project setup <repo> --delivery`; periodic idle
+draining, source recovery UI and full Supabase/runtime acceptance remain open.
 
 ## Project receiver (Phase 5 #153)
 
@@ -106,7 +107,8 @@ Accepted batches are atomic. Identical normalized replays (same IDs and same
 redacted content/timestamp/agent) are acknowledged without duplicate rows;
 conflicting event ID or source-sequence reuse is rejected. Client `recorded_at`
 and server `received_at` are stored separately. `last_seen_at` updates only after
-acceptance. No read API, no browser table grants, and no runtime activation.
+acceptance. The receiver adds no read API or browser table grants. Runtime admission
+is the separate opt-in hook integration described above.
 
 Server bounds are conservative canonical limits (1 MiB batch / 512 KiB payload in
 `jsonb::text`) because PostgreSQL JSON formatting can add whitespace over compact
