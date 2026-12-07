@@ -1,9 +1,12 @@
 # Project delivery preview (Phase 3 / Phase 5)
 
 [#152](https://github.com/ICEQ-JO/quoli/issues/152) provides a durable outbox for
-new project events. It does not scan prior history. Capture activation and the
-service receiver remain separate parts of #140; the current project hook does
-not enqueue through this component yet. This is not an end-to-end SaaS claim.
+new project events. It does not scan prior history. [#156](https://github.com/ICEQ-JO/quoli/issues/156)
+adds an explicit `project setup <repo> --delivery` opt-in that admits new Claude hook
+events into this outbox after a valid matching full-project-v1 project binding exists.
+The hook schedules one detached bounded flush after durable admission; if no new events
+occur while offline, run `quoli project flush <repo>` manually or wait for a later event.
+This is not an end-to-end SaaS claim and does not enable periodic/autostart retries.
 
 `quoli project delivery <absolute-repo-path>` prints structured queue status.
 `quoli project flush <absolute-repo-path>` attempts one bounded batch. Neither

@@ -27,6 +27,7 @@ test("project CLI installs, diagnoses and removes hooks without starting legacy 
     assert.equal(result.status, 0, result.stderr);
     const doctor = JSON.parse(result.stdout);
     assert.equal(doctor.installed, true);
+    assert.equal(doctor.mode, "local");
     assert.deepEqual(doctor.errors, []);
     assert.match(doctor.eventEvidence.note, /does not prove/);
     assert.equal(existsSync(join(home, ".claude", "settings.json")), false);

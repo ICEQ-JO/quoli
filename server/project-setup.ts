@@ -10,15 +10,21 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { TARGETS, validateRepo } from "./connect.ts";
 import { home } from "./db.ts";
+import { loadProjectLink, projectLinkFile } from "./project-link.ts";
+
+export type ProjectCaptureMode = "local" | "delivery";
 
 export interface ProjectCapturePolicy {
   version: 1;
   root: string;
   port: number;
+  mode?: ProjectCaptureMode;
+  cli?: { script: string; execArgv: string[] };
 }
 
 export interface ProjectSetupDoctor {
@@ -26,10 +32,21 @@ export interface ProjectSetupDoctor {
   policyFile: string;
   settingsFile: string;
   installed: boolean;
+  mode: ProjectCaptureMode | null;
   policy: ProjectCapturePolicy | null;
   errors: string[];
   hookCommand: string | null;
   eventEvidence: { spoolPresent: false; note: string };
+  delivery?: {
+    connected: boolean;
+    pending?: number;
+    pendingForSource?: number;
+    bytes?: number;
+    gaps?: number;
+    blocked?: boolean;
+    lastError?: string | null;
+    retryAt?: number;
+  };
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -77,11 +94,41 @@ function portNumber(port: unknown): number {
 }
 
 function validPolicy(value: unknown, root: string): value is ProjectCapturePolicy {
-  if (!value || typeof value !== "object") return false;
-  const v = value as ProjectCapturePolicy;
-  return (
-    v.version === 1 && v.root === root && Number.isInteger(v.port) && v.port > 0 && v.port <= 65535
-  );
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.version !== 1 || v.root !== root) return false;
+  if (!Number.isInteger(v.port) || (v.port as number) <= 0 || (v.port as number) > 65535)
+    return false;
+  const mode = v.mode === undefined ? "local" : v.mode;
+  if (mode !== "local" && mode !== "delivery") return false;
+  if (v.mode !== undefined && typeof v.mode !== "string") return false;
+  if (mode === "delivery") {
+    const cli = v.cli;
+    if (!cli || typeof cli !== "object" || Array.isArray(cli)) return false;
+    const c = cli as Record<string, unknown>;
+    if (typeof c.script !== "string" || !isAbsolute(c.script) || c.script.length > 4096)
+      return false;
+    if (!Array.isArray(c.execArgv) || c.execArgv.length > 64) return false;
+    if (c.execArgv.some((x) => typeof x !== "string" || (x as string).length > 4096)) return false;
+  }
+  return true;
+}
+
+export function policyMode(policy: ProjectCapturePolicy | null): ProjectCaptureMode | null {
+  if (!policy) return null;
+  return policy.mode === "delivery" ? "delivery" : "local";
+}
+
+function cliInvocation(): { script: string; execArgv: string[] } {
+  const script = process.argv[1];
+  if (typeof script !== "string" || !script)
+    throw new Error("Cannot determine CLI entry for project capture");
+  const resolved = resolve(script);
+  if (!isAbsolute(resolved)) throw new Error("Cannot determine CLI entry for project capture");
+  return {
+    script: resolved,
+    execArgv: process.execArgv.filter((a): a is string => typeof a === "string"),
+  };
 }
 
 export function loadProjectPolicy(root: string): ProjectCapturePolicy | null {
@@ -293,11 +340,17 @@ function uninstallSettings(file: string): { changed: boolean } {
 
 export function installProjectCapture(
   rootInput: string,
-  opts: { port?: number } = {},
+  opts: { port?: number; delivery?: boolean; cli?: { script: string; execArgv: string[] } } = {},
 ): { root: string; policyFile: string; settingsFile: string; policy: ProjectCapturePolicy } {
   const root = assertProjectRoot(rootInput);
+  if (opts.delivery && !loadProjectLink(root))
+    throw new Error(
+      "No valid project connection for this checkout; link the project before enabling delivery",
+    );
   const port = portNumber(opts.port);
-  const policy: ProjectCapturePolicy = { version: 1, root, port };
+  const policy: ProjectCapturePolicy = opts.delivery
+    ? { version: 1, root, port, mode: "delivery", cli: opts.cli ?? cliInvocation() }
+    : { version: 1, root, port, mode: "local" };
   const pFile = projectPolicyFile(root);
   const sFile = join(root, SETTINGS);
   assertSafeSettingsPath(root);
@@ -333,6 +386,49 @@ export function removeProjectCapture(rootInput: string): { root: string; removed
   return { root, removed: changed || hadPolicy };
 }
 
+function readOutboxStatus(root: string, link: { projectId: string; sourceId: string } | null) {
+  const file = projectLinkFile(root).replace(/\.json$/, ".outbox.db");
+  if (!existsSync(file)) return undefined;
+  try {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const total = db
+        .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS bytes FROM pending")
+        .get() as { n: number; bytes: number } | undefined;
+      const gaps = db.prepare("SELECT gaps FROM capture_status WHERE id=1").get() as
+        | { gaps: number }
+        | undefined;
+      const current = link
+        ? (db
+            .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
+            .get(link.projectId, link.sourceId) as { n: number } | undefined)
+        : undefined;
+      const state = link
+        ? (db
+            .prepare(
+              "SELECT attempts,retry_at,blocked,error FROM delivery WHERE project_id=? AND source_id=?",
+            )
+            .get(link.projectId, link.sourceId) as
+            | { attempts: number; retry_at: number; blocked: number; error: string | null }
+            | undefined)
+        : undefined;
+      return {
+        pending: Number(total?.n ?? 0),
+        pendingForSource: Number(current?.n ?? 0),
+        bytes: Number(total?.bytes ?? 0),
+        gaps: Number(gaps?.gaps ?? 0),
+        blocked: !!state?.blocked,
+        lastError: (state?.error as string | null) ?? null,
+        retryAt: Number(state?.retry_at ?? 0),
+      };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
   const root = assertProjectRoot(rootInput);
   const pFile = projectPolicyFile(root);
@@ -350,6 +446,13 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
   } catch {
     if (existsSync(pFile)) errors.push("policy file is missing or corrupt");
   }
+
+  const mode = policyMode(policy);
+  const link = loadProjectLink(root);
+  if (mode === "delivery" && !link)
+    errors.push("delivery mode requires a valid project connection for this checkout");
+  if (mode === "delivery" && policy?.cli?.script && !existsSync(policy.cli.script))
+    errors.push("delivery mode CLI entry is missing; reinstall project capture");
 
   try {
     const { settings } = readSettings(sFile);
@@ -386,11 +489,15 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
     errors.push(error instanceof Error ? error.message : "Could not read Claude settings");
   }
 
+  const delivery =
+    mode === "delivery" ? { connected: !!link, ...readOutboxStatus(root, link) } : undefined;
+
   return {
     root,
     policyFile: pFile,
     settingsFile: sFile,
     installed,
+    mode,
     policy,
     errors,
     hookCommand,
@@ -398,28 +505,33 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
       spoolPresent: false,
       note: "No event evidence is checked by doctor. A present hook/policy does not prove live capture or cloud delivery.",
     },
+    ...(delivery ? { delivery } : {}),
   };
 }
 
 export async function projectSetupCli(args: string[]): Promise<number> {
   const sub = args[0];
-  const unknown = args.filter((a) => a.startsWith("-") && a !== "--remove");
+  const known = new Set(["--remove", "--delivery"]);
+  const unknown = args.filter((a) => a.startsWith("-") && !known.has(a));
   const positionals = args.filter((a) => !a.startsWith("-"));
   const pathArg = positionals[1];
   const extra = positionals.slice(2);
+  const removeFlag = args.includes("--remove");
+  const delivery = args.includes("--delivery");
+  const remove = sub === "remove" || removeFlag;
   if (
     (sub !== "setup" && sub !== "doctor" && sub !== "remove") ||
     unknown.length > 0 ||
     extra.length > 0 ||
     !pathArg ||
-    (sub !== "setup" && args.includes("--remove"))
+    (sub !== "setup" && (removeFlag || delivery)) ||
+    (removeFlag && delivery)
   ) {
-    console.error("Usage: quoli project setup <path-to-repo> [--remove]");
+    console.error("Usage: quoli project setup <path-to-repo> [--delivery] [--remove]");
     console.error("       quoli project doctor <path-to-repo>");
     console.error("       quoli project remove <path-to-repo>");
     return 1;
   }
-  const remove = sub === "remove" || args.includes("--remove");
   try {
     const root = assertProjectRoot(resolve(pathArg));
     if (sub === "doctor") {
@@ -436,12 +548,14 @@ export async function projectSetupCli(args: string[]): Promise<number> {
       );
       return 0;
     }
-    const out = installProjectCapture(root);
+    const out = installProjectCapture(root, { delivery });
     console.log(`Installed project-only Claude capture for ${root}`);
     console.log(`Policy: ${out.policyFile}`);
     console.log(`Hook: ${out.settingsFile}`);
     console.log(
-      "Hooks are scoped to this checkout only and need an existing local Quoli receiver. Offline buffering and hosted delivery are not enabled yet.",
+      delivery
+        ? "Hooks are scoped to this checkout only. New Claude hook events are durably queued for the linked project; delivery retries need a manual flush or a later event after an idle offline period."
+        : "Hooks are scoped to this checkout only and need an existing local Quoli receiver. Offline buffering and hosted delivery are not enabled.",
     );
     return 0;
   } catch (error) {

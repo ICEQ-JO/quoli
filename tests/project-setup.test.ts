@@ -23,6 +23,7 @@ import {
   projectSetupCli,
   removeProjectCapture,
 } from "../server/project-setup.ts";
+import { linkProject, PROJECT_CONSENT, projectLinkFile } from "../server/project-link.ts";
 import { unseal } from "../server/token.ts";
 
 interface TestHook {
@@ -298,6 +299,62 @@ test("doctor reports config errors and setup rejects malformed settings before m
     writeFileSync(projectPolicyFile(root), "{broken");
     const doc2 = doctorProjectCapture(root);
     assert.ok(doc2.errors.some((e) => e.includes("policy")));
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("project setup --delivery requires a valid binding and records mode", async () => {
+  const homeDir = mk("quoli-home-");
+  const root = initRepo("quoli-delivery-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    assert.throws(() => installProjectCapture(root, { delivery: true }), /No valid project connection/);
+    assert.equal(existsSync(projectPolicyFile(root)), false);
+
+    await linkProject(
+      root,
+      "10000000-0000-4000-8000-000000000001",
+      `qc_${"a".repeat(48)}`,
+      PROJECT_CONSENT,
+      { url: "https://synthetic.test", publishableKey: "public-synthetic" },
+      {
+        fetchImpl: (async () =>
+          Response.json({
+            project_id: "10000000-0000-4000-8000-000000000001",
+            source_id: "20000000-0000-4000-8000-000000000001",
+            project_name: "Synthetic",
+            credential: `qp_${"b".repeat(64)}`,
+          })) as typeof fetch,
+      },
+    );
+
+    const out = installProjectCapture(root, { delivery: true });
+    assert.equal(out.policy.mode, "delivery");
+    assert.equal(typeof out.policy.cli?.script, "string");
+    assert.ok(Array.isArray(out.policy.cli?.execArgv));
+
+    const doc = doctorProjectCapture(root);
+    assert.equal(doc.installed, true);
+    assert.equal(doc.mode, "delivery");
+    assert.deepEqual(doc.errors, []);
+    assert.equal(doc.delivery?.connected, true);
+
+    // corrupt mode fails closed
+    const policy = JSON.parse(readFileSync(projectPolicyFile(root), "utf8"));
+    policy.mode = "upload";
+    writeFileSync(projectPolicyFile(root), JSON.stringify(policy));
+    const bad = doctorProjectCapture(root);
+    assert.ok(bad.errors.some((e) => e.includes("invalid")));
+
+    // remove retains link and queue db absence is fine
+    removeProjectCapture(root);
+    assert.equal(existsSync(projectPolicyFile(root)), false);
+    assert.equal(existsSync(projectLinkFile(root)), true);
   } finally {
     if (prevHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = prevHome;

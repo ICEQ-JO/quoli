@@ -41,7 +41,8 @@ if (
   !process.env.QUOLI_NO_UPDATE_CHECK &&
   cmd !== "sync" &&
   cmd !== "--version" &&
-  cmd !== "-v"
+  cmd !== "-v" &&
+  cmd !== "project"
 ) {
   const latest = await fetch("https://quoli.cc/quoli.json", { signal: AbortSignal.timeout(2000) })
     .then((r) => (r.ok ? r.json() : null))
@@ -126,6 +127,10 @@ async function open() {
 }
 
 if (cmd === "project") {
+  if (rest[0] === "record") {
+    const { projectRecordCli } = await import("./project-capture.ts");
+    process.exit(await projectRecordCli(rest.slice(1)));
+  }
   if (rest[0] === "delivery" || rest[0] === "flush") {
     const { projectDeliveryCli } = await import("./project-outbox.ts");
     process.exit(await projectDeliveryCli(rest));

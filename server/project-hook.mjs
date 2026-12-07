@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Project-only Claude Code hook. Reads a per-project policy file, fails closed on any
-// mismatch, then forwards the redacted+sealed event to the local Quoli ingest.
-// Never prints to stdout (hook decisions) and always exits 0.
-import { execFileSync } from "node:child_process";
+// mismatch. Local mode forwards a redacted+sealed event to the local Quoli ingest.
+// Delivery mode durably admits the event to the project outbox, then schedules one detached
+// flush. Never prints to stdout (hook decisions) and always exits 0.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
@@ -45,6 +46,9 @@ try {
   if (policy?.version !== 1 || typeof policy.root !== "string" || !isAbsolute(policy.root))
     process.exit(0);
   if (!Number.isInteger(policy.port) || policy.port <= 0 || policy.port > 65535) process.exit(0);
+  const mode = policy.mode === undefined ? "local" : policy.mode;
+  if (mode !== "local" && mode !== "delivery") process.exit(0);
+  if (mode === "delivery" && !validCli(policy.cli)) process.exit(0);
   const root = real(policy.root);
   if (!root) process.exit(0);
   // The enrolled root must still be a real git checkout top level.
@@ -66,6 +70,12 @@ try {
   // the same enrolled root.
   if (gitTop(realCwd) !== root) process.exit(0);
 
+  if (mode === "delivery") {
+    const recorded = runRecord(policy, policyFile, body);
+    if (recorded) scheduleFlush(policy);
+    process.exit(0);
+  }
+
   // Bind token to the installation's policy location, not runtime QUOLI_HOME.
   const quoliHome = dirname(dirname(policyFile));
   const token = readToken(join(quoliHome, "token"));
@@ -81,6 +91,47 @@ try {
   // fail closed
 }
 process.exit(0);
+
+function validCli(cli) {
+  return (
+    !!cli &&
+    typeof cli === "object" &&
+    !Array.isArray(cli) &&
+    typeof cli.script === "string" &&
+    isAbsolute(cli.script) &&
+    cli.script.length <= 4096 &&
+    Array.isArray(cli.execArgv) &&
+    cli.execArgv.length <= 64 &&
+    cli.execArgv.every((x) => typeof x === "string" && x.length <= 4096)
+  );
+}
+
+function runRecord(policy, policyFile, body) {
+  try {
+    const r = spawnSync(
+      process.execPath,
+      [...policy.cli.execArgv, policy.cli.script, "project", "record", "--policy", policyFile],
+      { input: body, stdio: ["pipe", "ignore", "ignore"], timeout: 5000, windowsHide: true },
+    );
+    return r.status === 0 && !r.error;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleFlush(policy) {
+  try {
+    const child = spawn(
+      process.execPath,
+      [...policy.cli.execArgv, policy.cli.script, "project", "flush", policy.root],
+      { stdio: "ignore", detached: true, windowsHide: true, timeout: 15000 },
+    );
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // fail closed / silent
+  }
+}
 
 function readBounded(stream, max) {
   return new Promise((resolve) => {
