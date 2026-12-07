@@ -59,22 +59,11 @@ QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs
 Observed (nonsecret):
 
 - `pnpm pack:release` exited 0 (release built).
-- Full harness exited 0 and printed cleanup verified.
-- Gateway ready on loopback ephemeral port (proxy exposes Supabase `/rest/v1/*` to PostgREST; harness RPC assertions use direct PostgREST HTTP).
-- Unsafe-override refusal and raw-secret canary self-tests passed.
-- Project created / setup code minted via gateway (value not logged).
-- Foreign owner denied (500, P0002 `project not found`), anon owner RPC denied (401, 42501 privilege denied).
-- `project link` via copied release ok; replay rejected (500, P0002).
-- `project setup --delivery` ok; generated hook command found.
-- Gateway paused (postgres still running), offline hook invocation completed; queued event verified (stable UUID, seq 1, agent `claude-code`, redacted payload).
-- Manual flush acked and cleared queue; SQL row present exactly once with stable UUID; identical replay acknowledged idempotently (no duplicate row).
-- Source revoked via gateway; revoked direct ingest denied (403, 28000); post-revoke flush blocked (authorization), queue retained; original source row count remained 1.
-- Owner raw/session-list/scoped-session reads returned exact namespaced identity and recorded/received/stored-redacted evidence after packaged admission/flush, including revoked-source history.
-- Foreign/anon read+review RPCs denied with exact status/SQLSTATE (500/P0002, 401/42501). Direct table reads denied (anon 401/42501, authenticated 403/42501).
-- Session-list cursor traversal: 2 pages + terminal null cursor (limit 1, 2 sessions). Session-event cursor traversal: 2 pages + terminal null cursor (limit 2, 3 events). Exact IDs/counts/cursors asserted.
-- Review roundtrip over HTTP: get/finish/get/stale-finish/undo/finish/get passed. Stale mutation was rejected (HTTP connection dropped by PostgREST on SQLSTATE 40001 in this local gateway; SQL contract confirmed `stale review state` / 40001 and no state mutation). New accepted evidence invalidated review; idempotent replay did not dirty reviewed state.
-- Final JSON report: `"ok": true` with asserted counts/IDs/terminal-pagination flags; cleanup verified (owned resources removed).
-- Deliberate `QUOLI_GWCHECK_FAIL_AFTER=start-postgres` run exited nonzero (`deliberate fail-after:start-postgres`), no cleanup error/leftover lines, and no `quoli.gwcheck.run` Docker resources remained.
+- `QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs` exited nonzero (`deliberate fail-after:start-postgres`), no cleanup error/leftover lines, and no `quoli.gwcheck.run` Docker resources remained.
+- Full harness exited nonzero (cleanup verified) after diagnosing a gateway blocker during the new #170 review-state roundtrip.
+- Passing before blocker: gateway ready on loopback proxy; unsafe-override/canary self-tests; owner create/start over HTTP; foreign/anon owner RPC denials (500/P0002, 401/42501); copied-release `project link`; replay rejected (500/P0002); copied-release `project setup --delivery`; paused-gateway hook capture; queued redacted event (stable UUID, seq 1, `claude-code`); manual flush ack/clear; SQL row present once; idempotent HTTP replay; revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1.
+- Passing before blocker (#170): owner `project_read_events`/`project_list_sessions`/`project_read_session_events` returned exact namespaced identity and recorded/received/stored-redacted evidence after packaged admission/flush, including revoked-source history. Foreign/anon read+review RPCs denied with exact status/SQLSTATE (500/P0002, 401/42501). Direct table reads denied (anon 401/42501, authenticated 403/42501). Session-list cursor traversal (limit 1, 2 sessions) and session-event cursor traversal (limit 2, 3 events) passed with exact IDs/counts/cursors and terminal null cursors.
+- Blocker: `project_session_review_finish` stale-state rejection (expected 40001 `stale review state`) did not return an HTTP error; the request timed out (`http timeout POST /rpc/project_session_review_finish`) while PostgREST stayed running (`exit=0 oom=false`). The harness fails honestly with bounded container status/log diagnostics and does not treat this as pass evidence. Stale-evidence/stale-undo HTTP assertions and the full roundtrip remain blocked behind this gateway behavior; no product SQL was changed.
 
 Pinned images:
 
@@ -100,8 +89,7 @@ The real client calls Supabase-style `/rest/v1/rpc/*` paths. The harness keeps t
 - **No production PostgREST/Supabase hardening proof.** TLS, external network policy, rate limits, managed secrets, backups, observability, and multi-tenant operations are out of scope.
 - **Postgres image is `15-alpine` (floating minor within 15).** PostgREST is pinned to `v12.2.12`.
 - **Cursor traversal is bounded/synthetic.** The harness proves keyset/cursor mechanics with small limits (1/2) and a few synthetic sessions/events; it does not prove large-volume paging, real concurrent mutation behavior, or browser-session refresh behavior.
-- **Review-state evidence is synthetic.** Finish/undo/reopen behavior is verified through real HTTP RPCs against the disposable gateway, not through a hosted UI or real private sessions.
-- **Stale-review HTTP shape is local-gateway evidence.** In this disposable PostgREST gateway the stale review finish returned a dropped HTTP connection while the SQL contract raised `stale review state` (40001) and left state unchanged; the harness asserts rejection/no-mutation via SQL in that case. Managed Supabase/PostgREST error-shape behavior is not claimed.
+- **Review-state evidence is synthetic and currently blocked.** The harness exercises read/list/cursor and initial review get/finish/get over real HTTP, but the stale-review rejection path timed out on the local PostgREST gateway instead of returning 40001. The harness fails honestly with diagnostics; it does not assert SQL fallback or claim managed Supabase/PostgREST behavior.
 
 ## Safety / diagnostics
 

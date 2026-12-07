@@ -180,6 +180,9 @@ function jwt(sub, role = "authenticated", extra = {}) {
   return `${header}.${payload}.${sig}`;
 }
 async function httpJson(url, { method = "GET", headers = {}, body, timeout = 15_000 } = {}) {
+  // Node fetch keep-alive exhausted PostgREST's default DB pool in this many-request harness
+  // (reproduced: a later RPC hung at 15s while direct psql succeeded). Use one-shot
+  // connections so each request releases its server-side slot; transport errors fail the check.
   const data = body === undefined ? undefined : JSON.stringify(body);
   const u = new URL(url);
   return await new Promise((resolve, reject) => {
@@ -207,36 +210,6 @@ async function httpJson(url, { method = "GET", headers = {}, body, timeout = 15_
     req.end();
   });
 }
-async function curlJson(url, { method = "GET", headers = {}, body, timeout = 15 } = {}) {
-  const args = [
-    "-s",
-    "-w",
-    "\n__HTTP_STATUS__%{http_code}__",
-    "-X",
-    method,
-    "--max-time",
-    String(timeout),
-  ];
-  for (const [k, v] of Object.entries(headers)) args.push("-H", `${k}: ${v}`);
-  if (body !== undefined) args.push("-d", "@-");
-  args.push(url);
-  const res = await runAsync("curl", args, {
-    input: body === undefined ? undefined : JSON.stringify(body),
-    timeout: (timeout + 5) * 1000,
-  });
-  if (res.error) throw res.error;
-  const out = String(res.stdout || "");
-  const m = out.match(/\n__HTTP_STATUS__(\d+)__$/);
-  const status = m ? Number(m[1]) : 0;
-  const text = m ? out.slice(0, m.index) : out;
-  let json = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    json = null;
-  }
-  return { status, text, json, headers: {} };
-}
 function authHeaders(token) {
   return {
     "Content-Type": "application/json",
@@ -249,6 +222,28 @@ function anonHeaders() {
 }
 function ownerToken(owner = ownerA) {
   return jwt(owner, "authenticated");
+}
+async function rpcOrDiagnose(name, url, headers, body) {
+  try {
+    return await httpJson(url, { method: "POST", headers, body });
+  } catch (err) {
+    const status = dockerMaybe(
+      [
+        "inspect",
+        "--format",
+        "{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}",
+        apiName,
+      ],
+      { timeout: 10_000 },
+    );
+    const logs = dockerMaybe(["logs", "--tail", "40", apiName], { timeout: 10_000 });
+    const diag = safe(
+      `${String(status.stdout || "").trim()} | ${String(logs.stdout || "").trim()} ${String(logs.stderr || "").trim()}`.trim(),
+    ).slice(0, 1200);
+    throw new Error(
+      `${name} transport failed: ${safe(err instanceof Error ? err.message : err)}; postgrest=${diag}`,
+    );
+  }
 }
 
 async function waitForPg() {
@@ -714,8 +709,6 @@ async function main() {
         `PGRST_JWT_SECRET=${jwtSecret}`,
         "-e",
         "PGRST_SERVER_PORT=3000",
-        "-e",
-        "PGRST_DB_POOL=30",
         PGRST_IMAGE,
       ],
       { timeout: 120_000 },
@@ -727,8 +720,7 @@ async function main() {
     const proxy = await startRestProxy(postgrestDirectPort);
     proxyServer = proxy.server;
     report.resources.proxyPort = proxy.port;
-    const proxyBase = `http://127.0.0.1:${proxy.port}`;
-    let base = `http://127.0.0.1:${postgrestDirectPort}`; // direct PostgREST for harness HTTP calls
+    const base = `http://127.0.0.1:${proxy.port}`;
     await waitForPostgrest(base);
     log(`gateway ready on loopback port ${proxy.port} (proxy -> postgrest ${postgrestDirectPort})`);
     // --- owner create/start via real gateway HTTP ---
@@ -795,7 +787,7 @@ async function main() {
       ...process.env,
       HOME: homeDir,
       QUOLI_HOME: quoliHome,
-      QUOLI_PROJECT_SERVICE_URL: proxyBase,
+      QUOLI_PROJECT_SERVICE_URL: base,
       QUOLI_PROJECT_PUBLISHABLE_KEY: anonKey,
       QUOLI_NO_UPDATE_CHECK: "1",
     };
@@ -827,7 +819,7 @@ async function main() {
     assert.equal(binding.root, root);
     assert.match(binding.sourceId, /^[0-9a-f-]{36}$/);
     assert.match(binding.credential, /^qp_[0-9a-f]{64}$/);
-    assert.equal(binding.service.url, proxyBase);
+    assert.equal(binding.service.url, base);
     assert.equal(binding.service.publishableKey, anonKey);
     const sourceId = binding.sourceId;
 
@@ -1232,13 +1224,10 @@ async function main() {
     mark("deny-read-review");
     const deny = async (name, path, tokenHeader, body, expectedStatus, expectedCode) => {
       const res = await httpJson(`${base}${path}`, { method: "POST", headers: tokenHeader, body });
-      assert.equal(
-        res.status,
-        expectedStatus,
-        `${name} status ${res.status} ${JSON.stringify(res.json)}`,
-      );
-      assert.equal(res.json?.code, expectedCode, `${name} SQLSTATE ${JSON.stringify(res.json)}`);
-      assertNoSecrets(JSON.stringify(res.json ?? res.text), name);
+      const raw = JSON.stringify(res.json ?? res.text);
+      assertNoSecrets(raw, name);
+      assert.equal(res.status, expectedStatus, `${name} status ${res.status} ${safe(raw)}`);
+      assert.equal(res.json?.code, expectedCode, `${name} SQLSTATE ${safe(raw)}`);
       return res;
     };
     const ownerAHeaders = authHeaders(ownerToken(ownerA));
@@ -1546,7 +1535,7 @@ async function main() {
     assert.equal(evPage2.json.next_cursor, null); // terminal page
     log("session event cursor traversal verified (2 pages, terminal null cursor)");
 
-    // Review state roundtrip: get -> finish -> get -> stale finish -> undo -> get -> finish again
+    // Review state roundtrip: get -> finish -> get -> stale finish/undo/evidence -> undo -> finish
     mark("review-roundtrip");
     const reviewBase = {
       p_project_id: project2,
@@ -1554,11 +1543,13 @@ async function main() {
       p_agent: agent,
       p_session_id: sCursor,
     };
-    const get0 = await curlJson(`${base}/rpc/project_session_review_get`, {
-      method: "POST",
-      headers: ownerAHeaders,
-      body: reviewBase,
-    });
+    const get0 = await rpcOrDiagnose(
+      "review_get",
+      `${base}/rpc/project_session_review_get`,
+      ownerAHeaders,
+      reviewBase,
+    );
+    assertNoSecrets(JSON.stringify(get0.json ?? get0.text), "review_get initial");
     assert.equal(get0.status, 200);
     assert.deepEqual(get0.json, {
       schema_version: 1,
@@ -1575,16 +1566,18 @@ async function main() {
       is_reviewed: false,
     });
 
-    const finish1 = await curlJson(`${base}/rpc/project_session_review_finish`, {
-      method: "POST",
-      headers: ownerAHeaders,
-      body: {
+    const finish1 = await rpcOrDiagnose(
+      "review_finish",
+      `${base}/rpc/project_session_review_finish`,
+      ownerAHeaders,
+      {
         ...reviewBase,
         p_expected_state_version: 0,
         p_expected_event_count: 3,
         p_expected_max_source_sequence: 3,
       },
-    });
+    );
+    assertNoSecrets(JSON.stringify(finish1.json ?? finish1.text), "review_finish initial");
     assert.equal(finish1.status, 200);
     assert.equal(finish1.json?.state_version, 1);
     assert.equal(finish1.json?.is_reviewed, true);
@@ -1592,72 +1585,110 @@ async function main() {
     assert.equal(finish1.json?.reviewed_max_source_sequence, 3);
     assert.equal(typeof finish1.json?.reviewed_at, "string");
 
-    const get1 = await curlJson(`${base}/rpc/project_session_review_get`, {
-      method: "POST",
-      headers: ownerAHeaders,
-      body: reviewBase,
-    });
+    const get1 = await rpcOrDiagnose(
+      "review_get after finish",
+      `${base}/rpc/project_session_review_get`,
+      ownerAHeaders,
+      reviewBase,
+    );
+    assertNoSecrets(JSON.stringify(get1.json ?? get1.text), "review_get after finish");
     assert.equal(get1.status, 200);
     assert.deepEqual(get1.json, { ...finish1.json });
 
-    // stale mutation (wrong expected state version)
-    const stale = await curlJson(`${base}/rpc/project_session_review_finish`, {
-      method: "POST",
-      headers: ownerAHeaders,
-      body: {
+    // stale state finish (wrong expected state version) must be rejected over HTTP
+    const staleState = await rpcOrDiagnose(
+      "stale state finish",
+      `${base}/rpc/project_session_review_finish`,
+      ownerAHeaders,
+      {
         ...reviewBase,
         p_expected_state_version: 0,
         p_expected_event_count: 3,
         p_expected_max_source_sequence: 3,
       },
-    });
-    if (stale.status === 500) {
-      assert.equal(stale.json?.code, "40001");
-      assert.equal(stale.json?.message, "stale review state");
-      log("stale finish rejected over HTTP (500/40001)");
-    } else {
-      // PostgREST may drop the connection on this SQLSTATE; confirm rejection via SQL contract.
-      assert.notEqual(stale.status, 200, "stale finish must not succeed");
-      const staleSql = run(
-        "docker",
-        [
-          "exec",
-          "-i",
-          pgName,
-          "psql",
-          "-U",
-          "postgres",
-          "-d",
-          "quoli_test",
-          "-v",
-          "ON_ERROR_STOP=0",
-          "-At",
-        ],
-        {
-          input: `begin; set local role authenticated; set local "request.jwt.claims"='{"sub":"${ownerA}","role":"authenticated"}'; select public.project_session_review_finish('${project2}'::uuid,'${source2}'::uuid,'${agent}','${sCursor}',0,3,3); rollback;`,
-          timeout: 30_000,
-        },
-      );
-      const staleMsg = safe(`${staleSql.stdout || ""}\n${staleSql.stderr || ""}`);
-      assert.match(staleMsg, /stale review state/);
-      if (stale.status === 0) {
-        // Restart PostgREST if the error response crashed the gateway.
-        mark("restart-postgrest-after-stale");
-        docker(["restart", apiName], { timeout: 30_000 });
-        const restartedPort = await postgrestPort();
-        base = `http://127.0.0.1:${restartedPort}`;
-        await waitForPostgrest(base);
-      }
-      log(
-        `stale finish HTTP returned ${stale.status}; SQL contract confirms 40001 stale review state`,
-      );
-    }
+    );
+    const staleStateRaw = JSON.stringify(staleState.json ?? staleState.text);
+    assertNoSecrets(staleStateRaw, "stale state finish");
+    assert.equal(
+      staleState.status,
+      500,
+      `stale state finish status ${staleState.status} ${safe(staleStateRaw)}`,
+    );
+    assert.equal(
+      staleState.json?.code,
+      "40001",
+      `stale state finish SQLSTATE ${safe(staleStateRaw)}`,
+    );
+    assert.equal(staleState.json?.message, "stale review state");
 
-    const undo1 = await curlJson(`${base}/rpc/project_session_review_undo`, {
-      method: "POST",
-      headers: ownerAHeaders,
-      body: { ...reviewBase, p_expected_state_version: 1 },
-    });
+    // stale evidence finish (wrong expected evidence revision) must be rejected over HTTP
+    const staleEvidence = await rpcOrDiagnose(
+      "stale evidence finish",
+      `${base}/rpc/project_session_review_finish`,
+      ownerAHeaders,
+      {
+        ...reviewBase,
+        p_expected_state_version: 1,
+        p_expected_event_count: 2,
+        p_expected_max_source_sequence: 3,
+      },
+    );
+    const staleEvidenceRaw = JSON.stringify(staleEvidence.json ?? staleEvidence.text);
+    assertNoSecrets(staleEvidenceRaw, "stale evidence finish");
+    assert.equal(
+      staleEvidence.status,
+      500,
+      `stale evidence finish status ${staleEvidence.status} ${safe(staleEvidenceRaw)}`,
+    );
+    assert.equal(
+      staleEvidence.json?.code,
+      "40001",
+      `stale evidence finish SQLSTATE ${safe(staleEvidenceRaw)}`,
+    );
+    assert.equal(staleEvidence.json?.message, "stale evidence revision");
+
+    // stale undo (wrong expected state version) must be rejected over HTTP
+    const staleUndo = await rpcOrDiagnose(
+      "stale undo",
+      `${base}/rpc/project_session_review_undo`,
+      ownerAHeaders,
+      {
+        ...reviewBase,
+        p_expected_state_version: 0,
+      },
+    );
+    const staleUndoRaw = JSON.stringify(staleUndo.json ?? staleUndo.text);
+    assertNoSecrets(staleUndoRaw, "stale undo");
+    assert.equal(
+      staleUndo.status,
+      500,
+      `stale undo status ${staleUndo.status} ${safe(staleUndoRaw)}`,
+    );
+    assert.equal(staleUndo.json?.code, "40001", `stale undo SQLSTATE ${safe(staleUndoRaw)}`);
+    assert.equal(staleUndo.json?.message, "stale review state");
+
+    const afterStale = await rpcOrDiagnose(
+      "review_get after stale",
+      `${base}/rpc/project_session_review_get`,
+      ownerAHeaders,
+      reviewBase,
+    );
+    assertNoSecrets(JSON.stringify(afterStale.json ?? afterStale.text), "review_get after stale");
+    assert.equal(afterStale.status, 200);
+    assert.deepEqual(
+      afterStale.json,
+      { ...finish1.json },
+      "stale mutations must not change review state",
+    );
+    log("stale state/evidence finish + stale undo rejected over HTTP (40001); snapshot unchanged");
+
+    const undo1 = await rpcOrDiagnose(
+      "review_undo",
+      `${base}/rpc/project_session_review_undo`,
+      ownerAHeaders,
+      { ...reviewBase, p_expected_state_version: 1 },
+    );
+    assertNoSecrets(JSON.stringify(undo1.json ?? undo1.text), "review_undo");
     assert.equal(undo1.status, 200);
     assert.equal(undo1.json?.state_version, 2);
     assert.equal(undo1.json?.is_reviewed, false);
@@ -1665,20 +1696,22 @@ async function main() {
     assert.equal(undo1.json?.reviewed_max_source_sequence, null);
     assert.equal(undo1.json?.reviewed_at, null);
 
-    const finish2 = await curlJson(`${base}/rpc/project_session_review_finish`, {
-      method: "POST",
-      headers: ownerAHeaders,
-      body: {
+    const finish2 = await rpcOrDiagnose(
+      "review_finish after undo",
+      `${base}/rpc/project_session_review_finish`,
+      ownerAHeaders,
+      {
         ...reviewBase,
         p_expected_state_version: 2,
         p_expected_event_count: 3,
         p_expected_max_source_sequence: 3,
       },
-    });
+    );
+    assertNoSecrets(JSON.stringify(finish2.json ?? finish2.text), "review_finish after undo");
     assert.equal(finish2.status, 200);
     assert.equal(finish2.json?.state_version, 3);
     assert.equal(finish2.json?.is_reviewed, true);
-    log("review finish/get/undo roundtrip + stale version rejection verified");
+    log("review finish/get/undo roundtrip + stale rejections verified over HTTP");
 
     // New accepted evidence invalidates review; idempotent replay does not dirty it.
     mark("review-invalidation-replay");
@@ -1697,7 +1730,7 @@ async function main() {
     assert.equal(ingestNew.status, 200);
     assert.deepEqual(ingestNew.json?.acknowledged, [e5]);
 
-    const getAfterAppend = await curlJson(`${base}/rpc/project_session_review_get`, {
+    const getAfterAppend = await httpJson(`${base}/rpc/project_session_review_get`, {
       method: "POST",
       headers: ownerAHeaders,
       body: reviewBase,
@@ -1709,7 +1742,7 @@ async function main() {
     assert.equal(getAfterAppend.json?.state_version, 3); // decision preserved but stale relative to evidence
 
     // finish at new revision
-    const finish3 = await curlJson(`${base}/rpc/project_session_review_finish`, {
+    const finish3 = await httpJson(`${base}/rpc/project_session_review_finish`, {
       method: "POST",
       headers: ownerAHeaders,
       body: {
@@ -1736,7 +1769,7 @@ async function main() {
     });
     assert.equal(replaySame.status, 200);
     assert.deepEqual(replaySame.json?.acknowledged, [e5]);
-    const getAfterReplay = await curlJson(`${base}/rpc/project_session_review_get`, {
+    const getAfterReplay = await httpJson(`${base}/rpc/project_session_review_get`, {
       method: "POST",
       headers: ownerAHeaders,
       body: reviewBase,
