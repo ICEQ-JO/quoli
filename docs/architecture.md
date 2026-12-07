@@ -391,7 +391,18 @@ and `project flush` CLI commands expose status and one bounded attempt. See
 contract. Synthetic tests cover restart, response loss, malformed replies,
 revocation, source changes and concurrent consumers; a packaged CLI smoke drains
 one synthetic event. Capture does not feed this queue automatically yet. Receiver
-idempotency, native activation and hosted evidence readiness remain #140/#153 gates.
+idempotency is now checked separately by the #153 SQL receiver suite below;
+native activation and hosted evidence readiness remain #140 gates.
+
+The additive #153 receiver migration provides a credential-authorized, source-bound
+append RPC with no direct browser table access or read API. It validates all batch
+fields and explicit timestamp zones, redacts before persistence, serializes with
+source revocation on the project row, and acknowledges identical normalized replays
+without overwriting evidence. Client recorded time and server receipt time remain
+distinct. Coordinator validation passed 97 SQL assertions plus concurrent duplicate,
+conflict and both revoke ordering checks on disposable local Postgres. Independent
+malformed-input probes also passed. This is not a deployed migration or a full
+Supabase/PostgREST integration result; capture activation/read APIs remain open.
 
 ## Public domain migration — Phase 1.5 #132
 

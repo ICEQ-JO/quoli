@@ -78,16 +78,16 @@ schema/input. Credentials authorize writes, never cross-project reads.
 Synthetic tests exercise restart, redaction, stable replay after commit/response
 loss, malformed/partial responses, source changes, bounded admission, concurrent
 consumers/producers and unrelated/nested checkout rejection. These fake-transport
-tests do not establish receiver idempotency; #153 must verify it against Postgres.
-No real sessions are uploaded. Native capture activation, background draining,
+tests do not establish receiver idempotency alone; the SQL checks below verify the
+receiver separately against Postgres. No real sessions are uploaded. Native capture activation, background draining,
 source recovery UI and full Supabase/runtime acceptance remain open.
 
-## #153 receiver (SQL, not wired to runtime)
+## Project receiver (Phase 5 #153)
 
 `supabase/migrations/20261207100000_project_ingest.sql` adds `public.project_ingest`,
 an additive RPC for source-scoped batch append. It exists in the migration but is
-not deployed or full-stack verified. PostgREST wiring is not a separate invented
-product feature, though real gateway/auth behavior remains unverified.
+not deployed or verified against the complete Supabase stack. The real PostgREST
+gateway and authentication behavior remain unverified.
 
 The function validates an active matching project/source/hashed `qp_` credential
 (28000 on auth failure), enforces schema/shape/bounds and rejects transcript pointer
@@ -111,3 +111,8 @@ client JSON; valid compact max-size client batches must not be rejected by that
 formatting difference. `scripts/test-project-ingest.sh` verifies the migration on a
 disposable local Postgres/pgTAP container (including bounded-lock two-session races)
 but not the full hosted Supabase stack, PostgREST, or end-to-end runtime delivery.
+
+Coordinator review reran all 97 SQL assertions and the harness failure canaries,
+concurrent identical/conflicting delivery, and both ingest/revoke lock orders.
+Independent malformed-input probes now reject missing schema versions, missing
+required payload fields and timezone-free timestamps without storing any records.

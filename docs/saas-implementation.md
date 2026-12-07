@@ -15,7 +15,7 @@ it does not declare the proposed SaaS shipped.
 | [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | Supporting preview returned; coordinator UI/runtime review pending |
 | [#140](https://github.com/ICEQ-JO/quoli/issues/140) | Durable ingest and offline outbox | Depends on setup/grants |
 | [#152](https://github.com/ICEQ-JO/quoli/issues/152) | Local durable outbox (part of #140) | [Queue component](project-delivery.md): 354 tests and packaged synthetic flush passed; native activation separate |
-| [#153](https://github.com/ICEQ-JO/quoli/issues/153) | Scoped idempotent ingest (part of #140) | Supporting-agent implementation next |
+| [#153](https://github.com/ICEQ-JO/quoli/issues/153) | Scoped idempotent ingest (part of #140) | Reviewed receiver: 97 SQL checks, duplicate/conflict/revoke races and boundary probes passed locally |
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
