@@ -84,6 +84,13 @@ The real client calls Supabase-style `/rest/v1/rpc/*` paths. The harness keeps t
 
 ## Limits / not verified
 
+Coordinator validation on Node 24.16 reran the final committed harness, syntax and
+Biome checks. The full copied-package HTTP grant/capture/offline/replay/revocation
+flow passed, including verified cleanup. A separate deliberate failure after
+Postgres creation exited nonzero without cleanup errors or retained run-labelled
+resources. This is local PostgREST evidence with synthetic auth, not managed
+Supabase Auth or real Claude runtime proof.
+
 - **Synthetic JWT/auth schema, not full Supabase Auth.** The bootstrap creates only minimal `auth.users`/`auth.uid()` and local roles. It does not provide Supabase Auth API, sessions, refresh tokens, providers, RLS policies beyond what migrations define, Storage, Realtime, or managed Supabase behavior.
 - **No hosted service/deploy.** Everything runs on disposable local containers and loopback HTTP.
 - **Real Claude/session UI/read API still unverified.** The hook payload is synthetic; no real Claude Code runtime, no real user session, and no project read UI/API path is exercised.

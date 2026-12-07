@@ -434,6 +434,15 @@ checks on disposable Postgres. Receipt-time cursors are not lossless sync
 watermarks: refresh must traverse from the newest page and deduplicate stable IDs.
 Session projection, browser review and managed Supabase verification remain open.
 
+Phase 3/5 [#160](https://github.com/ICEQ-JO/quoli/issues/160) adds the
+[disposable gateway check](project-gateway-check.md). Coordinator validation on
+Node24 passed the copied release's actual HTTP grant/link/setup/capture/offline
+flush, idempotent replay and revoked-write rejection through PostgREST v12.2.12
+and Postgres15. Credential leak, foreign/anonymous authority and cleanup canaries
+are checked with synthetic JWT identities. This closes the fake-transport gap for
+that local path; it does not verify Supabase Auth, owner-read HTTP, real Claude
+or a deployed service. No production data or migration was used.
+
 ## Public domain migration — Phase 1.5 #132
 
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads

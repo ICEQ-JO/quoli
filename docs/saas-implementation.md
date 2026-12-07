@@ -18,9 +18,10 @@ it does not declare the proposed SaaS shipped.
 | [#153](https://github.com/ICEQ-JO/quoli/issues/153) | Scoped idempotent ingest (part of #140) | Reviewed receiver: 97 SQL checks, duplicate/conflict/revoke races and boundary probes passed locally |
 | [#156](https://github.com/ICEQ-JO/quoli/issues/156) | Project hook admission to durable queue (part of #140) | PR #158: 370 tests, 19 targeted checks and Node24 packaged offline/ack smoke passed; explicit opt-in only |
 | [#161](https://github.com/ICEQ-JO/quoli/issues/161) | Foreground idle delivery runner (part of #140) | 376 tests and positive copied-package idle retry/lifetime checks passed on Node24; explicit foreground command, no managed background service |
-| [#160](https://github.com/ICEQ-JO/quoli/issues/160) | Packaged real-gateway acceptance (part of #140) | Worker implementation returned; primary requested stricter secret assertions and resource cleanup before integration |
+| [#160](https://github.com/ICEQ-JO/quoli/issues/160) | Packaged real-gateway acceptance (part of #140) | Reviewed Node24 copied-package HTTP capture/offline/replay/revocation passed against disposable PostgREST; cleanup/secret canaries passed; full Supabase Auth remains unverified |
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
 | [#159](https://github.com/ICEQ-JO/quoli/issues/159) | Bounded owner-only evidence reads (part of #141) | Reviewed: 70 SQL checks, failure canaries and concurrent append/fresh traversal passed on disposable Postgres; hosted session projection/UI remains |
+| [#164](https://github.com/ICEQ-JO/quoli/issues/164) | Stored session index and scoped reads (part of #141) | Supporting implementation in progress; namespaced identity, rebuildable projection and bounded owner queries required |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
 | [#144](https://github.com/ICEQ-JO/quoli/issues/144) | Analytics and durable user state | Depends on review/lenses |
