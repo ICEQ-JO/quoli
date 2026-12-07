@@ -1,0 +1,917 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+// Synthetic disposable-local gateway check. No real project data, no external API calls.
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const RELEASE = join(ROOT, "release");
+const MIGRATIONS = [
+  join(ROOT, "supabase/migrations/20261207090000_project_connections.sql"),
+  join(ROOT, "supabase/migrations/20261207100000_project_ingest.sql"),
+];
+const BOOTSTRAP = join(ROOT, "supabase/tests/fixtures/project_gateway_bootstrap.sql");
+const PGRST_IMAGE = "postgrest/postgrest:v12.2.12"; // pinned; v12 config/JWT docs cited in docs/project-gateway-check.md
+const PG_IMAGE = "postgres:15-alpine"; // Postgres 15 as required
+
+for (const name of [
+  "QUOLI_PG_CONTAINER",
+  "QUOLI_PGRST_CONTAINER",
+  "QUOLI_GATEWAY_NETWORK",
+  "QUOLI_TEST_DB",
+  "QUOLI_GATEWAY_PORT",
+]) {
+  if (process.env[name])
+    die(`refusing unsafe override ${name}; this harness creates its own disposable resources`);
+}
+
+for (const file of [join(RELEASE, "server/cli.mjs"), ...MIGRATIONS, BOOTSTRAP]) {
+  if (!existsSync(file)) die(`missing required file: ${file}`);
+}
+
+const runId = `quoli-gwcheck-${Date.now().toString(36)}-${process.pid}-${randomBytes(3).toString("hex")}`;
+const net = `${runId}-net`;
+const pgName = `${runId}-pg`;
+const apiName = `${runId}-api`;
+const pgPassword = randomBytes(18).toString("hex");
+const jwtSecret = randomBytes(32).toString("hex"); // >=32 chars per PostgREST jwt-secret
+const anonKey = "synthetic-public-anon-key";
+const ownerA = "00000000-0000-4000-8000-0000000000a1";
+const ownerB = "00000000-0000-4000-8000-0000000000b2";
+const temp = mkdtempSync(join(tmpdir(), "quoli-gateway-check-"));
+const created = { net: false, pg: false, api: false };
+let cleaned = false;
+let lastPhase = "init";
+let proxyServer = null;
+
+function die(msg) {
+  console.error(`gateway-check: ${msg}`);
+  process.exit(1);
+}
+function mark(phase) {
+  lastPhase = phase;
+}
+function safe(s) {
+  // Never print secrets/tokens/codes.
+  return String(s)
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/g, "Bearer [redacted]")
+    .replace(/\bqp_[0-9a-f]{64}\b/g, "[redacted-qp]")
+    .replace(/\bqc_[0-9a-f]{48}\b/g, "[redacted-qc]")
+    .replace(/\beyJ[A-Za-z0-9._-]+\b/g, "[redacted-jwt]");
+}
+function log(msg) {
+  console.log(safe(msg));
+}
+function run(cmd, args, opts = {}) {
+  const res = spawnSync(cmd, args, {
+    encoding: "utf8",
+    timeout: opts.timeout ?? 30_000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: opts.env ?? process.env,
+    cwd: opts.cwd,
+    input: opts.input,
+  });
+  if (res.error) throw res.error;
+  return res;
+}
+function runAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: opts.env ?? process.env,
+      cwd: opts.cwd,
+      timeout: opts.timeout ?? 30_000,
+    });
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+    if (opts.input != null) child.stdin.end(opts.input);
+    else child.stdin.end();
+  });
+}
+function must(cmd, args, opts = {}) {
+  const res = run(cmd, args, opts);
+  if (res.status !== 0) {
+    const detail = safe(`${res.stderr || ""}\n${res.stdout || ""}`.trim()).slice(0, 600);
+    throw new Error(`${cmd} ${args[0] ?? ""} failed (${res.status}): ${detail}`);
+  }
+  return res;
+}
+function docker(args, opts = {}) {
+  return must("docker", args, { timeout: 60_000, ...opts });
+}
+function psql(sql, opts = {}) {
+  return docker(
+    [
+      "exec",
+      "-i",
+      pgName,
+      "psql",
+      "-U",
+      "postgres",
+      "-d",
+      "quoli_test",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-At",
+      "-c",
+      sql,
+    ],
+    opts,
+  ).stdout.trim();
+}
+function psqlFile(file) {
+  const sql = readFileSync(file, "utf8");
+  const res = run(
+    "docker",
+    ["exec", "-i", pgName, "psql", "-U", "postgres", "-d", "quoli_test", "-v", "ON_ERROR_STOP=1"],
+    {
+      input: sql,
+      timeout: 60_000,
+    },
+  );
+  if (res.error) throw res.error;
+  if (res.status !== 0)
+    throw new Error(
+      `psql file ${basename(file)} failed: ${safe(res.stderr || res.stdout).slice(0, 500)}`,
+    );
+}
+
+function b64url(buf) {
+  return Buffer.from(buf).toString("base64url");
+}
+function jwt(sub, role = "authenticated", extra = {}) {
+  const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const now = Math.floor(Date.now() / 1000);
+  const payload = b64url(
+    JSON.stringify({ role, sub, aud: "authenticated", iat: now, exp: now + 3600, ...extra }),
+  );
+  const sig = b64url(createHmac("sha256", jwtSecret).update(`${header}.${payload}`).digest());
+  return `${header}.${payload}.${sig}`;
+}
+async function httpJson(url, { method = "GET", headers = {}, body, timeout = 15_000 } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(timeout),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, text, json, headers: res.headers };
+}
+function authHeaders(token) {
+  return {
+    "Content-Type": "application/json",
+    apikey: anonKey,
+    Authorization: `Bearer ${token}`,
+  };
+}
+function anonHeaders() {
+  return { "Content-Type": "application/json", apikey: anonKey };
+}
+function ownerToken(owner = ownerA) {
+  return jwt(owner, "authenticated");
+}
+
+async function waitForPg() {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const res = run(
+      "docker",
+      ["exec", pgName, "pg_isready", "-U", "postgres", "-d", "quoli_test"],
+      { timeout: 5_000 },
+    );
+    if (res.status === 0) return;
+    await delay(300);
+  }
+  throw new Error("Postgres did not become ready");
+}
+
+async function postgrestPort() {
+  const out = docker(["port", apiName, "3000/tcp"], { timeout: 10_000 }).stdout.trim();
+  // e.g. 127.0.0.1:49123 or 0.0.0.0:... but we bound 127.0.0.1::
+  const m = out.match(/127\.0\.0\.1:(\d+)/);
+  if (!m) throw new Error(`could not determine loopback PostgREST port: ${safe(out)}`);
+  return Number(m[1]);
+}
+
+async function waitForPostgrest(base) {
+  const deadline = Date.now() + 30_000;
+  let last = "";
+  while (Date.now() < deadline) {
+    try {
+      const res = await httpJson(`${base}/`, { headers: { apikey: anonKey }, timeout: 3_000 });
+      if (res.status === 200) return;
+      last = `status ${res.status}`;
+    } catch (err) {
+      last = err instanceof Error ? err.name : "error";
+    }
+    await delay(300);
+  }
+  throw new Error(`PostgREST did not become ready (${last})`);
+}
+
+function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  if (proxyServer) {
+    try {
+      proxyServer.close();
+    } catch {}
+    proxyServer = null;
+  }
+  const steps = [];
+  // only resources created by this invocation
+  if (created.api) steps.push(["rm", "-f", "-v", apiName]);
+  if (created.pg) steps.push(["rm", "-f", "-v", pgName]);
+  if (created.net) steps.push(["network", "rm", "-f", net]);
+  for (const args of steps) {
+    try {
+      spawnSync("docker", args, { stdio: "ignore", timeout: 30_000 });
+    } catch {
+      // best effort cleanup of owned resources only
+    }
+  }
+  try {
+    rmSync(temp, { recursive: true, force: true });
+  } catch {
+    // best effort
+  }
+}
+
+let stopping = false;
+async function shutdown(code) {
+  if (stopping) process.exit(code);
+  stopping = true;
+  cleanup();
+  process.exit(code);
+}
+process.on("exit", cleanup);
+process.on("SIGINT", () => void shutdown(130));
+process.on("SIGTERM", () => void shutdown(143));
+process.on("uncaughtException", (err) => {
+  console.error(
+    `gateway-check: uncaught (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
+  );
+  cleanup();
+  process.exit(1);
+});
+process.on("unhandledRejection", (err) => {
+  console.error(
+    `gateway-check: unhandled (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
+  );
+  cleanup();
+  process.exit(1);
+});
+
+function assertNoSecrets(text) {
+  const s = String(text);
+  assert(!/\bqp_[0-9a-f]{64}\b/.test(s), "secret qp_ credential leaked");
+  assert(!/\bqc_[0-9a-f]{48}\b/.test(s), "secret qc_ code leaked");
+  assert(!/Bearer\s+eyJ[A-Za-z0-9._-]+/.test(s), "JWT leaked");
+}
+function startRestProxy(targetPort) {
+  return new Promise((resolve, reject) => {
+    const server = createServer((req, res) => {
+      const raw = req.url || "/";
+      // Supabase gateway shape: /rest/v1/<...> -> PostgREST /<...>
+      const stripped = raw.startsWith("/rest/v1/")
+        ? raw.slice("/rest/v1".length)
+        : raw === "/rest/v1"
+          ? "/"
+          : raw;
+      const headers = { ...req.headers, host: `127.0.0.1:${targetPort}` };
+      const proxy = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: targetPort,
+          path: stripped,
+          method: req.method,
+          headers,
+          timeout: 20_000,
+        },
+        (up) => {
+          res.writeHead(up.statusCode || 502, up.headers);
+          up.pipe(res);
+        },
+      );
+      proxy.on("timeout", () => proxy.destroy(new Error("proxy timeout")));
+      proxy.on("error", (err) => {
+        if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "proxy_error", message: String(err.message || err) }));
+      });
+      req.pipe(proxy);
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port });
+    });
+  });
+}
+
+async function main() {
+  mark("preflight");
+  for (const bin of ["docker", "git", "node"]) {
+    const r = run("bash", ["-lc", `command -v ${bin}`], { timeout: 5_000 });
+    if (r.status !== 0) die(`missing required command: ${bin}`);
+  }
+  // refuse if existing target container names somehow exist (should be impossible with unique id)
+  for (const name of [pgName, apiName, net]) {
+    const inspect = run("docker", ["inspect", name], { timeout: 10_000 });
+    if (inspect.status === 0) die(`refusing to touch existing docker resource: ${name}`);
+  }
+
+  const copied = join(temp, "package");
+  mkdirSync(copied, { recursive: true });
+  cpSync(join(RELEASE, "server"), join(copied, "server"), { recursive: true });
+  const cli = join(copied, "server/cli.mjs");
+  assert(existsSync(cli), "copied cli missing");
+
+  const repo = join(temp, "repo");
+  mkdirSync(repo, { recursive: true });
+  must("git", ["init", "-q", repo], { timeout: 10_000 });
+  must("git", ["-C", repo, "config", "user.email", "test@example.com"], { timeout: 10_000 });
+  must("git", ["-C", repo, "config", "user.name", "Test"], { timeout: 10_000 });
+  writeFileSync(join(repo, "README.md"), "synthetic\n");
+  must("git", ["-C", repo, "add", "README.md"], { timeout: 10_000 });
+  must("git", ["-C", repo, "commit", "-qm", "init"], { timeout: 10_000 });
+  const root = must("git", ["-C", repo, "rev-parse", "--show-toplevel"], {
+    timeout: 10_000,
+  }).stdout.trim();
+
+  const homeDir = join(temp, "home");
+  const quoliHome = join(temp, "quoli-home");
+  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(quoliHome, { recursive: true });
+
+  const report = {
+    ok: false,
+    phase: "init",
+    runId,
+    images: { postgres: PG_IMAGE, postgrest: PGRST_IMAGE },
+    resources: { network: net, postgres: pgName, postgrest: apiName },
+  };
+
+  try {
+    mark("create-network");
+    docker(["network", "create", net], { timeout: 30_000 });
+    created.net = true;
+
+    mark("start-postgres");
+    docker(
+      [
+        "run",
+        "-d",
+        "--name",
+        pgName,
+        "--network",
+        net,
+        "--network-alias",
+        "pg",
+        "-e",
+        "POSTGRES_USER=postgres",
+        "-e",
+        `POSTGRES_PASSWORD=${pgPassword}`,
+        "-e",
+        "POSTGRES_DB=quoli_test",
+        PG_IMAGE,
+      ],
+      { timeout: 120_000 },
+    );
+    created.pg = true;
+    await waitForPg();
+
+    mark("bootstrap");
+    psqlFile(BOOTSTRAP);
+    // authenticator login role (minimal, disposable). Password stays inside container env/args of this run only.
+    psql(`do $$ begin
+      if not exists (select 1 from pg_roles where rolname='authenticator') then
+        create role authenticator noinherit login password '${pgPassword}';
+      else
+        alter role authenticator with login password '${pgPassword}';
+      end if;
+    end $$;`);
+    psql(`grant anon to authenticator; grant authenticated to authenticator;`);
+    psql(
+      `grant usage on schema public to authenticator; grant usage on schema auth to authenticator; grant usage on schema extensions to authenticator;`,
+    );
+    // synthetic users only
+    psql(
+      `insert into auth.users (id, email) values ('${ownerA}','owner-a@example.test'),('${ownerB}','owner-b@example.test') on conflict (id) do nothing;`,
+    );
+
+    mark("apply-migrations");
+    psqlFile(MIGRATIONS[0]);
+    psqlFile(MIGRATIONS[1]);
+
+    mark("start-postgrest");
+    const dbUri = `postgres://authenticator:${pgPassword}@pg:5432/quoli_test`;
+    docker(
+      [
+        "run",
+        "-d",
+        "--name",
+        apiName,
+        "--network",
+        net,
+        "-p",
+        "127.0.0.1::3000",
+        "-e",
+        `PGRST_DB_URI=${dbUri}`,
+        "-e",
+        "PGRST_DB_ANON_ROLE=anon",
+        "-e",
+        "PGRST_DB_SCHEMAS=public",
+        "-e",
+        `PGRST_JWT_SECRET=${jwtSecret}`,
+        "-e",
+        "PGRST_SERVER_PORT=3000",
+        PGRST_IMAGE,
+      ],
+      { timeout: 120_000 },
+    );
+    created.api = true;
+    const postgrestDirectPort = await postgrestPort();
+    await waitForPostgrest(`http://127.0.0.1:${postgrestDirectPort}`);
+    // Local loopback proxy exposes Supabase-style /rest/v1/* path expected by the client.
+    const proxy = await startRestProxy(postgrestDirectPort);
+    proxyServer = proxy.server;
+    report.resources.proxyPort = proxy.port;
+    const base = `http://127.0.0.1:${proxy.port}`;
+    await waitForPostgrest(base);
+    log(`gateway ready on loopback port ${proxy.port} (proxy -> postgrest ${postgrestDirectPort})`);
+    // --- owner create/start via real gateway HTTP ---
+    mark("owner-create");
+    const createRes = await httpJson(`${base}/rpc/project_create`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_name: "Gateway Check", p_consent: "full-project-v1" },
+    });
+    assert.equal(createRes.status, 200, `project_create status ${createRes.status}`);
+    const project = Array.isArray(createRes.json) ? createRes.json[0] : createRes.json;
+    assert.equal(typeof project?.project_id, "string");
+    assert.equal(project?.name, "Gateway Check");
+    const projectId = project.project_id;
+    log(`project created: ${projectId}`);
+
+    mark("owner-setup-start");
+    const startRes = await httpJson(`${base}/rpc/project_setup_start`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_project_id: projectId, p_consent: "full-project-v1" },
+    });
+    assert.equal(startRes.status, 200, `project_setup_start status ${startRes.status}`);
+    const setupPayload = startRes.json;
+    assert.equal(typeof setupPayload?.code, "string");
+    assert.match(setupPayload.code, /^qc_[0-9a-f]{48}$/);
+    assertNoSecrets(
+      JSON.stringify({ status: startRes.status, keys: Object.keys(setupPayload || {}) }),
+    );
+    log("setup code minted via gateway (value not logged)");
+
+    // --- denials: foreign owner and anon cannot mutate owner RPC ---
+    mark("deny-foreign-owner");
+    const foreignRes = await httpJson(`${base}/rpc/project_setup_start`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerB)),
+      body: { p_project_id: projectId, p_consent: "full-project-v1" },
+    });
+    assert.notEqual(foreignRes.status, 200, "foreign owner must not start setup");
+    assert(foreignRes.status >= 400, `unexpected foreign status ${foreignRes.status}`);
+    log(`foreign owner denied (${foreignRes.status})`);
+
+    mark("deny-anon-owner-rpc");
+    const anonRes = await httpJson(`${base}/rpc/project_setup_start`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: { p_project_id: projectId, p_consent: "full-project-v1" },
+    });
+    assert.notEqual(anonRes.status, 200, "anon must not start setup");
+    assert(anonRes.status >= 400, `unexpected anon status ${anonRes.status}`);
+    log(`anon owner RPC denied (${anonRes.status})`);
+
+    // --- real copied release project link (one-use exchange through gateway) ---
+    mark("project-link");
+    const linkEnv = {
+      ...process.env,
+      HOME: homeDir,
+      QUOLI_HOME: quoliHome,
+      QUOLI_PROJECT_SERVICE_URL: base,
+      QUOLI_PROJECT_PUBLISHABLE_KEY: anonKey,
+      QUOLI_NO_UPDATE_CHECK: "1",
+    };
+    const linkRes = await runAsync(
+      process.execPath,
+      [cli, "project", "link", projectId, setupPayload.code, "--accept-project-storage"],
+      {
+        cwd: root,
+        env: linkEnv,
+        timeout: 60_000,
+      },
+    );
+    assert.equal(
+      linkRes.status,
+      0,
+      `project link failed: ${safe(linkRes.stderr || linkRes.stdout).slice(0, 400)}`,
+    );
+    const linkOut = safe((linkRes.stdout || "") + (linkRes.stderr || ""));
+    assertNoSecrets(linkOut);
+    assert.match(linkOut, /Project grant saved/);
+    log("project link via copied release ok");
+
+    // confirm local binding exists and contains expected IDs (no credential logging)
+    const bindingPath = join(
+      quoliHome,
+      "project-connections",
+      `${(await import("node:crypto")).createHash("sha256").update(root).digest("hex")}.json`,
+    );
+    assert(existsSync(bindingPath), "binding file missing");
+    const binding = JSON.parse(readFileSync(bindingPath, "utf8"));
+    assert.equal(binding.projectId, projectId);
+    assert.equal(binding.root, root);
+    assert.match(binding.sourceId, /^[0-9a-f-]{36}$/);
+    assert.match(binding.credential, /^qp_[0-9a-f]{64}$/);
+    assert.equal(binding.service.url, base);
+    assert.equal(binding.service.publishableKey, anonKey);
+    const sourceId = binding.sourceId;
+
+    // --- replay reject (same code again through gateway HTTP) ---
+    mark("replay-reject");
+    const replayRes = await httpJson(`${base}/rpc/project_exchange`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: { p_project_id: projectId, p_code: setupPayload.code, p_consent: "full-project-v1" },
+    });
+    assert.notEqual(replayRes.status, 200, "replayed code must be rejected");
+    assert(replayRes.status >= 400, `unexpected replay status ${replayRes.status}`);
+    const replayText = safe(JSON.stringify(replayRes.json ?? replayRes.text));
+    assertNoSecrets(replayText);
+    log(`replay rejected (${replayRes.status})`);
+    // --- install delivery capture via actual copied CLI ---
+    mark("project-setup-delivery");
+    const setupRes = await runAsync(
+      process.execPath,
+      [cli, "project", "setup", root, "--delivery"],
+      {
+        cwd: root,
+        env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
+        timeout: 60_000,
+      },
+    );
+    assert.equal(
+      setupRes.status,
+      0,
+      `project setup failed: ${safe(setupRes.stderr || setupRes.stdout).slice(0, 400)}`,
+    );
+    const setupOut = safe((setupRes.stdout || "") + (setupRes.stderr || ""));
+    assertNoSecrets(setupOut);
+    log("project setup --delivery ok");
+
+    const settingsPath = join(root, ".claude", "settings.local.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    const groups = settings?.hooks?.UserPromptSubmit;
+    assert(Array.isArray(groups) && groups.length > 0, "UserPromptSubmit hook missing");
+    const hookEntry = groups.at(-1)?.hooks?.[0];
+    assert.equal(hookEntry?.type, "command");
+    assert.equal(typeof hookEntry?.command, "string");
+    const hookCommand = hookEntry.command;
+    assert(hookCommand.includes("--quoli-project-capture-v1"), "hook command missing marker");
+    assertNoSecrets(hookCommand);
+    log("generated hook command found");
+
+    // --- pause ONLY the gateway, then invoke the real generated hook offline ---
+    mark("pause-gateway");
+    docker(["pause", apiName], { timeout: 30_000 });
+    log("gateway paused (postgres still running)");
+
+    mark("hook-offline");
+    const canarySecret = `sk-${"s".repeat(24)}`; // synthetic canary; must be redacted in stored payload
+    const canaryPath = "/tmp/private/synthetic-session/transcript.jsonl";
+    const hookPayload = JSON.stringify({
+      session_id: "synthetic-session-1",
+      hook_event_name: "UserPromptSubmit",
+      cwd: root,
+      prompt: `hello ${canarySecret}`,
+      transcript_path: canaryPath,
+      agent: "pi", // source field must not control stored agent
+    });
+    const hookRes = await runAsync("bash", ["-lc", hookCommand], {
+      cwd: root,
+      env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
+      input: hookPayload,
+      timeout: 20_000,
+    });
+    assert.equal(
+      hookRes.status,
+      0,
+      `hook failed: ${safe(hookRes.stderr || hookRes.stdout).slice(0, 400)}`,
+    );
+    assert.equal((hookRes.stdout || "").trim(), "");
+    assert.equal((hookRes.stderr || "").trim(), "");
+    log("offline hook invocation completed");
+
+    // locate outbox db (same path convention as code)
+    const dbName = basename(bindingPath).replace(/\.json$/, ".outbox.db");
+    const outboxPath = join(quoliHome, "project-connections", dbName);
+    assert(existsSync(outboxPath), "outbox db missing");
+
+    // wait for detached flush attempt to fail/settle (gateway is paused)
+    mark("wait-offline-flush");
+    let outbox;
+    let settled = null;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      outbox?.close();
+      outbox = new DatabaseSync(outboxPath, { readOnly: true });
+      const pending = Number(outbox.prepare("SELECT COUNT(*) AS n FROM pending").get().n);
+      const delivery = outbox
+        .prepare("SELECT error, blocked, lease, retry_at FROM delivery LIMIT 1")
+        .get();
+      outbox.close();
+      outbox = undefined;
+      if (pending === 1 && delivery && delivery.error && !delivery.lease) {
+        settled = { pending, delivery };
+        break;
+      }
+      await delay(200);
+    }
+    assert(settled, "detached offline flush did not settle with retained queued event");
+    assert.equal(settled.pending, 1);
+    assert.equal(Number(settled.delivery.blocked), 0);
+    assert.equal(String(settled.delivery.error), "network");
+    log("offline event queued and flush failure recorded (network, not blocked)");
+
+    // verify queued stable UUID and redacted payload/source fixed Claude
+    mark("verify-queued");
+    const qdb = new DatabaseSync(outboxPath, { readOnly: true });
+    const queued = qdb
+      .prepare(
+        "SELECT event_id, project_id, source_id, agent, payload, sequence, recorded_at FROM pending ORDER BY sequence",
+      )
+      .all();
+    qdb.close();
+    assert.equal(queued.length, 1);
+    const event = queued[0];
+    assert.match(String(event.event_id), /^[0-9a-f-]{36}$/);
+    assert.equal(String(event.project_id), projectId);
+    assert.equal(String(event.source_id), sourceId);
+    assert.equal(String(event.agent), "claude-code");
+    const payload = JSON.parse(String(event.payload));
+    assert.equal(payload.session_id, "synthetic-session-1");
+    assert.equal(payload.hook_event_name, "UserPromptSubmit");
+    assert.equal(payload.cwd, ".");
+    assert.equal(payload.transcript_path, undefined);
+    // source agent claim must not control stored agent authority
+    assert.equal(String(event.agent), "claude-code");
+    assert(!JSON.stringify(payload).includes(canarySecret), "canary secret was not redacted");
+    assert(JSON.stringify(payload).includes("[redacted]"), "redaction marker missing");
+    assertNoSecrets(JSON.stringify(payload));
+    const stableEventId = String(event.event_id);
+    const stableSequence = Number(event.sequence);
+    log(`queued event verified (uuid=${stableEventId}, seq=${stableSequence})`);
+    // --- bring gateway online and manual flush via actual CLI ---
+    mark("unpause-gateway");
+    docker(["unpause", apiName], { timeout: 30_000 });
+    await waitForPostgrest(base);
+    log("gateway back online");
+
+    mark("manual-flush");
+    const flushRes = await runAsync(process.execPath, [cli, "project", "flush", root], {
+      cwd: root,
+      env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
+      timeout: 60_000,
+    });
+    const flushText = safe((flushRes.stdout || "") + (flushRes.stderr || ""));
+    assertNoSecrets(flushText);
+    assert.equal(flushRes.status, 0, `flush failed: ${flushText.slice(0, 500)}`);
+    const flushStatus = JSON.parse(String(flushRes.stdout || "{}").trim() || "{}");
+    assert.equal(flushStatus.pending, 0, "flush did not clear pending queue");
+    assert.equal(flushStatus.blocked, false);
+    assert.equal(flushStatus.lastError, null);
+    log("manual flush acked and cleared queue");
+
+    // --- verify SQL row exists exactly once with stable UUID ---
+    mark("verify-sql");
+    const rowCount = psql(
+      `select count(*) from public.project_events where source_id='${sourceId}' and event_id='${stableEventId}';`,
+    );
+    assert.equal(rowCount, "1", `expected exactly 1 row, got ${rowCount}`);
+    const row = psql(
+      `select event_id, source_id, source_sequence, agent, payload::text from public.project_events where source_id='${sourceId}' and event_id='${stableEventId}';`,
+    );
+    assert(row.includes(stableEventId));
+    assert(row.includes(String(stableSequence)));
+    assert(row.includes("|claude-code|"));
+    assert(!row.includes(canarySecret));
+    assert(!row.includes(canaryPath));
+    log("SQL row present exactly once with stable UUID");
+
+    // --- replay identical batch idempotently through HTTP ---
+    mark("replay-batch-http");
+    const replayBatch = {
+      schema_version: 1,
+      events: [
+        {
+          event_id: stableEventId,
+          source_sequence: stableSequence,
+          recorded_at: String(event.recorded_at),
+          agent: "claude-code",
+          payload,
+        },
+      ],
+    };
+    const replayIngest = await httpJson(`${base}/rpc/project_ingest`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: binding.credential,
+        p_batch: replayBatch,
+      },
+    });
+    assert.equal(replayIngest.status, 200, `replay ingest status ${replayIngest.status}`);
+    const replayAck = replayIngest.json;
+    assert.equal(replayAck?.schema_version, 1);
+    assert.equal(replayAck?.project_id, projectId);
+    assert.equal(replayAck?.source_id, sourceId);
+    assert.deepEqual(replayAck?.acknowledged, [stableEventId]);
+    const rowCountAfterReplay = psql(
+      `select count(*) from public.project_events where source_id='${sourceId}' and event_id='${stableEventId}';`,
+    );
+    assert.equal(rowCountAfterReplay, "1", "replay duplicated row");
+    log("identical replay acknowledged idempotently (no duplicate row)");
+    // --- owner revoke then new append fails/retains queue per auth block ---
+    mark("revoke-source");
+    const revokeRes = await httpJson(`${base}/rpc/project_source_revoke`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_project_id: projectId, p_source_id: sourceId },
+    });
+    assert.equal(revokeRes.status, 200, `revoke status ${revokeRes.status}`);
+    assert.equal(revokeRes.json, true);
+    log("source revoked via gateway");
+
+    // pause gateway so the next hook's detached flush doesn't race; queue admission is local
+    mark("pause-gateway-for-revoked-check");
+    docker(["pause", apiName], { timeout: 30_000 });
+
+    mark("hook-after-revoke");
+    const hook2Payload = JSON.stringify({
+      session_id: "synthetic-session-2",
+      hook_event_name: "PostToolUse",
+      cwd: root,
+      prompt: "after revoke canary",
+    });
+    const hook2 = await runAsync("bash", ["-lc", hookCommand], {
+      cwd: root,
+      env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
+      input: hook2Payload,
+      timeout: 20_000,
+    });
+    assert.equal(
+      hook2.status,
+      0,
+      `post-revoke hook failed: ${safe(hook2.stderr || hook2.stdout).slice(0, 400)}`,
+    );
+
+    // wait for detached flush to settle as network error (paused)
+    mark("wait-post-revoke-flush");
+    let settled2 = null;
+    const deadline2 = Date.now() + 25_000;
+    while (Date.now() < deadline2) {
+      const odb = new DatabaseSync(outboxPath, { readOnly: true });
+      const pending = Number(odb.prepare("SELECT COUNT(*) AS n FROM pending").get().n);
+      const delivery = odb
+        .prepare("SELECT error, blocked, lease, retry_at FROM delivery LIMIT 1")
+        .get();
+      odb.close();
+      if (pending === 1 && delivery && delivery.error && !delivery.lease) {
+        settled2 = { pending, delivery };
+        break;
+      }
+      await delay(200);
+    }
+    assert(settled2, "post-revoke queued event did not settle");
+    assert.equal(settled2.pending, 1);
+    log("post-revoke event queued locally (offline)");
+
+    mark("unpause-gateway-for-revoked-check");
+    docker(["unpause", apiName], { timeout: 30_000 });
+    await waitForPostgrest(base);
+
+    // direct HTTP ingest attempt with revoked credential must fail
+    mark("direct-ingest-revoked");
+    const revokedIngest = await httpJson(`${base}/rpc/project_ingest`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: binding.credential,
+        p_batch: {
+          schema_version: 1,
+          events: [
+            {
+              event_id: randomUUID(),
+              source_sequence: 999,
+              recorded_at: new Date().toISOString(),
+              agent: "claude-code",
+              payload: {
+                session_id: "synthetic-session-2",
+                hook_event_name: "PostToolUse",
+                cwd: ".",
+              },
+            },
+          ],
+        },
+      },
+    });
+    assert.notEqual(revokedIngest.status, 200, "revoked source must not append");
+    assert(revokedIngest.status >= 400, `unexpected revoked ingest status ${revokedIngest.status}`);
+    assertNoSecrets(safe(JSON.stringify(revokedIngest.json ?? "")));
+    log(`revoked direct ingest denied (${revokedIngest.status})`);
+
+    // manual flush should fail with auth block and retain queue
+    mark("flush-after-revoke");
+    const flush2 = await runAsync(process.execPath, [cli, "project", "flush", root], {
+      cwd: root,
+      env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
+      timeout: 60_000,
+    });
+    const flush2Text = safe((flush2.stdout || "") + (flush2.stderr || ""));
+    assertNoSecrets(flush2Text);
+    assert.notEqual(flush2.status, 0, "flush after revoke must fail");
+    const flush2Status = JSON.parse(String(flush2.stdout || "{}").trim() || "{}");
+    assert.equal(flush2Status.pending, 1, "revoked queue should be retained");
+    assert.equal(flush2Status.blocked, true, "revoked source should be blocked");
+    assert.equal(flush2Status.lastError, "authorization");
+    log("flush after revoke blocked (authorization), queue retained");
+
+    // confirm no extra SQL row was inserted
+    const totalRows = psql(
+      `select count(*) from public.project_events where source_id='${sourceId}';`,
+    );
+    assert.equal(totalRows, "1", "revoked append created rows");
+
+    report.ok = true;
+    report.phase = "done";
+    report.results = {
+      ownerCreate: true,
+      ownerSetupStart: true,
+      foreignOwnerDenied: foreignRes.status,
+      anonOwnerRpcDenied: anonRes.status,
+      projectLinkViaCopiedRelease: true,
+      replayRejected: replayRes.status,
+      deliverySetup: true,
+      offlineHookQueued: true,
+      queuedEventId: stableEventId,
+      queuedSequence: stableSequence,
+      agent: "claude-code",
+      redacted: true,
+      manualFlushAcked: true,
+      sqlRowCount: 1,
+      replayIdempotent: true,
+      revokedDirectIngestStatus: revokedIngest.status,
+      revokedFlushBlocked: true,
+      revokedQueueRetained: true,
+    };
+    assertNoSecrets(JSON.stringify(report));
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    mark("cleanup");
+    cleanup();
+  }
+}
+
+main().catch((err) => {
+  console.error(
+    `gateway-check: failed (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
+  );
+  cleanup();
+  process.exit(1);
+});
