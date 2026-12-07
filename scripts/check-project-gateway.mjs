@@ -546,6 +546,9 @@ function startRestProxy(targetPort, control = {}) {
         const drop =
           typeof control.shouldDropResponse === "function" &&
           control.shouldDropResponse({ method: req.method, path: stripped, raw, body });
+        const observe =
+          typeof control.observeResponse === "function" &&
+          control.observeResponse({ method: req.method, path: stripped, raw });
         const proxy = httpRequest(
           {
             hostname: "127.0.0.1",
@@ -563,6 +566,28 @@ function startRestProxy(targetPort, control = {}) {
                 try {
                   res.destroy();
                 } catch {}
+              });
+              return;
+            }
+            if (observe) {
+              const upChunks = [];
+              up.on("data", (c) => upChunks.push(c));
+              up.on("end", () => {
+                const rawBody = Buffer.concat(upChunks);
+                let json = null;
+                try {
+                  json = rawBody.length ? JSON.parse(String(rawBody)) : null;
+                } catch {}
+                try {
+                  control.onObservedResponse?.({
+                    method: req.method,
+                    path: stripped,
+                    status: up.statusCode || 0,
+                    json,
+                  });
+                } catch {}
+                if (!res.headersSent) res.writeHead(up.statusCode || 502, up.headers);
+                res.end(rawBody);
               });
               return;
             }
@@ -1163,7 +1188,36 @@ async function main() {
 
     // Public retry through packaged CLI after persisted backoff window.
     mark("context-publish-retry");
-    await delay(3_500);
+    const ctxDbRetry = new DatabaseSync(contextDbPath);
+    let retryState;
+    try {
+      retryState = ctxDbRetry
+        .prepare(
+          "SELECT attempts,retry_at,blocked,error FROM delivery WHERE project_id=? AND source_id=?",
+        )
+        .get(projectId, sourceId);
+    } finally {
+      ctxDbRetry.close();
+    }
+    const retryAt = Number(retryState?.retry_at ?? NaN);
+    assert.equal(
+      Number(retryState?.attempts ?? -1),
+      1,
+      "dropped publish should record one attempt",
+    );
+    assert.equal(Number(retryState?.blocked ?? -1), 0, "dropped publish should remain retryable");
+    assert.equal(String(retryState?.error ?? ""), "network");
+    assert.equal(Number.isFinite(retryAt) && retryAt > 0, true, "retry_at must be finite");
+    assert.equal(retryAt <= Date.now() + 301_000, true, "retry_at must be within bounded cap");
+    const retryWaitMs = Math.min(10_000, Math.max(0, retryAt - Date.now() + 250));
+    await delay(retryWaitMs);
+
+    const observedManifestAcks = [];
+    proxyControl.observeResponse = ({ path }) => path === "/rpc/project_context_publish_manifest";
+    proxyControl.onObservedResponse = ({ path, status, json }) => {
+      if (path === "/rpc/project_context_publish_manifest")
+        observedManifestAcks.push({ status, json });
+    };
     const publishRetry = await runAsync(
       process.execPath,
       [cli, "project", "context", "publish", root],
@@ -1173,6 +1227,8 @@ async function main() {
         timeout: 60_000,
       },
     );
+    proxyControl.observeResponse = null;
+    proxyControl.onObservedResponse = null;
     const publishRetryRaw = `${publishRetry.stdout || ""}${publishRetry.stderr || ""}`;
     assertNoSecrets(publishRetryRaw, "context publish retry output");
     assert.equal(
@@ -1186,7 +1242,17 @@ async function main() {
     assert.equal(publishRetryStatus.blocked, false);
     assert.equal(publishRetryStatus.sequence, 1);
     assert.equal(publishRetryStatus.digest, revRowsAfterDrop[0].revision_digest);
-    log("manifest publish retry acknowledged with same sequence/digest");
+    assert.equal(observedManifestAcks.length, 1, "retry should make one manifest publish request");
+    const retryAck = observedManifestAcks[0];
+    assert.equal(retryAck.status, 200, "retry manifest publish HTTP status");
+    assert.equal(retryAck.json?.schema_version, 1);
+    assert.equal(retryAck.json?.project_id, projectId);
+    assert.equal(retryAck.json?.source_id, sourceId);
+    assert.equal(retryAck.json?.status, "inventory_ready");
+    assert.equal(retryAck.json?.revision_id, revRowsAfterDrop[0].revision_id);
+    assert.equal(retryAck.json?.revision_digest, revRowsAfterDrop[0].revision_digest);
+    assert.equal(retryAck.json?.duplicate, true, "retry ACK must report duplicate");
+    log("manifest publish retry acknowledged with same sequence/digest and duplicate ACK");
 
     // One revision only (duplicate ack/idempotent replay).
     const revRowsAfterRetry = JSON.parse(
@@ -1224,6 +1290,10 @@ async function main() {
       headers: authHeaders(ownerToken(ownerA)),
       body: { p_project_id: projectId, p_source_id: sourceId },
     });
+    assertNoSecrets(
+      JSON.stringify(manifestRead.json ?? manifestRead.text),
+      "context owner read response",
+    );
     assert.equal(
       manifestRead.status,
       200,
@@ -1237,7 +1307,6 @@ async function main() {
     assert.equal(manifestRead.json?.revision?.status, "inventory_ready");
     assert.equal(Number(manifestRead.json?.revision?.client_sequence), 1);
     assert.equal(manifestRead.json?.manifest?.worktree_state, "dirty");
-    assertNoSecrets(JSON.stringify(manifestRead.json), "context owner read response");
     log("owner manifest read returned expected revision/digest/status");
 
     // Foreign/anon/direct-table denials for manifest.
@@ -1247,25 +1316,25 @@ async function main() {
       headers: authHeaders(ownerToken(ownerB)),
       body: { p_project_id: projectId, p_source_id: sourceId },
     });
+    assertNoSecrets(
+      JSON.stringify(manifestForeign.json ?? manifestForeign.text),
+      "foreign manifest read",
+    );
     assert.equal(
       manifestForeign.status,
       500,
       `foreign manifest read status ${manifestForeign.status}`,
     );
     assert.equal(manifestForeign.json?.code, "P0002");
-    assertNoSecrets(
-      JSON.stringify(manifestForeign.json ?? manifestForeign.text),
-      "foreign manifest read",
-    );
 
     const manifestAnon = await httpJson(`${base}/rpc/project_context_read_manifest`, {
       method: "POST",
       headers: anonHeaders(),
       body: { p_project_id: projectId, p_source_id: sourceId },
     });
+    assertNoSecrets(JSON.stringify(manifestAnon.json ?? manifestAnon.text), "anon manifest read");
     assert.equal(manifestAnon.status, 401, `anon manifest read status ${manifestAnon.status}`);
     assert.equal(manifestAnon.json?.code, "42501", "anon manifest read SQLSTATE");
-    assertNoSecrets(JSON.stringify(manifestAnon.json ?? manifestAnon.text), "anon manifest read");
 
     const manifestTableAnon = await httpJson(
       `${base}/project_context_revisions?select=revision_id&limit=1`,
@@ -1273,18 +1342,15 @@ async function main() {
         headers: anonHeaders(),
       },
     );
-    assert.notEqual(manifestTableAnon.status, 200, "anon direct table read must not succeed");
-    assert.ok(
-      [401, 403].includes(manifestTableAnon.status),
-      `anon direct manifest table status ${manifestTableAnon.status}`,
-    );
-    assert.ok(
-      ["42501", "PGRST301"].includes(String(manifestTableAnon.json?.code || "")),
-      `anon direct manifest table SQLSTATE ${safe(JSON.stringify(manifestTableAnon.json ?? manifestTableAnon.text))}`,
-    );
     assertNoSecrets(
       JSON.stringify(manifestTableAnon.json ?? manifestTableAnon.text),
       "anon manifest table",
+    );
+    assert.equal(manifestTableAnon.status, 401, "anon direct manifest table status");
+    assert.equal(
+      String(manifestTableAnon.json?.code || ""),
+      "42501",
+      "anon direct manifest table SQLSTATE",
     );
 
     const manifestTableAuth = await httpJson(
@@ -1293,25 +1359,19 @@ async function main() {
         headers: authHeaders(ownerToken(ownerA)),
       },
     );
-    assert.notEqual(
-      manifestTableAuth.status,
-      200,
-      "authenticated direct table read must not succeed",
-    );
-    assert.ok(
-      [401, 403].includes(manifestTableAuth.status),
-      `auth direct manifest table status ${manifestTableAuth.status}`,
-    );
-    assert.ok(
-      ["42501", "PGRST301"].includes(String(manifestTableAuth.json?.code || "")),
-      `auth direct manifest table SQLSTATE ${safe(JSON.stringify(manifestTableAuth.json ?? manifestTableAuth.text))}`,
-    );
     assertNoSecrets(
       JSON.stringify(manifestTableAuth.json ?? manifestTableAuth.text),
       "auth manifest table",
     );
+    assert.equal(manifestTableAuth.status, 403, "authenticated direct manifest table status");
+    assert.equal(
+      String(manifestTableAuth.json?.code || ""),
+      "42501",
+      "authenticated direct manifest table SQLSTATE",
+    );
     log("manifest read/table denials asserted (foreign/anon/authenticated direct)");
 
+    mark("revoke-source");
     const revokeRes = await httpJson(`${base}/rpc/project_source_revoke`, {
       method: "POST",
       headers: authHeaders(ownerToken(ownerA)),

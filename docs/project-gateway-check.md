@@ -27,7 +27,7 @@ Reproducible disposable-local check that exercises the packaged project connecti
 - attempts packaged `project context publish` after revoke and asserts nonzero/auth failure with pending retained and no new context revision;
 - verifies owner HTTP reads after packaged admission/flush: `project_read_events`, `project_list_sessions`, and `project_read_session_events` return exact namespaced identity and recorded/received/stored-redacted evidence for the revoked source's session (revoked history stays readable);
 - denies foreign owner and anonymous callers for read/review RPCs and direct table access with asserted HTTP status + SQLSTATE (`project not found`/`P0002` for foreign owner, `401`/`42501` for anon RPCs, `401`/`42501` for anon direct table reads, `403`/`42501` for authenticated direct table reads);
-- exercises a real HTTP review-state roundtrip (`get` -> `finish` -> `get` -> stale `finish` -> `undo` -> `finish`) and asserts version/revision contracts, stale-state rejection (`40001`), new accepted evidence invalidation, and idempotent replay not dirtying review;
+- exercises a real HTTP review-state roundtrip (`get` -> `finish` -> `get` -> stale `finish` -> `undo` -> `finish`) and asserts version/revision contracts, stale-state rejection (409/PT409), new accepted evidence invalidation, and idempotent replay not dirtying review;
 - exercises bounded cursor traversal with synthetic HTTP fixtures: session list (`p_limit=1`, two sessions, two pages + terminal null cursor) and session events (`p_limit=2`, three events, two pages + terminal null cursor), asserting exact IDs/counts/cursors.
 
 All checks use synthetic files/IDs only. The harness asserts no `qp_`/`qc_`/JWT values in outputs and avoids comparing/printing whole credential-bearing bodies in assertion failures.
@@ -54,25 +54,31 @@ Exit code is nonzero on missing prerequisites, unexpected HTTP/SQL/ack/persisten
 
 Run: 2026-12-08 (Linux, Node v24.16.0, Docker 29.9.2). Commands run with `/home/iceq/.nvm/versions/node/v24.16.0/bin/node` on `PATH`.
 
-Dependency: cherry-picked `0ad1b2f` (`fix: return PT409 for deterministic review conflicts (#174)`) from `origin/ICEQ-JO/saas-review-conflicts` (review SQL/test/doc contract only; not edited by this worker).
+This #182 verification run is on branch `ICEQ-JO/saas-context-gateway` (from `origin/ICEQ-JO/saas-context-client-reviewed`). Earlier dependency-cherry-pick history noted in prior logs (`0ad1b2f` from `origin/ICEQ-JO/saas-review-conflicts`, review SQL/test/doc contract only) is not a change made by this run.
 
 Commands:
 
 ```sh
 pnpm pack:release
-node scripts/check-project-gateway.mjs
-QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs
+/home/iceq/.nvm/versions/node/v24.16.0/bin/node --check scripts/check-project-gateway.mjs
+npx biome check scripts/check-project-gateway.mjs docs/project-gateway-check.md
+/home/iceq/.nvm/versions/node/v24.16.0/bin/node scripts/check-project-gateway.mjs
+QUOLI_GWCHECK_FAIL_AFTER=start-postgres /home/iceq/.nvm/versions/node/v24.16.0/bin/node scripts/check-project-gateway.mjs
 ```
 
-Observed (nonsecret):
+Observed (nonsecret, this run):
 
+- `node --check scripts/check-project-gateway.mjs` exited 0.
+- `npx biome check scripts/check-project-gateway.mjs docs/project-gateway-check.md` exited 0.
 - `pnpm pack:release` exited 0 (release built).
-- Full harness exited 0 and printed cleanup verified.
-- `QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs` exited nonzero (`deliberate fail-after:start-postgres`), no cleanup error/leftover lines, and no `quoli.gwcheck.run` Docker resources remained.
+- Full harness exited 0 and printed cleanup verified (`gateway-check: cleanup verified (owned resources removed)`).
+- `QUOLI_GWCHECK_FAIL_AFTER=start-postgres ... node scripts/check-project-gateway.mjs` exited 1 with `deliberate fail-after:start-postgres`; no `quoli.gwcheck.run` Docker containers/networks remained after the run.
 - Gateway ready on loopback proxy; unsafe-override/canary self-tests passed.
 - Owner create/start over HTTP; foreign/anon owner RPC denials (500/P0002, 401/42501); copied-release `project link`; replay rejected (500/P0002); copied-release `project setup --delivery`.
 - Paused-gateway hook capture; queued redacted event (stable UUID, seq 1, `claude-code`); manual flush ack/clear; SQL row present once; idempotent HTTP replay.
-- Revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1.
+- Packaged `project context publish` (synthetic dirty/untracked checkout, `.env.local`/`id_rsa` present locally): first publish committed manifest at gateway but lost downstream HTTP response; CLI reported pending/failure; SQL showed one committed `inventory_ready` revision; pending row retained same sequence/time/manifest; retry waited for persisted `retry_at` (finite, within bounded cap) and observed one upstream HTTP ACK with `duplicate=true`, same revision/digest/sequence; no second SQL revision.
+- Owner `project_context_read_manifest` returned expected source/revision/inventory_ready status and server digest. Manifest denials asserted: foreign 500/P0002, anon RPC 401/42501, anon direct table 401/42501, authenticated direct table 403/42501.
+- Revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1. Packaged context publish after revoke failed nonzero/auth-blocked with pending retained and no new context revision.
 - Owner `project_read_events`/`project_list_sessions`/`project_read_session_events` returned exact namespaced identity and recorded/received/stored-redacted evidence after packaged admission/flush, including revoked-source history.
 - Foreign/anon read+review RPCs denied with exact status/SQLSTATE (500/P0002, 401/42501). Direct table reads denied (anon 401/42501, authenticated 403/42501).
 - Session-list cursor traversal (limit 1, 2 sessions) and session-event cursor traversal (limit 2, 3 events) passed with exact IDs/counts/cursors and terminal null cursors.
