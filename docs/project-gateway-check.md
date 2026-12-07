@@ -48,6 +48,8 @@ Exit code is nonzero on missing prerequisites, unexpected HTTP/SQL/ack/persisten
 
 Run: 2026-12-08 (Linux, Node v24.16.0, Docker 29.9.2). Commands run with `/home/iceq/.nvm/versions/node/v24.16.0/bin/node` on `PATH`.
 
+Dependency: cherry-picked `0ad1b2f` (`fix: return PT409 for deterministic review conflicts (#174)`) from `origin/ICEQ-JO/saas-review-conflicts` (review SQL/test/doc contract only; not edited by this worker).
+
 Commands:
 
 ```sh
@@ -59,11 +61,17 @@ QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs
 Observed (nonsecret):
 
 - `pnpm pack:release` exited 0 (release built).
+- Full harness exited 0 and printed cleanup verified.
 - `QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs` exited nonzero (`deliberate fail-after:start-postgres`), no cleanup error/leftover lines, and no `quoli.gwcheck.run` Docker resources remained.
-- Full harness exited nonzero (cleanup verified) after diagnosing a gateway blocker during the new #170 review-state roundtrip.
-- Passing before blocker: gateway ready on loopback proxy; unsafe-override/canary self-tests; owner create/start over HTTP; foreign/anon owner RPC denials (500/P0002, 401/42501); copied-release `project link`; replay rejected (500/P0002); copied-release `project setup --delivery`; paused-gateway hook capture; queued redacted event (stable UUID, seq 1, `claude-code`); manual flush ack/clear; SQL row present once; idempotent HTTP replay; revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1.
-- Passing before blocker (#170): owner `project_read_events`/`project_list_sessions`/`project_read_session_events` returned exact namespaced identity and recorded/received/stored-redacted evidence after packaged admission/flush, including revoked-source history. Foreign/anon read+review RPCs denied with exact status/SQLSTATE (500/P0002, 401/42501). Direct table reads denied (anon 401/42501, authenticated 403/42501). Session-list cursor traversal (limit 1, 2 sessions) and session-event cursor traversal (limit 2, 3 events) passed with exact IDs/counts/cursors and terminal null cursors.
-- Blocker: `project_session_review_finish` stale-state rejection (expected 40001 `stale review state`) did not return an HTTP error; the request timed out (`http timeout POST /rpc/project_session_review_finish`) while PostgREST stayed running (`exit=0 oom=false`). The harness fails honestly with bounded container status/log diagnostics and does not treat this as pass evidence. Stale-evidence/stale-undo HTTP assertions and the full roundtrip remain blocked behind this gateway behavior; no product SQL was changed.
+- Gateway ready on loopback proxy; unsafe-override/canary self-tests passed.
+- Owner create/start over HTTP; foreign/anon owner RPC denials (500/P0002, 401/42501); copied-release `project link`; replay rejected (500/P0002); copied-release `project setup --delivery`.
+- Paused-gateway hook capture; queued redacted event (stable UUID, seq 1, `claude-code`); manual flush ack/clear; SQL row present once; idempotent HTTP replay.
+- Revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1.
+- Owner `project_read_events`/`project_list_sessions`/`project_read_session_events` returned exact namespaced identity and recorded/received/stored-redacted evidence after packaged admission/flush, including revoked-source history.
+- Foreign/anon read+review RPCs denied with exact status/SQLSTATE (500/P0002, 401/42501). Direct table reads denied (anon 401/42501, authenticated 403/42501).
+- Session-list cursor traversal (limit 1, 2 sessions) and session-event cursor traversal (limit 2, 3 events) passed with exact IDs/counts/cursors and terminal null cursors.
+- Review roundtrip over real HTTP passed: get/finish/get; stale state finish rejected (409/PT409 `stale review state`); stale evidence finish rejected (409/PT409 `stale evidence revision`); stale undo rejected (409/PT409 `stale review state`); unchanged snapshot confirmed by HTTP get; undo/finish-again; new accepted evidence invalidated review; idempotent replay did not dirty reviewed state.
+- Final JSON report: `"ok": true` with asserted counts/IDs/terminal-pagination/review flags; cleanup verified (owned resources removed).
 
 Pinned images:
 
@@ -89,7 +97,7 @@ The real client calls Supabase-style `/rest/v1/rpc/*` paths. The harness keeps t
 - **No production PostgREST/Supabase hardening proof.** TLS, external network policy, rate limits, managed secrets, backups, observability, and multi-tenant operations are out of scope.
 - **Postgres image is `15-alpine` (floating minor within 15).** PostgREST is pinned to `v12.2.12`.
 - **Cursor traversal is bounded/synthetic.** The harness proves keyset/cursor mechanics with small limits (1/2) and a few synthetic sessions/events; it does not prove large-volume paging, real concurrent mutation behavior, or browser-session refresh behavior.
-- **Review-state evidence is synthetic and currently blocked.** The harness exercises read/list/cursor and initial review get/finish/get over real HTTP, but the stale-review rejection path timed out on the local PostgREST gateway instead of returning 40001. The harness fails honestly with diagnostics; it does not assert SQL fallback or claim managed Supabase/PostgREST behavior.
+- **Review-state evidence is synthetic.** Finish/undo/reopen behavior is verified through real HTTP RPCs against the disposable gateway with the PT409 conflict-code dependency applied; not through a hosted UI or real private sessions.
 
 ## Safety / diagnostics
 

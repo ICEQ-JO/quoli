@@ -1611,14 +1611,10 @@ async function main() {
     assertNoSecrets(staleStateRaw, "stale state finish");
     assert.equal(
       staleState.status,
-      500,
+      409,
       `stale state finish status ${staleState.status} ${safe(staleStateRaw)}`,
     );
-    assert.equal(
-      staleState.json?.code,
-      "40001",
-      `stale state finish SQLSTATE ${safe(staleStateRaw)}`,
-    );
+    assert.equal(staleState.json?.code, "PT409", `stale state finish code ${safe(staleStateRaw)}`);
     assert.equal(staleState.json?.message, "stale review state");
 
     // stale evidence finish (wrong expected evidence revision) must be rejected over HTTP
@@ -1637,13 +1633,13 @@ async function main() {
     assertNoSecrets(staleEvidenceRaw, "stale evidence finish");
     assert.equal(
       staleEvidence.status,
-      500,
+      409,
       `stale evidence finish status ${staleEvidence.status} ${safe(staleEvidenceRaw)}`,
     );
     assert.equal(
       staleEvidence.json?.code,
-      "40001",
-      `stale evidence finish SQLSTATE ${safe(staleEvidenceRaw)}`,
+      "PT409",
+      `stale evidence finish code ${safe(staleEvidenceRaw)}`,
     );
     assert.equal(staleEvidence.json?.message, "stale evidence revision");
 
@@ -1654,17 +1650,17 @@ async function main() {
       ownerAHeaders,
       {
         ...reviewBase,
-        p_expected_state_version: 0,
+        p_expected_state_version: 99,
       },
     );
     const staleUndoRaw = JSON.stringify(staleUndo.json ?? staleUndo.text);
     assertNoSecrets(staleUndoRaw, "stale undo");
     assert.equal(
       staleUndo.status,
-      500,
+      409,
       `stale undo status ${staleUndo.status} ${safe(staleUndoRaw)}`,
     );
-    assert.equal(staleUndo.json?.code, "40001", `stale undo SQLSTATE ${safe(staleUndoRaw)}`);
+    assert.equal(staleUndo.json?.code, "PT409", `stale undo code ${safe(staleUndoRaw)}`);
     assert.equal(staleUndo.json?.message, "stale review state");
 
     const afterStale = await rpcOrDiagnose(
@@ -1680,7 +1676,9 @@ async function main() {
       { ...finish1.json },
       "stale mutations must not change review state",
     );
-    log("stale state/evidence finish + stale undo rejected over HTTP (40001); snapshot unchanged");
+    log(
+      "stale state/evidence finish + stale undo rejected over HTTP (409/PT409); snapshot unchanged",
+    );
 
     const undo1 = await rpcOrDiagnose(
       "review_undo",
