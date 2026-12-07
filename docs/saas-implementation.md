@@ -9,9 +9,9 @@ it does not declare the proposed SaaS shipped.
 
 | Issue | Increment | State |
 | --- | --- | --- |
-| [#136](https://github.com/ICEQ-JO/quoli/issues/136) | Connection client and contracts | In progress |
-| [#137](https://github.com/ICEQ-JO/quoli/issues/137) | Deterministic project-only capture setup | Assigned next |
-| [#138](https://github.com/ICEQ-JO/quoli/issues/138) | Hosted projects and scoped grants | Assigned next |
+| [#136](https://github.com/ICEQ-JO/quoli/issues/136) | Connection client and contracts | PR #149; 337 tests and build checks passed |
+| [#137](https://github.com/ICEQ-JO/quoli/issues/137) | Deterministic project-only capture setup | Worker implementation under review; safety fixes requested |
+| [#138](https://github.com/ICEQ-JO/quoli/issues/138) | Hosted projects and scoped grants | Worker implementation under review; SQL/race fixes requested |
 | [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | Depends on setup/grants |
 | [#140](https://github.com/ICEQ-JO/quoli/issues/140) | Durable ingest and offline outbox | Depends on setup/grants |
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
