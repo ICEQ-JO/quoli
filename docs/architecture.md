@@ -505,6 +505,17 @@ per-file marks and Supabase gateway validation remain open.
 
 ## Public domain migration — Phase 1.5 #132
 
+Phase 2/5 [#177](https://github.com/ICEQ-JO/quoli/issues/177) adds private
+[project inventory metadata](project-context-contract.md), scoped to a source and
+captured revision. Publication uses the existing revocable source credential;
+owner reads require account auth. Server-derived counters/digest, exact path
+validation and hard capacity guard admission. Retry identity is source sequence,
+so identical-content recaptures remain distinct and late older captures cannot
+move latest backward. Coordinator validation passed 75 SQL assertions and four
+observed-blocking duplicate/conflict/revoke/quota races with prior project
+migrations installed. This is inventory_ready metadata only: capture client,
+source-byte admission and hosted Code/Routes/Database parity remain open.
+
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads
 and `/app/` accounts); `app.quoli.cc` hosts the isolated local-connected app.
 `www.quoli.cc` redirects to the apex in Vercel. App host rewrites and the strict

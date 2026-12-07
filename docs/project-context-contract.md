@@ -20,7 +20,9 @@ content equals original source.
 | Slice A schema/RPC below | **Delivered in migration/tests (this branch)** | Durable manifest metadata publish/read only; no file bytes, no UI. |
 | Object storage signed URLs, server-side byte verification, GC, context-ready publication | **Unsolved / explicit decision required** | Must not be implemented by guessing. |
 
-No product code, schema, UI, push, deploy, or GitHub issue/PR write was performed.
+The metadata schema/RPC is implemented and reviewed in this branch. No source-byte
+storage, capture client or hosted lens UI is implemented by this slice. Nothing
+has been deployed or merged.
 
 ## Evidence inspected (this checkout)
 
@@ -79,6 +81,15 @@ Rules:
   sources exist and must not be exposed without explicit `source_id`.
 
 ## 2) First implementation increment (proposed): Slice A manifest metadata
+
+Coordinator verification reran the final harness with all preceding project
+evidence/session/review migrations installed: 75 assertions, missing-finish,
+SQL-error and nonzero-child canaries, count/project/byte boundaries and all four
+observed-blocking races passed. The disposable database was confirmed removed.
+Cleanup now fails visibly if its owned database cannot be dropped; isolated
+cleanup canaries also confirmed prior failure exit codes remain preserved.
+The worker additionally reran the grant, ingest, session and review suites on
+separate disposable databases. Managed Supabase/Auth/Storage remains unverified.
 
 **Delivered (Slice A, #177, this branch):** `supabase/migrations/20261207140000_project_context_manifest.sql` adds `public.project_context_revisions` + RPCs `project_context_publish_manifest` / `project_context_read_manifest`; verified by `supabase/tests/project_context_manifest.test.sql` via `scripts/test-project-context-manifest.sh` (disposable DB, no_plan/finish + canaries). Harness evidence: 75 pgTAP assertions pass (no_plan/finish + missing-finish/SQL-error/nonzero-no-ERROR canaries) and overlapping two-session race checks pass with advisory+pg_blocking_pids observed blocking: duplicate same-sequence (both ack inventory_ready, waiter duplicate=true, 1 row), conflicting same-sequence (holder committed, waiter PT409, 1 row), revoke-vs-publish (holder revoke committed, waiter publish denied 28000), quota boundary (holder admitted 200th, waiter 54000, 200 rows). SQL boundary checks cover 5001-entry count, project 500 cap, and 64MiB manifest-bytes cap. No file bytes/storage/UI.
 

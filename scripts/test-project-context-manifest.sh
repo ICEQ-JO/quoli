@@ -63,9 +63,13 @@ cleanup() {
   if [ -n "$PGTAP_OUT" ] && [ -f "$PGTAP_OUT" ]; then rm -f "$PGTAP_OUT"; fi
   if [ "$created_db" -eq 1 ]; then
     timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-      psql -U postgres -v ON_ERROR_STOP=0 -q -t -A -c "drop database if exists \"$DB\";" >/dev/null 2>&1 || true
+      psql -U postgres -v ON_ERROR_STOP=1 -q -t -A -c "drop database if exists \"$DB\" with (force);" >/dev/null 2>&1 || {
+        echo "cleanup failed: disposable database $DB was not removed" >&2
+        if [ "$status" -eq 0 ]; then status=1; fi
+      }
   fi
-  return $status
+  trap - EXIT
+  exit "$status"
 }
 trap cleanup EXIT
 
@@ -99,6 +103,12 @@ SQL
 echo "== apply migrations =="
 psql_db < "$MIGRATION_CONNECTIONS" >/dev/null
 psql_db < "$MIGRATION_INGEST" >/dev/null
+for dependency in \
+  "$ROOT/supabase/migrations/20261207110000_project_evidence_read.sql" \
+  "$ROOT/supabase/migrations/20261207120000_project_sessions.sql" \
+  "$ROOT/supabase/migrations/20261207130000_project_review_state.sql"; do
+  psql_db --single-transaction < "$dependency" >/dev/null
+done
 psql_db < "$MIGRATION_MANIFEST" >/dev/null
 
 echo "== pgTAP =="
