@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -26,6 +26,7 @@ const MIGRATIONS = [
   join(ROOT, "supabase/migrations/20261207110000_project_evidence_read.sql"),
   join(ROOT, "supabase/migrations/20261207120000_project_sessions.sql"),
   join(ROOT, "supabase/migrations/20261207130000_project_review_state.sql"),
+  join(ROOT, "supabase/migrations/20261207140000_project_context_manifest.sql"),
 ];
 const BOOTSTRAP = join(ROOT, "supabase/tests/fixtures/project_gateway_bootstrap.sql");
 const PGRST_IMAGE = "postgrest/postgrest:v12.2.12"; // pinned; v12 config/JWT docs cited in docs/project-gateway-check.md
@@ -60,6 +61,7 @@ const temp = mkdtempSync(join(tmpdir(), "quoli-gateway-check-"));
 let cleaned = false;
 let lastPhase = "init";
 let proxyServer = null;
+let proxyControl = null;
 
 function die(msg) {
   console.error(`gateway-check: ${msg}`);
@@ -526,7 +528,7 @@ function selfTestUnlabelledCollisionSurvivesCleanup() {
   if (canaryCleanupErrors.length > 0)
     throw new Error(`canary cleanup failed: ${canaryCleanupErrors.join("; ")}`);
 }
-function startRestProxy(targetPort) {
+function startRestProxy(targetPort, control = {}) {
   return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       const raw = req.url || "/";
@@ -537,31 +539,61 @@ function startRestProxy(targetPort) {
           ? "/"
           : raw;
       const headers = { ...req.headers, host: `127.0.0.1:${targetPort}` };
-      const proxy = httpRequest(
-        {
-          hostname: "127.0.0.1",
-          port: targetPort,
-          path: stripped,
-          method: req.method,
-          headers,
-          timeout: 20_000,
-        },
-        (up) => {
-          res.writeHead(up.statusCode || 502, up.headers);
-          up.pipe(res);
-        },
-      );
-      proxy.on("timeout", () => proxy.destroy(new Error("proxy timeout")));
-      proxy.on("error", (err) => {
-        if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "proxy_error", message: String(err.message || err) }));
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = Buffer.concat(chunks);
+        const drop =
+          typeof control.shouldDropResponse === "function" &&
+          control.shouldDropResponse({ method: req.method, path: stripped, raw, body });
+        const proxy = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: targetPort,
+            path: stripped,
+            method: req.method,
+            headers,
+            timeout: 20_000,
+          },
+          (up) => {
+            if (drop) {
+              // Let upstream response arrive (commit already happened) but do not forward it.
+              up.resume();
+              up.on("end", () => {
+                try {
+                  res.destroy();
+                } catch {}
+              });
+              return;
+            }
+            res.writeHead(up.statusCode || 502, up.headers);
+            up.pipe(res);
+          },
+        );
+        proxy.on("timeout", () => proxy.destroy(new Error("proxy timeout")));
+        proxy.on("error", (err) => {
+          if (drop) {
+            try {
+              res.destroy();
+            } catch {}
+            return;
+          }
+          if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "proxy_error", message: String(err.message || err) }));
+        });
+        proxy.write(body);
+        proxy.end();
       });
-      req.pipe(proxy);
+      req.on("error", () => {
+        try {
+          res.destroy();
+        } catch {}
+      });
     });
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      resolve({ server, port: addr.port });
+      resolve({ server, port: addr.port, control });
     });
   });
 }
@@ -668,6 +700,7 @@ async function main() {
     psqlFile(MIGRATIONS[2]); // project_evidence_read
     psqlFile(MIGRATIONS[3], { singleTransaction: true }); // project_sessions: LOCK requires explicit tx
     psqlFile(MIGRATIONS[4]); // project_review_state (idempotent session-read index)
+    psqlFile(MIGRATIONS[5]); // project_context_manifest
 
     mark("start-postgrest");
     const dbUri = `postgres://authenticator:${pgPassword}@pg:5432/quoli_test`;
@@ -701,8 +734,9 @@ async function main() {
     const postgrestDirectPort = await postgrestPort();
     await waitForPostgrest(`http://127.0.0.1:${postgrestDirectPort}`);
     // Local loopback proxy exposes Supabase-style /rest/v1/* path expected by the client.
-    const proxy = await startRestProxy(postgrestDirectPort);
+    const proxy = await startRestProxy(postgrestDirectPort, {});
     proxyServer = proxy.server;
+    proxyControl = proxy.control;
     report.resources.proxyPort = proxy.port;
     const base = `http://127.0.0.1:${proxy.port}`;
     await waitForPostgrest(base);
@@ -1010,8 +1044,274 @@ async function main() {
     );
     assert.equal(rowCountAfterReplay, "1", "replay duplicated row");
     log("identical replay acknowledged idempotently (no duplicate row)");
-    // --- owner revoke then new append fails/retains queue per auth block ---
-    mark("revoke-source");
+    // --- packaged context publish via real gateway (synthetic dirty/untracked/sensitive omissions) ---
+    mark("context-prepare");
+    writeFileSync(join(root, "src.ts"), "export const x = 1;\n");
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "app.ts"), "export const y = 2;\n");
+    must("git", ["-C", root, "add", "src.ts", "src/app.ts"], { timeout: 10_000 });
+    must("git", ["-C", root, "commit", "-qm", "add src"], { timeout: 10_000 });
+    writeFileSync(join(root, "src.ts"), "export const x = 2;\n"); // dirty tracked
+    writeFileSync(join(root, "note.txt"), "untracked\n"); // untracked nonignored
+    writeFileSync(join(root, ".env.local"), "SECRET_TOKEN=do-not-store\n"); // sensitive omission
+    writeFileSync(join(root, "id_rsa"), "PRIVATE_KEY=do-not-store\n"); // sensitive omission
+
+    const contextEnv = {
+      ...process.env,
+      HOME: homeDir,
+      QUOLI_HOME: quoliHome,
+      QUOLI_NO_UPDATE_CHECK: "1",
+    };
+    const contextDbPath = join(
+      quoliHome,
+      "project-connections",
+      `${createHash("sha256").update(root).digest("hex")}.context.db`,
+    );
+
+    // First publish: commit at gateway but lose downstream response (ambiguous client outcome).
+    mark("context-publish-drop-response");
+    let dropped = 0;
+    proxyControl.shouldDropResponse = ({ path }) => {
+      if (path === "/rpc/project_context_publish_manifest" && dropped === 0) {
+        dropped += 1;
+        return true;
+      }
+      return false;
+    };
+    const publishDrop = await runAsync(
+      process.execPath,
+      [cli, "project", "context", "publish", root],
+      {
+        cwd: root,
+        env: contextEnv,
+        timeout: 60_000,
+      },
+    );
+    proxyControl.shouldDropResponse = null;
+    const publishDropRaw = `${publishDrop.stdout || ""}${publishDrop.stderr || ""}`;
+    assertNoSecrets(publishDropRaw, "context publish dropped response output");
+    assert.notEqual(
+      publishDrop.status,
+      0,
+      `dropped publish should report pending/failure: ${safe(publishDropRaw).slice(0, 400)}`,
+    );
+    const publishDropStatus = JSON.parse(String(publishDrop.stdout || "{}").trim() || "{}");
+    assert.equal(publishDropStatus.published, false);
+    assert.equal(publishDropStatus.pending, true);
+    assert.equal(typeof publishDropStatus.sequence, "number");
+    assert.equal(publishDropStatus.sequence, 1);
+
+    // Actual SQL commit happened despite lost response.
+    const revRowsAfterDrop = JSON.parse(
+      psql(`select coalesce(json_agg(json_build_object(
+      'revision_id', revision_id::text,
+      'revision_digest', revision_digest,
+      'client_sequence', client_sequence,
+      'client_recorded_at', client_recorded_at,
+      'status', 'inventory_ready',
+      'manifest', manifest
+    ) order by client_sequence), '[]'::json) from public.project_context_revisions where project_id='${projectId}' and source_id='${sourceId}';`),
+    );
+    assert.equal(
+      revRowsAfterDrop.length,
+      1,
+      "lost response should still commit one manifest revision",
+    );
+    assert.equal(Number(revRowsAfterDrop[0].client_sequence), 1);
+    assert.equal(typeof revRowsAfterDrop[0].revision_digest, "string");
+    assert.match(revRowsAfterDrop[0].revision_digest, /^sha256:[0-9a-f]{64}$/);
+    const droppedManifest = revRowsAfterDrop[0].manifest;
+    assert.equal(droppedManifest.schema_version, 1);
+    assert.equal(droppedManifest.root_kind, "git-checkout");
+    assert.equal(droppedManifest.worktree_state, "dirty");
+    const droppedFiles = new Map((droppedManifest.files || []).map((f) => [f.path, f]));
+    const droppedOmissions = new Map(
+      (droppedManifest.omissions || []).map((o) => [o.path, o.reason]),
+    );
+    assert.equal(droppedFiles.get("src.ts")?.kind, "modified");
+    assert.equal(droppedFiles.get("note.txt")?.kind, "untracked");
+    assert.equal(droppedOmissions.get(".env.local"), "sensitive_name");
+    assert.equal(droppedOmissions.get("id_rsa"), "sensitive_name");
+    assert.equal(JSON.stringify(droppedManifest).includes("SECRET_TOKEN"), false);
+    assert.equal(JSON.stringify(droppedManifest).includes("PRIVATE_KEY"), false);
+    log("manifest publish committed at gateway but client lost response (pending retained)");
+
+    // Pending row retained with identical sequence/time/manifest for retry.
+    const ctxDb1 = new DatabaseSync(contextDbPath);
+    let pendingBeforeRetry;
+    try {
+      pendingBeforeRetry = ctxDb1
+        .prepare(
+          "SELECT sequence, recorded_at, manifest FROM pending WHERE project_id=? AND source_id=?",
+        )
+        .get(projectId, sourceId);
+    } finally {
+      ctxDb1.close();
+    }
+    assert.ok(pendingBeforeRetry, "pending manifest row missing after dropped response");
+    assert.equal(Number(pendingBeforeRetry.sequence), 1);
+    assert.equal(
+      Date.parse(String(pendingBeforeRetry.recorded_at)),
+      Date.parse(String(revRowsAfterDrop[0].client_recorded_at)),
+      "pending recorded_at should match committed manifest time",
+    );
+    assert.deepEqual(
+      JSON.parse(String(pendingBeforeRetry.manifest)),
+      droppedManifest,
+      "pending manifest should match committed manifest",
+    );
+
+    // Public retry through packaged CLI after persisted backoff window.
+    mark("context-publish-retry");
+    await delay(3_500);
+    const publishRetry = await runAsync(
+      process.execPath,
+      [cli, "project", "context", "publish", root],
+      {
+        cwd: root,
+        env: contextEnv,
+        timeout: 60_000,
+      },
+    );
+    const publishRetryRaw = `${publishRetry.stdout || ""}${publishRetry.stderr || ""}`;
+    assertNoSecrets(publishRetryRaw, "context publish retry output");
+    assert.equal(
+      publishRetry.status,
+      0,
+      `context publish retry failed: ${safe(publishRetryRaw).slice(0, 500)}`,
+    );
+    const publishRetryStatus = JSON.parse(String(publishRetry.stdout || "{}").trim() || "{}");
+    assert.equal(publishRetryStatus.published, true);
+    assert.equal(publishRetryStatus.pending, false);
+    assert.equal(publishRetryStatus.blocked, false);
+    assert.equal(publishRetryStatus.sequence, 1);
+    assert.equal(publishRetryStatus.digest, revRowsAfterDrop[0].revision_digest);
+    log("manifest publish retry acknowledged with same sequence/digest");
+
+    // One revision only (duplicate ack/idempotent replay).
+    const revRowsAfterRetry = JSON.parse(
+      psql(`select coalesce(json_agg(json_build_object(
+      'revision_id', revision_id::text,
+      'revision_digest', revision_digest,
+      'client_sequence', client_sequence,
+      'client_recorded_at', client_recorded_at
+    ) order by client_sequence), '[]'::json) from public.project_context_revisions where project_id='${projectId}' and source_id='${sourceId}';`),
+    );
+    assert.equal(revRowsAfterRetry.length, 1, "retry must not create a second manifest revision");
+    assert.equal(revRowsAfterRetry[0].revision_id, revRowsAfterDrop[0].revision_id);
+    assert.equal(revRowsAfterRetry[0].revision_digest, revRowsAfterDrop[0].revision_digest);
+    assert.equal(Number(revRowsAfterRetry[0].client_sequence), 1);
+    assert.equal(
+      Date.parse(String(revRowsAfterRetry[0].client_recorded_at)),
+      Date.parse(String(revRowsAfterDrop[0].client_recorded_at)),
+      "retry must keep same client_recorded_at",
+    );
+
+    const ctxDb2 = new DatabaseSync(contextDbPath);
+    try {
+      const pendingAfterRetry = ctxDb2
+        .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
+        .get(projectId, sourceId);
+      assert.equal(Number(pendingAfterRetry.n), 0);
+    } finally {
+      ctxDb2.close();
+    }
+
+    // Owner HTTP read returns expected source/revision/inventory_ready and server digest.
+    mark("context-owner-read");
+    const manifestRead = await httpJson(`${base}/rpc/project_context_read_manifest`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_project_id: projectId, p_source_id: sourceId },
+    });
+    assert.equal(
+      manifestRead.status,
+      200,
+      `project_context_read_manifest status ${manifestRead.status}`,
+    );
+    assert.equal(manifestRead.json?.schema_version, 1);
+    assert.equal(manifestRead.json?.project_id, projectId);
+    assert.equal(manifestRead.json?.source_id, sourceId);
+    assert.equal(manifestRead.json?.revision?.revision_id, revRowsAfterDrop[0].revision_id);
+    assert.equal(manifestRead.json?.revision?.revision_digest, revRowsAfterDrop[0].revision_digest);
+    assert.equal(manifestRead.json?.revision?.status, "inventory_ready");
+    assert.equal(Number(manifestRead.json?.revision?.client_sequence), 1);
+    assert.equal(manifestRead.json?.manifest?.worktree_state, "dirty");
+    assertNoSecrets(JSON.stringify(manifestRead.json), "context owner read response");
+    log("owner manifest read returned expected revision/digest/status");
+
+    // Foreign/anon/direct-table denials for manifest.
+    mark("context-deny-read");
+    const manifestForeign = await httpJson(`${base}/rpc/project_context_read_manifest`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerB)),
+      body: { p_project_id: projectId, p_source_id: sourceId },
+    });
+    assert.equal(
+      manifestForeign.status,
+      500,
+      `foreign manifest read status ${manifestForeign.status}`,
+    );
+    assert.equal(manifestForeign.json?.code, "P0002");
+    assertNoSecrets(
+      JSON.stringify(manifestForeign.json ?? manifestForeign.text),
+      "foreign manifest read",
+    );
+
+    const manifestAnon = await httpJson(`${base}/rpc/project_context_read_manifest`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: { p_project_id: projectId, p_source_id: sourceId },
+    });
+    assert.equal(manifestAnon.status, 401, `anon manifest read status ${manifestAnon.status}`);
+    assert.equal(manifestAnon.json?.code, "42501", "anon manifest read SQLSTATE");
+    assertNoSecrets(JSON.stringify(manifestAnon.json ?? manifestAnon.text), "anon manifest read");
+
+    const manifestTableAnon = await httpJson(
+      `${base}/project_context_revisions?select=revision_id&limit=1`,
+      {
+        headers: anonHeaders(),
+      },
+    );
+    assert.notEqual(manifestTableAnon.status, 200, "anon direct table read must not succeed");
+    assert.ok(
+      [401, 403].includes(manifestTableAnon.status),
+      `anon direct manifest table status ${manifestTableAnon.status}`,
+    );
+    assert.ok(
+      ["42501", "PGRST301"].includes(String(manifestTableAnon.json?.code || "")),
+      `anon direct manifest table SQLSTATE ${safe(JSON.stringify(manifestTableAnon.json ?? manifestTableAnon.text))}`,
+    );
+    assertNoSecrets(
+      JSON.stringify(manifestTableAnon.json ?? manifestTableAnon.text),
+      "anon manifest table",
+    );
+
+    const manifestTableAuth = await httpJson(
+      `${base}/project_context_revisions?select=revision_id&limit=1`,
+      {
+        headers: authHeaders(ownerToken(ownerA)),
+      },
+    );
+    assert.notEqual(
+      manifestTableAuth.status,
+      200,
+      "authenticated direct table read must not succeed",
+    );
+    assert.ok(
+      [401, 403].includes(manifestTableAuth.status),
+      `auth direct manifest table status ${manifestTableAuth.status}`,
+    );
+    assert.ok(
+      ["42501", "PGRST301"].includes(String(manifestTableAuth.json?.code || "")),
+      `auth direct manifest table SQLSTATE ${safe(JSON.stringify(manifestTableAuth.json ?? manifestTableAuth.text))}`,
+    );
+    assertNoSecrets(
+      JSON.stringify(manifestTableAuth.json ?? manifestTableAuth.text),
+      "auth manifest table",
+    );
+    log("manifest read/table denials asserted (foreign/anon/authenticated direct)");
+
     const revokeRes = await httpJson(`${base}/rpc/project_source_revoke`, {
       method: "POST",
       headers: authHeaders(ownerToken(ownerA)),
@@ -1127,6 +1427,51 @@ async function main() {
       `select count(*) from public.project_events where source_id='${sourceId}';`,
     );
     assert.equal(totalRows, "1", "revoked append created rows");
+
+    // revoked source must also block packaged context publish (no new revision, pending retained)
+    mark("context-publish-after-revoke");
+    writeFileSync(join(root, "note.txt"), "untracked changed after revoke\n");
+    const publishRevoked = await runAsync(
+      process.execPath,
+      [cli, "project", "context", "publish", root],
+      {
+        cwd: root,
+        env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
+        timeout: 60_000,
+      },
+    );
+    const publishRevokedRaw = `${publishRevoked.stdout || ""}${publishRevoked.stderr || ""}`;
+    assertNoSecrets(publishRevokedRaw, "context publish after revoke output");
+    assert.notEqual(
+      publishRevoked.status,
+      0,
+      `context publish after revoke must fail: ${safe(publishRevokedRaw).slice(0, 400)}`,
+    );
+    const publishRevokedStatus = JSON.parse(String(publishRevoked.stdout || "{}").trim() || "{}");
+    assert.equal(publishRevokedStatus.published, false);
+    assert.equal(publishRevokedStatus.pending, true);
+    assert.equal(publishRevokedStatus.blocked, true);
+    const ctxDbRevoked = new DatabaseSync(contextDbPath);
+    try {
+      const pending = ctxDbRevoked
+        .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
+        .get(projectId, sourceId);
+      assert.equal(Number(pending.n), 1, "revoked context publish should retain pending");
+    } finally {
+      ctxDbRevoked.close();
+    }
+    const revRowsAfterRevoke = JSON.parse(
+      psql(
+        `select coalesce(json_agg(json_build_object('revision_id', revision_id::text, 'client_sequence', client_sequence)), '[]'::json) from public.project_context_revisions where project_id='${projectId}' and source_id='${sourceId}';`,
+      ),
+    );
+    assert.equal(
+      revRowsAfterRevoke.length,
+      1,
+      "revoked context publish must not create a new revision",
+    );
+    assert.equal(Number(revRowsAfterRevoke[0].client_sequence), 1);
+    log("context publish after revoke blocked, pending retained, no new revision");
 
     // --- owner reads remain available after source revocation (synthetic evidence) ---
     mark("owner-read-revoked-history");

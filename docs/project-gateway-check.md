@@ -1,6 +1,6 @@
-# Project gateway check (Phase 1.5/3/5, #160, #170)
+# Project gateway check (Phase 1.5/3/5 + Phase 2/5 manifest publish, #160, #170, #182)
 
-Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, and owner session-read/review-state RPCs, through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
+Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, owner session-read/review-state RPCs, and packaged `project context publish` manifest metadata flow through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
 
 ## What it covers
 
@@ -14,17 +14,23 @@ Reproducible disposable-local check that exercises the packaged project connecti
   - `supabase/migrations/20261207110000_project_evidence_read.sql`
   - `supabase/migrations/20261207120000_project_sessions.sql` (inside `psql --single-transaction`; the migration's first `LOCK TABLE public.project_events IN SHARE ROW EXCLUSIVE MODE` fails outside an explicit transaction by design)
   - `supabase/migrations/20261207130000_project_review_state.sql`
+  - `supabase/migrations/20261207140000_project_context_manifest.sql`
 - through real gateway HTTP (PostgREST RPC): owner `project_create` + `project_setup_start` succeed; foreign owner and anon owner-RPC calls are denied;
 - runs the actual copied release `project link` CLI against the loopback gateway with an explicit `QUOLI_PROJECT_SERVICE_URL` and synthetic public `apikey`; replay of the one-use setup code is rejected by the gateway;
 - installs `project setup --delivery` with the actual copied CLI in an isolated synthetic Git checkout/HOME/QUOLI_HOME;
 - pauses only the owned gateway container, invokes the real generated hook command with a synthetic Claude hook payload, verifies a queued stable UUID and redacted payload with fixed `claude-code` source;
 - brings the owned gateway back online, runs actual `project flush`, verifies the acknowledged batch clears the queue and the corresponding SQL row exists exactly once with the same stable UUID;
 - replays the identical batch through HTTP and verifies idempotent acknowledgement with no duplicate row;
+- runs packaged `project context publish <repo>` through the real gateway against a synthetic dirty/untracked checkout: `.env.local` and `id_rsa` are present locally but omitted by sensitive-name handling before manifest persistence/upload; first publish commits at the gateway but the proxy drops the downstream HTTP response, so the packaged CLI reports pending/failure; SQL shows one committed `inventory_ready` revision; the retained pending row keeps the same sequence/time/manifest; after the persisted backoff window a public packaged retry acknowledges the same sequence/digest and no second revision is created;
+- verifies owner HTTP `project_context_read_manifest` returns expected source/revision/inventory_ready status and server digest; denies foreign owner (500/P0002), anon read RPC (401/42501), and anon/authenticated direct `project_context_revisions` table reads (401/403 + 42501/PGRST301);
 - revokes the source as owner via gateway HTTP, verifies a new local admission is retained and direct ingest/flush fail with authorization block (no leaked credentials);
+- attempts packaged `project context publish` after revoke and asserts nonzero/auth failure with pending retained and no new context revision;
 - verifies owner HTTP reads after packaged admission/flush: `project_read_events`, `project_list_sessions`, and `project_read_session_events` return exact namespaced identity and recorded/received/stored-redacted evidence for the revoked source's session (revoked history stays readable);
 - denies foreign owner and anonymous callers for read/review RPCs and direct table access with asserted HTTP status + SQLSTATE (`project not found`/`P0002` for foreign owner, `401`/`42501` for anon RPCs, `401`/`42501` for anon direct table reads, `403`/`42501` for authenticated direct table reads);
 - exercises a real HTTP review-state roundtrip (`get` -> `finish` -> `get` -> stale `finish` -> `undo` -> `finish`) and asserts version/revision contracts, stale-state rejection (`40001`), new accepted evidence invalidation, and idempotent replay not dirtying review;
 - exercises bounded cursor traversal with synthetic HTTP fixtures: session list (`p_limit=1`, two sessions, two pages + terminal null cursor) and session events (`p_limit=2`, three events, two pages + terminal null cursor), asserting exact IDs/counts/cursors.
+
+All checks use synthetic files/IDs only. The harness asserts no `qp_`/`qc_`/JWT values in outputs and avoids comparing/printing whole credential-bearing bodies in assertion failures.
 
 The script refuses unsafe resource-name overrides, never touches existing DB/container state, never reads existing user data or real captured history, executes only synthetic canaries, and cleans up only resources it created (on success/failure/signals). No `docker prune`.
 
@@ -44,7 +50,7 @@ node scripts/check-project-gateway.mjs
 
 Exit code is nonzero on missing prerequisites, unexpected HTTP/SQL/ack/persistence results, or cleanup/resource failures.
 
-## Exact results (this run)
+## Exact results (local synthetic run)
 
 Run: 2026-12-08 (Linux, Node v24.16.0, Docker 29.9.2). Commands run with `/home/iceq/.nvm/versions/node/v24.16.0/bin/node` on `PATH`.
 
