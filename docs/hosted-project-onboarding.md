@@ -45,13 +45,21 @@ with an explicit message.
 
 ## Verification
 
-Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture`:
+Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture` on
+`ICEQ-JO/saas-onboarding-acceptance` (from `origin/ICEQ-JO/saas-onboarding-reviewed`):
 
 - `pnpm typecheck` pass.
 - `node --import tsx --test tests/hosted-projects.test.ts` pass (7/7).
-- `pnpm exec biome check web/src/class/HostedProjects.tsx web/src/class/ClassApp.tsx web/src/class/class.css tests/hosted-projects.test.ts scripts/check-hosted-projects.mjs` pass (0 errors).
-- `QUOLI_PLAYWRIGHT_MODULE=/home/iceq/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright-core/index.mjs QUOLI_SCREENSHOT_DIR=/tmp/quoli-hosted-projects-shots-final node scripts/check-hosted-projects.mjs` pass (46 checks). Synthetic loopback Vite dev server, intercepted Supabase only, no real auth/mutation/private browser profile. Covered: StrictMode mount/create, create/select/reload/back-forward, mint/copy/cancel, cancel-after-reload without in-memory code (consent reset asserted), delayed stale mint/cancel/revoke/status epoch guards with request/release barriers, rejected RPC + 500 mutation errors with no stuck busy state, actual sign-out UI with delayed mint released after sign-out (no prompt restored), missing/mutable package config actionable disabled states, expiry, scoped axe, desktop/mobile rich+expired overflow screenshots.
-- Confirmation screenshots (same harness run, `/tmp/quoli-hosted-projects-shots-final`): `desktop.png`, `desktop-expired.png`, `mobile-rich.png`, `mobile-expired.png`; axe `axe-scoped.json` = `[]`.
+- `pnpm exec biome check scripts/check-hosted-projects.mjs tests/hosted-projects.test.ts` pass (touched owned files).
+- `QUOLI_PLAYWRIGHT_MODULE=/home/iceq/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright-core/index.mjs QUOLI_SCREENSHOT_DIR=/tmp/quoli-hosted-projects-acceptance-1796657283 node scripts/check-hosted-projects.mjs` pass (**53 results / 43 asserted checks**; screenshot/overflow/axe-scope milestones reported separately). Synthetic loopback Vite dev server, intercepted Supabase only, fresh browser contexts, no real auth/mutation/private browser profile.
+
+Focused acceptance cases added and asserted in the same harness:
+
+- **Clipboard rejection (asserted):** denied `navigator.clipboard.writeText` in an isolated browser context; real Copy click with setup prompt visible shows the manual-selection fallback (`Copy failed. Select the text manually.`), leaves the setup code and instruction text present/selectable, and produces no secret leak/uncaught page error. No clipboard write succeeds.
+- **Keyboard (asserted):** Tab/Space/Enter flow accepts disclosure (Space toggle, `:focus-visible` on focused checkbox), types project name, creates project (Enter), mints setup code (Enter), cancels pending codes (Space) with focus moving to interactive controls and actions taking effect; no mouse-click substitution.
+- **Same-app account switch (asserted):** visible setup prompt plus a second delayed old-account mint pending; fixture switched to a user-2 with no projects/codes and `/auth/v1/` returning user-2; a synthetic `BroadcastChannel` `SIGNED_IN` message on the installed SDK storageKey channel (`sb-xjmuqwertdohaqlljyhw-auth-token`) plus matching localStorage session update triggers the real client `onAuthStateChange` path (ClassApp remounts `HostedProjects` by user id). Prompt disappears, user-2/no-old-projects state is shown, and the released delayed old mint response cannot restore the prompt. Limitation: this uses the SDK broadcast transport, not `auth.setSession()` (no real `setSession`/`getUser` network round trip); auth/RPC remain synthetic/intercepted.
+
+Existing coverage remains green in the same run: StrictMode mount/create, create/select/reload/back-forward, mint/copy/cancel, cancel-after-reload without in-memory code, delayed stale mint/cancel/revoke/status guards, rejected RPC + 500 mutation errors with no stuck busy state, sign-out delayed-mint no-restore, missing/mutable package config disabled states, expiry, scoped axe (`axe-scoped.json` = `[]`), desktop/mobile rich+expired overflow screenshots.
 
 ## Remaining limits
 
@@ -60,11 +68,5 @@ Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture`:
 - The separate queue and SQL receiver components are reviewed (#152/#153), but this
   default onboarding instruction does not enable delivery. Hook activation and
   background draining remain #140/#156 work.
-- In-session account switching is not browser-proven (sign-out delayed-response case is covered; account-switch case is marked unverified in harness).
-
-Coordinator reran the browser harness on the integrated branch, inspected the
-desktop/mobile confirmation screenshots, and verified zero scoped axe violations.
-The harness records 46 milestones, including an explicit unverified account-switch
-marker; this is not 46 independently asserted acceptance tests. All 361 application
-tests and typecheck passed. Real authentication and production readiness remain
-unverified.
+- Account-switch coverage is synthetic: it exercises the real `onAuthStateChange` consumer path via the SDK BroadcastChannel transport in an isolated browser context, not real Supabase auth/session-refresh/user-fetch behavior.
+- No production auth/real-Claude/Supabase readiness claim. This is preview evidence only.

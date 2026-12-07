@@ -152,6 +152,37 @@ function authState() {
   };
 }
 
+function fakeJwt(payload) {
+  const h = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${h}.${p}.sig`;
+}
+
+function authStateFor(userId, email, n = 2) {
+  const user = {
+    id: userId,
+    email,
+    aud: "authenticated",
+    role: "authenticated",
+    app_metadata: {},
+    user_metadata: {},
+  };
+  return {
+    access_token: fakeJwt({
+      sub: userId,
+      email,
+      role: "authenticated",
+      aud: "authenticated",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    refresh_token: `test-refresh-token-${n}`,
+    token_type: "bearer",
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    user,
+  };
+}
+
 async function newContext(browser, viewport) {
   const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
   await context.addInitScript((state) => {
@@ -192,7 +223,11 @@ function makeApi(state) {
     }
     if (state.delayMsGlobal && path.includes(state.delayMsGlobal.for))
       await new Promise((r) => setTimeout(r, state.delayMsGlobal.ms));
-    if (path.includes("/auth/v1/")) return reply(200, { ...authState(), user: authState().user });
+    if (path.includes("/auth/v1/")) {
+      const user = state.user ?? authState().user;
+      const base = state.authResponse ?? authState();
+      return reply(200, { ...base, user });
+    }
     if (path.includes("/rest/v1/rpc/my_account"))
       return reply(200, { computers: 0, lastUploadAt: null, sessions: 0 });
     if (path.includes("/rest/v1/rpc/link_age")) return reply(200, null);
@@ -790,11 +825,7 @@ async function runDesktopOnly(browser, base) {
   assert.equal(await page2.getByText("Setup code", { exact: true }).count(), 0);
   record("desktop:signout-clears-secret-no-delayed-restore");
 
-  // Account replacement within the mounted app is not fully proven here.
-  // Supabase auth events can be synthesized, but the exact client wiring is easy to
-  // get wrong; a false "pass" would be worse than an honest gap.
   await context2.close();
-  record("desktop:account-switch-in-session-unverified");
 
   // Loading/error/retry/unavailable project
   const context4 = await newContext(browser, { width: 1360, height: 900 });
@@ -1022,6 +1053,275 @@ async function runMobile(browser, base) {
   await context.close();
 }
 
+async function runAccountSwitch(browser, base) {
+  const context = await browser.newContext({
+    viewport: { width: 1360, height: 900 },
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript((state) => {
+    localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(state));
+  }, authState());
+  const mintGate = makeGate();
+  const state = {
+    allowOrigin: new URL(base).origin,
+    projects: [{ project_id: ALPHA_ID, name: "alpha", created_at: "2026-12-07T12:00:00Z" }],
+    sources: [],
+    pending: [],
+    mintCount: 0,
+    nextN: 90,
+    nextId() {
+      return `11111111-1111-4111-8111-${String(this.nextN++).padStart(12, "0")}`;
+    },
+    lastMinted: null,
+    expiry: null,
+    failRpc: null,
+    createError: false,
+    mintError: false,
+    cancelError: false,
+    revokeError: false,
+    listError: false,
+    statusError: null,
+    delayMs: null,
+    delayMsGlobal: null,
+    user: authState().user,
+    authResponse: authState(),
+  };
+  await context.route("**/*", makeApi(state));
+  const page = await context.newPage();
+  attachLogging(page, "account-switch");
+
+  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page
+    .locator(".class-project-detail-name", { hasText: "alpha" })
+    .waitFor({ timeout: 20_000 });
+  await page
+    .getByLabel("I understand and want to connect this project to the selected service.")
+    .check();
+
+  // First mint completes: visible setup prompt.
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
+  await page.locator(".class-instruction").waitFor({ timeout: 10_000 });
+  record("account-switch:prompt-visible-before-switch");
+
+  // Second mint delayed while prompt is visible (pending old-account response).
+  state.delayMs = {
+    for: "/rest/v1/rpc/project_setup_start",
+    project: ALPHA_ID,
+    gate: mintGate,
+    started: 0,
+  };
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "account-switch delayed mint started");
+
+  // Switch fixture to a different user with no old projects/codes.
+  const user2 = authStateFor("user-2", "other@example.test", 2);
+  state.user = user2.user;
+  state.authResponse = user2;
+  state.projects = [];
+  state.sources = [];
+  state.pending = [];
+
+  // Real client's onAuthStateChange path: BroadcastChannel message on the SDK's
+  // storageKey channel (supabase-js v2/auth-js GoTrueClient listens and calls
+  // _notifyAllSubscribers). Limitation: uses the SDK broadcast transport, not
+  // auth.setSession() (which would also persist+fetch user); localStorage and
+  // /auth/v1/ responses are updated so the browser/client state is consistent.
+  await page.evaluate((session) => {
+    localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(session));
+    const bc = new BroadcastChannel("sb-xjmuqwertdohaqlljyhw-auth-token");
+    bc.postMessage({ event: "SIGNED_IN", session });
+    bc.close();
+  }, user2);
+
+  // Prompt disappears and app shows the new account (no old projects/codes).
+  await page.getByText("other@example.test", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.locator(".class-codebox").waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(await page.locator(".class-instruction").count(), 0);
+  await page.getByText("No projects yet.", { exact: true }).waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator(".class-project-item", { hasText: /^alpha/ }).count(), 0);
+  record("account-switch:prompt-cleared-and-user2-visible");
+
+  // Old delayed mint response cannot restore the prompt.
+  mintGate.release();
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator(".class-codebox").count(), 0);
+  assert.equal(await page.locator(".class-instruction").count(), 0);
+  assert.equal(await page.getByText("No projects yet.", { exact: true }).count(), 1);
+  assert.equal(await page.locator(".class-project-item", { hasText: /^alpha/ }).count(), 0);
+  record("account-switch:delayed-old-mint-not-restored");
+
+  await context.close();
+}
+
+async function runKeyboard(browser, base) {
+  const context = await newContext(browser, { width: 1360, height: 900 });
+  const state = emptyState(new URL(base).origin);
+  await context.route("**/*", makeApi(state));
+  const page = await context.newPage();
+  attachLogging(page, "keyboard");
+  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page
+    .locator(".class-project-detail-name", { hasText: "alpha" })
+    .waitFor({ timeout: 20_000 });
+
+  async function focusByTab(name, role, max = 40) {
+    for (let i = 0; i < max; i++) {
+      await page.keyboard.press("Tab");
+      const info = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return { interactive: false, tag: "BODY" };
+        const tag = el.tagName.toLowerCase();
+        const role = el.getAttribute("role");
+        const interactive =
+          ["a", "button", "input", "select", "textarea"].includes(tag) ||
+          el.hasAttribute("tabindex") ||
+          role === "checkbox";
+        const style = getComputedStyle(el);
+        const visible = style.display !== "none" && style.visibility !== "hidden";
+        const fv = el.matches(":focus-visible");
+        return {
+          interactive: interactive && visible,
+          tag,
+          role,
+          fv,
+          name: (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 80),
+        };
+      });
+      assert(info.interactive, `Tab landed on non-interactive element: ${JSON.stringify(info)}`);
+      const match = await page
+        .getByRole(role, { name, exact: true })
+        .evaluate((el) => el === document.activeElement)
+        .catch(() => false);
+      if (match) return info;
+    }
+    throw new Error(`could not tab to ${role} ${name}`);
+  }
+
+  // Disclosure: Tab to checkbox, Space toggles.
+  const disc = await focusByTab(
+    "I understand and want to connect this project to the selected service.",
+    "checkbox",
+  );
+  const consent = page.getByLabel(
+    "I understand and want to connect this project to the selected service.",
+  );
+  assert.equal(await consent.isChecked(), false);
+  assert.equal(disc.fv, true, `disclosure should show keyboard focus: ${JSON.stringify(disc)}`);
+  await page.keyboard.press("Space");
+  assert.equal(await consent.isChecked(), true);
+  record("keyboard:space-toggles-disclosure-focus-visible");
+
+  // Name input: Tab then type.
+  await focusByTab("New project name", "textbox");
+  await page.keyboard.type("kbd");
+  assert.equal(await page.getByLabel("New project name").inputValue(), "kbd");
+
+  // Create project: Tab then Enter.
+  await focusByTab("Create project", "button");
+  await page.keyboard.press("Enter");
+  await page.locator(".class-project-detail-name", { hasText: "kbd" }).waitFor({ timeout: 10_000 });
+  record("keyboard:enter-creates-project");
+
+  // Generate setup code: Tab then Enter.
+  await focusByTab("Generate setup code", "button");
+  await page.keyboard.press("Enter");
+  await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
+  await page.locator(".class-instruction").waitFor({ timeout: 10_000 });
+  record("keyboard:enter-mints-code");
+
+  // Cancel pending codes: Tab then Space.
+  await focusByTab("Cancel pending codes", "button");
+  await page.keyboard.press("Space");
+  await page.locator(".class-codebox").waitFor({ state: "detached", timeout: 10_000 });
+  const kbd = state.projects.find((p) => p.name === "kbd");
+  assert(kbd, "keyboard-created project missing");
+  assert.equal(state.pending.filter((p) => p.project_id === kbd.project_id).length, 0);
+  record("keyboard:space-cancels-pending-codes");
+
+  await context.close();
+}
+
+async function runClipboardRejection(browser, base) {
+  const context = await browser.newContext({
+    viewport: { width: 1360, height: 900 },
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript((state) => {
+    localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(state));
+  }, authState());
+  // Isolated context only: clipboard writes must not happen in the user's browser.
+  await context.addInitScript(() => {
+    const denied = () => Promise.reject(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: denied, readText: denied },
+      configurable: true,
+    });
+  });
+  const state = emptyState(new URL(base).origin);
+  await context.route("**/*", makeApi(state));
+  const page = await context.newPage();
+  attachLogging(page, "clipboard");
+  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page
+    .locator(".class-project-detail-name", { hasText: "alpha" })
+    .waitFor({ timeout: 20_000 });
+  await page
+    .getByLabel("I understand and want to connect this project to the selected service.")
+    .check();
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
+  await page.locator(".class-instruction").waitFor({ timeout: 10_000 });
+
+  const codeText = (await page.locator(".class-codebox code.class-pair").textContent())?.trim();
+  const instructionText = (await page.locator(".class-command-block code").textContent())?.trim();
+  assert.match(codeText ?? "", /^qc_[0-9a-f]{48}$/);
+  assert(instructionText?.includes("--accept-project-storage"));
+
+  // Real Copy button click while prompt visible; clipboard rejects.
+  const instruction = page.locator(".class-instruction");
+  await instruction.getByRole("button", { name: "Copy", exact: true }).click();
+  await instruction
+    .getByRole("status")
+    .filter({ hasText: "Copy failed. Select the text manually." })
+    .waitFor({ timeout: 5_000 });
+
+  // Original instruction/code text remains available and selectable.
+  assert.equal(
+    (await page.locator(".class-codebox code.class-pair").textContent())?.trim(),
+    codeText,
+  );
+  assert.equal(
+    (await page.locator(".class-command-block code").textContent())?.trim(),
+    instructionText,
+  );
+  const selectable = await page.evaluate(() => {
+    const code = document.querySelector(".class-codebox code.class-pair");
+    const cmd = document.querySelector(".class-command-block code");
+    const sel = window.getSelection();
+    function canSelect(el) {
+      if (!el || !sel) return false;
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return sel.toString().trim().length > 0;
+    }
+    const codeSel = canSelect(code);
+    const codeSelected = sel?.toString().trim();
+    const cmdSel = canSelect(cmd);
+    const cmdSelected = sel?.toString().trim();
+    sel?.removeAllRanges();
+    return { codeSel, cmdSel, codeSelected, cmdSelected };
+  });
+  assert.equal(selectable.codeSel, true);
+  assert.equal(selectable.cmdSel, true);
+  assert.equal(selectable.codeSelected, codeText);
+  assert.equal(selectable.cmdSelected, instructionText);
+  record("clipboard:rejection-shows-fallback-keeps-text-selectable");
+  await context.close();
+}
+
 async function runAxeAndScreenshots(browser, base) {
   // Desktop screenshot + axe on a rich state (project selected, code minted)
   const context = await newContext(browser, { width: 1360, height: 900 });
@@ -1200,6 +1500,9 @@ async function main() {
     await runAxeAndScreenshots(browser, dev.base);
 
     await runBadConfig(browser);
+    await runClipboardRejection(browser, dev.base);
+    await runKeyboard(browser, dev.base);
+    await runAccountSwitch(browser, dev.base);
 
     // secret logging assertions
     const joined = consoleTexts.join("\n");
@@ -1259,8 +1562,34 @@ async function main() {
     assert.equal(fatalConsole.length, 0, `console errors:\n${fatalConsole.join("\n")}`);
     record("no-unexpected-console-page-errors");
 
-    writeFileSync(join(out, "results.json"), JSON.stringify({ ok: true, out, results }, null, 2));
-    console.log(JSON.stringify({ ok: true, out, resultsCount: results.length }, null, 2));
+    const asserted = results.filter(
+      (r) =>
+        !r.includes("screenshot") &&
+        !r.includes("no-horizontal-overflow") &&
+        !r.startsWith("axe:scoped-violations"),
+    );
+    writeFileSync(
+      join(out, "results.json"),
+      JSON.stringify(
+        {
+          ok: true,
+          out,
+          resultsCount: results.length,
+          assertedCount: asserted.length,
+          results,
+          asserted,
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(
+      JSON.stringify(
+        { ok: true, out, resultsCount: results.length, assertedCount: asserted.length },
+        null,
+        2,
+      ),
+    );
   } finally {
     if (browser) await browser.close().catch(() => {});
     dev.child.kill("SIGTERM");
