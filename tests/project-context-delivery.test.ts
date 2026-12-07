@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -425,15 +425,35 @@ test("public publish accepts sensitive-name omissions but never persists bytes",
     const calls: Array<Record<string, unknown>> = [];
     const fetchImpl: typeof fetch = async (_url, init) => {
       calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      return Response.json({ schema_version: 1, project_id: PROJECT, source_id: SOURCE, revision_id: "30000000-0000-4000-8000-000000000001", revision_digest: `sha256:${"c".repeat(64)}`, status: "inventory_ready", duplicate: false });
+      return Response.json({
+        schema_version: 1,
+        project_id: PROJECT,
+        source_id: SOURCE,
+        revision_id: "30000000-0000-4000-8000-000000000001",
+        revision_digest: `sha256:${"c".repeat(64)}`,
+        status: "inventory_ready",
+        duplicate: false,
+      });
     };
     const r = await publishProjectContext(f.root, { fetchImpl, now: () => 1000 });
     assert.equal(r.pendingForSource, 0);
     assert.equal(calls.length, 1);
-    const manifest = calls[0].p_manifest as { omissions?: Array<{ path: string; reason: string }>; files?: Array<{ path: string }> };
-    assert.equal(manifest.omissions?.some((o) => o.path === ".env.local" && o.reason === "sensitive_name"), true);
-    assert.equal(manifest.omissions?.some((o) => o.path === "id_rsa" && o.reason === "sensitive_name"), true);
-    assert.equal(manifest.files?.some((f2) => f2.path === ".env.local" || f2.path === "id_rsa"), false);
+    const manifest = calls[0].p_manifest as {
+      omissions?: Array<{ path: string; reason: string }>;
+      files?: Array<{ path: string }>;
+    };
+    assert.equal(
+      manifest.omissions?.some((o) => o.path === ".env.local" && o.reason === "sensitive_name"),
+      true,
+    );
+    assert.equal(
+      manifest.omissions?.some((o) => o.path === "id_rsa" && o.reason === "sensitive_name"),
+      true,
+    );
+    assert.equal(
+      manifest.files?.some((f2) => f2.path === ".env.local" || f2.path === "id_rsa"),
+      false,
+    );
     const sentManifest = JSON.stringify(manifest);
     assert.equal(sentManifest.includes("SECRET_TOKEN"), false);
     assert.equal(sentManifest.includes("PRIVATE KEY"), false);
@@ -465,24 +485,209 @@ test("redaction-unstable path is rejected before stage and on corrupt persisted-
         head_commit: null,
         worktree_state: "clean",
         files: [],
-        omissions: [{ path: "leak qp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt", reason: "binary" }],
+        omissions: [
+          {
+            path: "leak qp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+            reason: "binary",
+          },
+        ],
       } as unknown as import("../shared/project-context.ts").ProjectContextManifest;
-      assert.throws(() => outbox.stageCaptured(bad, new Date().toISOString()), /Manifest is invalid/);
+      assert.throws(
+        () => outbox.stageCaptured(bad, new Date().toISOString()),
+        /Manifest is invalid/,
+      );
       assert.equal(outbox.pendingForCurrentBinding(), null);
 
       // simulate corrupt persisted row already on disk: flush must not transmit
-      outbox.db.prepare("INSERT OR IGNORE INTO source_state(project_id,source_id,next_sequence) VALUES(?,?,1)").run(PROJECT, SOURCE);
-      outbox.db.prepare("INSERT OR IGNORE INTO delivery(project_id,source_id,binding_key) VALUES(?,?,?)").run(PROJECT, SOURCE, (outbox as unknown as { key: string }).key);
-      outbox.db.prepare("INSERT INTO pending(sequence,project_id,source_id,recorded_at,manifest,bytes,created_at,binding_key) VALUES(?,?,?,?,?,?,?,?)")
-        .run(1, PROJECT, SOURCE, new Date().toISOString(), JSON.stringify(bad), 10, new Date().toISOString(), (outbox as unknown as { key: string }).key);
+      outbox.db
+        .prepare(
+          "INSERT OR IGNORE INTO source_state(project_id,source_id,next_sequence) VALUES(?,?,1)",
+        )
+        .run(PROJECT, SOURCE);
+      outbox.db
+        .prepare("INSERT OR IGNORE INTO delivery(project_id,source_id,binding_key) VALUES(?,?,?)")
+        .run(PROJECT, SOURCE, (outbox as unknown as { key: string }).key);
+      outbox.db
+        .prepare(
+          "INSERT INTO pending(sequence,project_id,source_id,recorded_at,manifest,bytes,created_at,binding_key) VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          1,
+          PROJECT,
+          SOURCE,
+          new Date().toISOString(),
+          JSON.stringify(bad),
+          10,
+          new Date().toISOString(),
+          (outbox as unknown as { key: string }).key,
+        );
       let called = 0;
-      const status = await outbox.flush({ fetchImpl: (async () => { called++; return Response.json({}); }) as typeof fetch, now: Date.now() + 60_000 });
+      const status = await outbox.flush({
+        fetchImpl: (async () => {
+          called++;
+          return Response.json({});
+        }) as typeof fetch,
+        now: Date.now() + 60_000,
+      });
       assert.equal(called, 0);
       assert.equal(status.pendingForSource, 1);
     } finally {
       outbox.close();
     }
   } finally {
+    f.cleanup();
+  }
+});
+
+test("two-process public publish keeps one immutable pending while lease is held", async () => {
+  const f = await fixture();
+  const node24 = "/home/iceq/.nvm/versions/node/v24.16.0/bin/node";
+  const marker = join(f.temp, "request.arrived");
+  const release = join(f.temp, "request.release");
+  const portFile = join(f.temp, "port.txt");
+  const calls: Array<Record<string, unknown>> = [];
+  const server = (await import("node:http")).createServer(async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    calls.push(parsed);
+    writeFileSync(marker, "1");
+    const start = Date.now();
+    while (!existsSync(release)) {
+      if (Date.now() - start > 10_000) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        schema_version: 1,
+        project_id: PROJECT,
+        source_id: SOURCE,
+        revision_id: "30000000-0000-4000-8000-000000000001",
+        revision_digest: `sha256:${"c".repeat(64)}`,
+        status: "inventory_ready",
+        duplicate: calls.length > 1,
+      }),
+    );
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  // point binding at local server
+  const link = JSON.parse(readFileSync(projectLinkFile(f.root), "utf8")) as Record<string, unknown>;
+  (link.service as Record<string, unknown>).url = `http://127.0.0.1:${port}`;
+  writeFileSync(projectLinkFile(f.root), JSON.stringify(link) + "\n");
+  writeFileSync(portFile, String(port));
+
+  const childScript = join(f.temp, "child.mjs");
+  writeFileSync(
+    childScript,
+    `
+import { publishProjectContext } from ${JSON.stringify(join(process.cwd(), "server/project-context-delivery.ts"))};
+const root = process.argv[2];
+const home = process.argv[3];
+process.env.QUOLI_HOME = home;
+const r = await publishProjectContext(root, { now: () => Date.now() });
+process.stdout.write(JSON.stringify({ pendingForSource: r.pendingForSource, sequence: r.sequence, digest: r.lastPublishedDigest ?? null }));
+`,
+  );
+
+  const runChild = async () => {
+    const { spawn } = await import("node:child_process");
+    const child = spawn(node24, ["--import", "tsx", childScript, f.root, process.env.QUOLI_HOME!], {
+      cwd: process.cwd(),
+      env: { ...process.env, QUOLI_HOME: process.env.QUOLI_HOME! },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => {
+      out += String(d);
+    });
+    child.stderr.on("data", (d) => {
+      err += String(d);
+    });
+    const done = new Promise<{ code: number | null; out: string; err: string }>((resolve) =>
+      child.on("close", (code) => resolve({ code, out, err })),
+    );
+    return { child, done };
+  };
+
+  try {
+    const c1 = await runChild();
+    const start = Date.now();
+    while (!existsSync(marker)) {
+      if (Date.now() - start > 10_000) throw new Error("first request did not arrive");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    const c2 = await runChild();
+    // while first is held, wait briefly for second to reach flush/claim and observe state
+    await new Promise((r) => setTimeout(r, 400));
+    const db = new (await import("node:sqlite")).DatabaseSync(
+      join(
+        process.env.QUOLI_HOME!,
+        "project-connections",
+        `${(await import("node:crypto")).createHash("sha256").update(f.root).digest("hex")}.context.db`,
+      ),
+    );
+    try {
+      const row = db
+        .prepare(
+          "SELECT sequence, recorded_at, manifest FROM pending WHERE project_id=? AND source_id=?",
+        )
+        .all(PROJECT, SOURCE) as Array<{ sequence: number; recorded_at: string; manifest: string }>;
+      assert.equal(row.length, 1);
+      assert.equal(row[0].sequence, 1);
+      // still held: only first request should have been sent
+      assert.equal(calls.length, 1);
+      const manifest = JSON.parse(row[0].manifest) as { schema_version: number };
+      assert.equal(manifest.schema_version, 1);
+    } finally {
+      db.close();
+    }
+
+    writeFileSync(release, "1");
+    const [r1, r2] = await Promise.all([c1.done, c2.done]);
+    assert.equal(r1.code, 0, r1.err || r1.out);
+    assert.equal(r2.code, 0, r2.err || r2.out);
+
+    const out1 = JSON.parse(r1.out.trim()) as {
+      pendingForSource: number;
+      sequence: number;
+      digest: string | null;
+    };
+    const out2 = JSON.parse(r2.out.trim()) as {
+      pendingForSource: number;
+      sequence: number;
+      digest: string | null;
+    };
+    assert.equal(out1.sequence, 1);
+    assert.equal(out2.sequence, 1);
+    // only one request was ever sent; c2 observed the held lease and did not duplicate
+    assert.equal(calls.length, 1);
+    // final state: pending cleared by the successful ack
+    const db2 = new (await import("node:sqlite")).DatabaseSync(
+      join(
+        process.env.QUOLI_HOME!,
+        "project-connections",
+        `${(await import("node:crypto")).createHash("sha256").update(f.root).digest("hex")}.context.db`,
+      ),
+    );
+    try {
+      const row = db2
+        .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
+        .get(PROJECT, SOURCE) as { n: number };
+      assert.equal(Number(row.n), 0);
+    } finally {
+      db2.close();
+    }
+    // at least one process observed success; the other may have returned early on lease contention
+    assert.equal(out1.pendingForSource === 0 || out2.pendingForSource === 0, true);
+  } finally {
+    server.close();
+    rmSync(marker, { force: true });
+    rmSync(release, { force: true });
+    rmSync(portFile, { force: true });
     f.cleanup();
   }
 });
