@@ -785,3 +785,31 @@ workload or a required user capability justifies it. Keep the service/worker cod
 portable so self-hosting is a real option rather than a Vercel-only promise.
 
 Sources and current-limit caveats: [research ledger S21–S25](research/project-first-saas.md#s21-vercel-functions-fit-the-webapi-path-with-bounded-work).
+
+## 16. Cortad comparison: simplify setup without reducing hosted scope
+
+The [Cortad case study](research/cortad-case-study.md) inspects its public docs and
+two published client generations. The reusable pattern is hosted account/project
+first, one instruction to the existing agent, project-bound local setup, and
+visible progress in the cloud. Its older runner polls the service over outbound
+HTTP; its newer published package uses explicit describe/send/verify steps and an
+application runtime. Documentation still pins the older version, so those paths
+must not be presented as one verified live workflow.
+
+Cortad evaluates AI applications; Quoli records coding-agent work. Reuse the
+onboarding concept, not its app instrumentation or restricted-licence code. Native
+capture hooks remain necessary; an MCP tool can query Quoli without proving it
+captured the agent's activity.
+
+The full SaaS direction does not require moving every computation to the cloud.
+Before rebuilding indexing, benchmark retaining existing project-local derivation
+and sending revision-bound source/facts/graphs to durable cloud storage. The cloud
+must retain sufficient context for all lenses to work without that laptop. Keep
+the durable offline outbox; bounded in-memory telemetry that can drop records is
+insufficient for Quoli's primary evidence history.
+
+Add observable onboarding gates: credential exchanged, integration verified,
+supported evidence received, context indexed, project ready. A successful command
+or synthetic sample alone does not establish real capture. These are proposed
+implementation criteria, not shipped behavior. Cortad's backend vendor and its
+actual signed-in activation success remain unverified.

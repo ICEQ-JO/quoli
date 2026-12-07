@@ -447,3 +447,23 @@ is restricted to personal/non-commercial use; Supabase Free can pause after inac
 Vercel developer seat and one baseline production Supabase project, not a price
 quote, capacity promise or total budget. Measure retained bytes, egress, database
 load, indexing CPU and operational costs before setting Quoli prices or quotas.
+
+### S26. Cortad separates hosted onboarding from local project access
+
+Detailed sources, version boundaries and comparison:
+[Cortad case study](cortad-case-study.md).
+
+**Verified:** public documentation pins client 2.1.1; npm latest was 3.0.0 when
+checked. Statically inspected both published packages and the legacy SDK without
+installing/running them. The older client coordinates local app work with cloud
+jobs; the newer package separates local preview, explicit upload and verification.
+The current package licence restricts redistribution/competing-service use.
+
+**Inference:** adopt hosted project onboarding with agent-managed local setup,
+clear verification states and outbound delivery. Preserve Quoli's native capture
+and durable offline history. Full hosted capability can reuse local derivation
+with complete revision-bound context uploaded, subject to validation.
+
+**Unknown:** exact current signed-in workflow, backend infrastructure, activation
+rates and durability guarantees. The advertised live agent instruction returned
+403 in this research; no account or application integration was exercised.
