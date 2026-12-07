@@ -1,7 +1,7 @@
 -- Bounded owner-only stored project evidence reads (#159). Run with supabase test db.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(67);
+select * from no_plan();
 
 insert into auth.users (id, raw_user_meta_data, email) values
   ('00000000-0000-0000-0000-0000000000a1', '{"user_name":"owner-a"}', 'a@example.com'),
@@ -53,9 +53,9 @@ insert into public.project_events (project_id, source_id, event_id, source_seque
   ((select project_id from p1), (select (payload->>'source_id')::uuid from ex2), '10000000-0000-4000-8000-000000000002', 1,  '2026-12-07T00:00:01.000Z', '2026-12-07T01:00:00.000001+00', 'claude-code', '{"session_id":"s2","hook_event_name":"Start","cwd":"."}'::jsonb),
   ((select project_id from p1), (select (payload->>'source_id')::uuid from ex1), '10000000-0000-4000-8000-000000000003', 2,  '2026-12-07T00:00:02.000Z', '2026-12-07T01:00:00.000001+00', 'codex',       '{"session_id":"s1","hook_event_name":"Edit","cwd":"."}'::jsonb),
   -- sparse sequence, different received_at
-  ((select project_id from p1), (select (payload->>'source_id')::uuid from ex1), '10000000-0000-4000-8000-000000000010', 10, '2026-12-07T00:00:10.000Z', '2026-12-07T02:00:00.000000+00', 'opencode',    '{"session_id":"s3","hook_event_name":"Tool","cwd":"."}'::jsonb),
+  ((select project_id from p1), (select (payload->>'source_id')::uuid from ex1), '10000000-0000-4000-8000-000000000010', 10, '2026-12-07T00:00:10.000Z', '2026-12-07T02:00:00.123456+00', 'opencode',    '{"session_id":"s3","hook_event_name":"Tool","cwd":"."}'::jsonb),
   ((select project_id from p1), (select (payload->>'source_id')::uuid from ex2), '10000000-0000-4000-8000-000000000011', 5,  '2026-12-07T00:00:11.000Z', '2026-12-07T00:30:00.000000+00', 'pi',          '{"session_id":"s4","hook_event_name":"Stop","cwd":"."}'::jsonb),
-  ((select project_id from p1), (select (payload->>'source_id')::uuid from ex2), '10000000-0000-4000-8000-000000000012', 6,  '2026-12-07T00:00:12.000Z', '2026-12-07T02:00:00.000000+00', 'claude-code', '{"session_id":"s2","hook_event_name":"Stop","cwd":"."}'::jsonb);
+  ((select project_id from p1), (select (payload->>'source_id')::uuid from ex2), '10000000-0000-4000-8000-000000000012', 6,  '2026-12-07T00:00:12.000Z', '2026-12-07T02:00:00.654321+00', 'claude-code', '{"session_id":"s2","hook_event_name":"Stop","cwd":"."}'::jsonb);
 
 -- Revoke source 2 after its events were stored (history must remain readable).
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
@@ -241,9 +241,20 @@ select is(
 
 -- Cursor round-trip preserves precision (cursor uses returned received_at value).
 select is(
-  (select (res -> 'events' -> 0 ->> 'received_at') from page1),
+  (select (res -> 'events' -> (jsonb_array_length(res -> 'events') - 1) ->> 'received_at') from page1),
   (select (res -> 'next_cursor' ->> 'received_at') from page1),
   'next_cursor received_at matches last returned row');
+select is(
+  (select (res -> 'events' -> (jsonb_array_length(res -> 'events') - 1) ->> 'event_id') from page1),
+  (select (res -> 'next_cursor' ->> 'event_id') from page1),
+  'next_cursor event_id matches last returned row');
+select is(
+  (select (res -> 'events' -> (jsonb_array_length(res -> 'events') - 1) ->> 'source_id') from page1),
+  (select (res -> 'next_cursor' ->> 'source_id') from page1),
+  'next_cursor source_id matches last returned row');
+select ok(
+  (select (res -> 'next_cursor' ->> 'received_at') from page1) ~ '\.\d{6}[+-]',
+  'next_cursor preserves microsecond precision');
 
 -- Malformed/partial cursor and bad limits.
 select throws_ok(

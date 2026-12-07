@@ -21,7 +21,7 @@ projection, review UI, sync watermark, or live refresh protocol.
   `auth.uid()`; caller-supplied owner IDs are not trusted.
 - Ownership: the project must belong to `auth.uid()`. Missing and foreign project IDs
   fail with the same generic `project not found` error (no project-detail disclosure).
-- `p_limit`: integer 1..5 (default 5). Missing/null/out-of-range values are rejected.
+- `p_limit`: integer 1..5 (default 5 when omitted). Null or out-of-range values are rejected.
 - `p_cursor`: `null` for the first page, or a JSON object with exactly:
 
 ```json

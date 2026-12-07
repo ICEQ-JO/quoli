@@ -24,7 +24,7 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_owner uuid := auth.uid();
   v_project_id uuid;
-  v_limit integer := coalesce(p_limit, 5);
+  v_limit integer := p_limit;
   v_cursor_received_at timestamptz;
   v_cursor_source_id uuid;
   v_cursor_event_id uuid;

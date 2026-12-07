@@ -50,7 +50,14 @@ psql_db_no_stop() {
 created_db=0
 PGTAP_OUT=""
 TMP_DIR=""
+CHILD_PIDS=()
 cleanup() {
+  for pid in "${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
   if [ -n "$PGTAP_OUT" ] && [ -f "$PGTAP_OUT" ]; then rm -f "$PGTAP_OUT"; fi
   if [ "$created_db" -eq 1 ]; then
@@ -92,6 +99,7 @@ echo "== pgTAP =="
 PGTAP_OUT="$(mktemp)"
 TMP_DIR="$(mktemp -d)"
 
+EXPECTED_PGTAP_PLAN=70
 PGTAP_STATUS=0
 ( printf "set search_path=public,extensions;\n"; cat "$PGTAP" ) | psql_db_no_stop > "$PGTAP_OUT" 2>&1 || PGTAP_STATUS=$?
 PGTAP_OKS=$( (grep -E "^ok [0-9]+ -" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
@@ -101,7 +109,7 @@ PGTAP_BAIL=$( (grep -E "Bail out!" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
 PGTAP_PLAN_MISS=$( (grep -E "# Looks like you planned" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
 PGTAP_PLAN_LINES=$( (grep -E "^1\.\.[0-9]+$" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
 PGTAP_PLAN=$( (grep -E "^1\.\.[0-9]+$" "$PGTAP_OUT" | tail -n 1 | sed 's/^1\.\.//') || true )
-echo "pgtap_plan=${PGTAP_PLAN:-none} plan_lines=$PGTAP_PLAN_LINES oks=$PGTAP_OKS not_ok=$PGTAP_NOT_OKS errors=$PGTAP_FAILS bail=$PGTAP_BAIL plan_mismatch=$PGTAP_PLAN_MISS psql_status=$PGTAP_STATUS"
+echo "pgtap_plan=${PGTAP_PLAN:-none} expected=$EXPECTED_PGTAP_PLAN plan_lines=$PGTAP_PLAN_LINES oks=$PGTAP_OKS not_ok=$PGTAP_NOT_OKS errors=$PGTAP_FAILS bail=$PGTAP_BAIL plan_mismatch=$PGTAP_PLAN_MISS psql_status=$PGTAP_STATUS"
 [ "$PGTAP_NOT_OKS" -eq 0 ] || { echo "unexpected pgTAP failures" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
 [ "$PGTAP_FAILS" -eq 0 ] || { echo "unexpected SQL errors during pgTAP" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
 [ "$PGTAP_BAIL" -eq 0 ] || { echo "pgTAP bailed out" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
@@ -109,25 +117,25 @@ echo "pgtap_plan=${PGTAP_PLAN:-none} plan_lines=$PGTAP_PLAN_LINES oks=$PGTAP_OKS
 [ "$PGTAP_STATUS" -eq 0 ] || { echo "pgTAP psql exited nonzero" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
 [ "$PGTAP_PLAN_LINES" -eq 1 ] || { echo "expected exactly one TAP plan line" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
 [ -n "$PGTAP_PLAN" ] || { echo "missing TAP plan (truncated/no finish)" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
+[ "$PGTAP_PLAN" = "$EXPECTED_PGTAP_PLAN" ] || { echo "pgTAP plan does not match expected ($PGTAP_PLAN != $EXPECTED_PGTAP_PLAN)" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
 [ "$PGTAP_OKS" -eq "$PGTAP_PLAN" ] || { echo "pgTAP ok count does not match plan ($PGTAP_OKS != $PGTAP_PLAN)" >&2; tail -40 "$PGTAP_OUT" >&2; exit 1; }
 
 echo "== pgTAP harness self-check (failure canary) =="
 CANARY_OUT="$(mktemp)"
 CANARY_STATUS=0
-printf "set search_path=public,extensions;\nselect plan(2);\nselect ok(true,'passes');\n" | psql_db_no_stop > "$CANARY_OUT" 2>&1 || CANARY_STATUS=$?
+# Missing finish() with all expected assertions run: no_plan() emits no 1..N line without finish().
+printf "set search_path=public,extensions;\nselect no_plan();\nselect ok(true,'passes 1');\nselect ok(true,'passes 2');\n" | psql_db_no_stop > "$CANARY_OUT" 2>&1 || CANARY_STATUS=$?
 CANARY_OKS=$( (grep -E "^ok [0-9]+ -" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
+CANARY_PLAN_LINES=$( (grep -E "^1\.\.[0-9]+$" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
 CANARY_PLAN=$( (grep -E "^1\.\.[0-9]+$" "$CANARY_OUT" | tail -n 1 | sed 's/^1\.\.//') || true )
 CANARY_PLAN_MISS=$( (grep -E "# Looks like you planned" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
-set +e
-(
-  [ "${CANARY_PLAN:-}" = "2" ] && [ "$CANARY_OKS" = "1" ] && [ "$CANARY_PLAN_MISS" -eq 0 ] && [ "$CANARY_STATUS" -eq 0 ] && {
-    [ "$CANARY_OKS" -eq "$CANARY_PLAN" ]
-  }
-)
-CANARY_DETECT=$?
-set -e
+CANARY_FAILS=$( (grep -E "^ERROR:" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
 rm -f "$CANARY_OUT"
-[ "$CANARY_DETECT" -ne 0 ] || { echo "harness self-check failed to detect truncated/missing-finish case" >&2; exit 1; }
+# Must reject: all 2 assertions passed but no finish()/plan line was emitted.
+if [ "$CANARY_OKS" != "2" ] || [ "$CANARY_PLAN_LINES" != "0" ] || [ -n "$CANARY_PLAN" ] || [ "$CANARY_PLAN_MISS" != "0" ] || [ "$CANARY_FAILS" != "0" ] || [ "$CANARY_STATUS" != "0" ]; then
+  echo "canary setup unexpected (oks=$CANARY_OKS plan_lines=$CANARY_PLAN_LINES plan=${CANARY_PLAN:-none} plan_mismatch=$CANARY_PLAN_MISS errors=$CANARY_FAILS status=$CANARY_STATUS)" >&2
+  exit 1
+fi
 echo "canary_missing_finish=detected"
 
 CANARY2_OUT="$(mktemp)"
@@ -246,28 +254,29 @@ SELECT '$PROJECT'::uuid,'$SOURCE'::uuid,('50000000-0000-4000-8000-0000000000' ||
 SQL
 psql_db_no_stop < "$TMP_DIR/read_loop.sql" > "$TMP_DIR/read_loop.out" 2>&1 &
 P_READ=$!
+CHILD_PIDS+=("$P_READ")
 psql_db_no_stop < "$TMP_DIR/write_a.sql" > "$TMP_DIR/write_a.out" 2>&1 &
 P_WA=$!
+CHILD_PIDS+=("$P_WA")
 psql_db_no_stop < "$TMP_DIR/write_b.sql" > "$TMP_DIR/write_b.out" 2>&1 &
 P_WB=$!
-wait "$P_READ" || true
-wait "$P_WA" || true
-wait "$P_WB" || true
+CHILD_PIDS+=("$P_WB")
+READ_STATUS=0; WA_STATUS=0; WB_STATUS=0
+wait "$P_READ" || READ_STATUS=$?
+wait "$P_WA" || WA_STATUS=$?
+wait "$P_WB" || WB_STATUS=$?
+CHILD_PIDS=()
 READ_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/read_loop.out" || true) )
 WA_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/write_a.out" || true) )
 WB_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/write_b.out" || true) )
+assert_eq "concurrent read loop exit status" "$READ_STATUS" "0"
+assert_eq "concurrent writer A exit status" "$WA_STATUS" "0"
+assert_eq "concurrent writer B exit status" "$WB_STATUS" "0"
 assert_eq "concurrent read loop no errors" "$READ_ERR" "0"
 assert_eq "concurrent writer A no errors" "$WA_ERR" "0"
 assert_eq "concurrent writer B no errors" "$WB_ERR" "0"
 
 # Fresh traversal must discover all committed rows.
-FRESH2=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select jsonb_agg(e->>'event_id') from (select jsonb_array_elements(res->'events') e from (select public.project_read_events('$PROJECT'::uuid,5,null) res) s) t;" | tail -n 1)
-# Walk all pages to count total.
-TOTAL=$(python3 - <<'PY'
-# count by walking pages through psql would be complex; query directly for ground truth
-print('ok')
-PY
-)
 GROUND=$(run_sql "set search_path=public,extensions; select count(*) from public.project_events where project_id='$PROJECT'::uuid;" | tail -n 1)
 assert_eq "ground truth includes concurrent appends" "$GROUND" "14"
 
