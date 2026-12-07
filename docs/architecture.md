@@ -423,6 +423,17 @@ up to the existing 10-second timeout. Node24 validation passed all 376 applicati
 tests and copied-package offline/retry/idle-lifetime checks. Managed background
 lifecycle and real hosted runtime behavior remain open.
 
+Phase 1.5/5 [#159](https://github.com/ICEQ-JO/quoli/issues/159) adds
+[`project_read_events`](project-evidence-read.md), an authenticated owner-only
+read RPC over stored evidence. It returns explicit provenance fields and masked
+payloads with a five-event limit, a 4MiB response guard and stable keyset ordering
+including source/event IDs. Direct table reads and source-credential reads remain
+denied; revoked history stays visible to its owner. Coordinator validation passed
+70 SQL assertions, harness failure canaries and concurrent append/fresh traversal
+checks on disposable Postgres. Receipt-time cursors are not lossless sync
+watermarks: refresh must traverse from the newest page and deduplicate stable IDs.
+Session projection, browser review and managed Supabase verification remain open.
+
 ## Public domain migration — Phase 1.5 #132
 
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads

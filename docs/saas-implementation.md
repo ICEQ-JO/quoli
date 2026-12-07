@@ -20,7 +20,7 @@ it does not declare the proposed SaaS shipped.
 | [#161](https://github.com/ICEQ-JO/quoli/issues/161) | Foreground idle delivery runner (part of #140) | 376 tests and positive copied-package idle retry/lifetime checks passed on Node24; explicit foreground command, no managed background service |
 | [#160](https://github.com/ICEQ-JO/quoli/issues/160) | Packaged real-gateway acceptance (part of #140) | Worker implementation returned; primary requested stricter secret assertions and resource cleanup before integration |
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
-| [#159](https://github.com/ICEQ-JO/quoli/issues/159) | Bounded owner-only evidence reads (part of #141) | Scoped next increment; owner isolation, pagination and refresh semantics required before hosted review |
+| [#159](https://github.com/ICEQ-JO/quoli/issues/159) | Bounded owner-only evidence reads (part of #141) | Reviewed: 70 SQL checks, failure canaries and concurrent append/fresh traversal passed on disposable Postgres; hosted session projection/UI remains |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
 | [#144](https://github.com/ICEQ-JO/quoli/issues/144) | Analytics and durable user state | Depends on review/lenses |
