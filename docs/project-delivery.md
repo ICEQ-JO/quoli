@@ -84,12 +84,20 @@ source recovery UI and full Supabase/runtime acceptance remain open.
 
 ## #153 receiver (SQL, not wired to runtime)
 
-`supabase/migrations/20261207100000_project_ingest.sql` adds `public.project_ingest`
-for source-scoped batch append. It validates an active matching project/source/hashed
-`qp_` credential (28000 on auth failure), enforces schema/shape/bounds and rejects
-transcript pointer fields (22023). The server redacts common secret shapes in string
-values before persistence as defense in depth; masking is best-effort and cannot
-prove arbitrary secrets were removed.
+`supabase/migrations/20261207100000_project_ingest.sql` adds `public.project_ingest`,
+an additive RPC for source-scoped batch append. It exists in the migration but is
+not deployed or full-stack verified. PostgREST wiring is not a separate invented
+product feature, though real gateway/auth behavior remains unverified.
+
+The function validates an active matching project/source/hashed `qp_` credential
+(28000 on auth failure), enforces schema/shape/bounds and rejects transcript pointer
+fields (22023). Required batch/event/payload fields must be present with the expected
+types (missing/JSON-null/wrong-type keys are rejected). `recorded_at` must be a
+complete ISO timestamp with explicit `Z` or numeric timezone offset (the client's
+`.toISOString()` shape is accepted); bare/local timestamps, zone names, trailing
+garbage and overflow-normalized values are rejected. The server redacts common
+secret shapes in string values before persistence as defense in depth; masking is
+best-effort and cannot prove arbitrary secrets were removed.
 
 Accepted batches are atomic. Identical normalized replays (same IDs and same
 redacted content/timestamp/agent) are acknowledged without duplicate rows;
@@ -101,5 +109,5 @@ Server bounds are conservative canonical limits (1 MiB batch / 512 KiB payload i
 `jsonb::text`) because PostgreSQL JSON formatting can add whitespace over compact
 client JSON; valid compact max-size client batches must not be rejected by that
 formatting difference. `scripts/test-project-ingest.sh` verifies the migration on a
-disposable local Postgres/pgTAP container (including two-session races) but not the
-full hosted Supabase stack, PostgREST, or end-to-end runtime delivery.
+disposable local Postgres/pgTAP container (including bounded-lock two-session races)
+but not the full hosted Supabase stack, PostgREST, or end-to-end runtime delivery.

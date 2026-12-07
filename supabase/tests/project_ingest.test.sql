@@ -1,7 +1,7 @@
 -- Project event ingest (#153). Run with `supabase test db`.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(57);
+select plan(97);
 
 insert into auth.users (id, raw_user_meta_data, email) values
   ('00000000-0000-0000-0000-0000000000a1', '{"user_name":"owner-a"}', 'a@example.com'),
@@ -416,9 +416,186 @@ select throws_ok(
     (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
   '22023', null, 'oversized payload rejected');
 
+-- Missing required top-level fields / null / wrong types (regression #153).
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c0","source_sequence":90,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing schema_version rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing events rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'empty batch object rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":null,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c1","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null schema_version rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":null}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null events rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":"1","events":[]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'string schema_version rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":{}}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'object events rejected');
+
+-- Missing/wrong/null event fields.
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing event_id rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c2","recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing source_sequence rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c3","source_sequence":91,"agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing recorded_at rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c4","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing agent rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c5","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex"}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing payload rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[null]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null event element rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":null,"source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null event_id rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c6","source_sequence":null,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null source_sequence rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c7","source_sequence":"1","recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'string source_sequence rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c8","source_sequence":91,"recorded_at":null,"agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null recorded_at rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0c9","source_sequence":91,"recorded_at":1765065600000,"agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'numeric recorded_at rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0ca","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":null,"payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null agent rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0cb","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":null}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null payload rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0cc","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":[]}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'array payload rejected');
+
+-- Missing/wrong/null required payload fields (probe case: empty payload).
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0cd","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'empty payload object rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0ce","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing session_id rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0cf","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing hook_event_name rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d0","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart"}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'missing cwd rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d1","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":null,"hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null session_id rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d2","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":null,"cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null hook_event_name rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d3","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":null}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'null cwd rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d4","source_sequence":91,"recorded_at":"2026-12-07T00:00:00.000Z","agent":"codex","payload":{"session_id":1,"hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'non-string session_id rejected');
+
+-- recorded_at must include explicit timezone and be a real timestamp.
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d5","source_sequence":91,"recorded_at":"2026-12-07T00:00:00","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'recorded_at without timezone rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d6","source_sequence":91,"recorded_at":"2026-12-07T00:00:00Zgarbage","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'recorded_at trailing garbage rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d7","source_sequence":91,"recorded_at":"2026-12-07T00:00:00 UTC","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'recorded_at zone name rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d8","source_sequence":91,"recorded_at":"2026-12-07T00:00:00+0000","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'recorded_at offset without colon rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0d9","source_sequence":91,"recorded_at":"2026-12-07T24:00:00Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'recorded_at hour-24 overflow rejected');
+select throws_ok(
+  format($q$select public.project_ingest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"events":[{"event_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa0da","source_sequence":91,"recorded_at":"2026-12-07T00:00:60Z","agent":"codex","payload":{"session_id":"s","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb)$q$,
+    (select (payload ->> 'project_id')::uuid from ex1), (select (payload ->> 'source_id')::uuid from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', null, 'recorded_at leap-second overflow rejected');
+
+-- Valid explicit offset is accepted and stored as the same instant; replay is equal under a different session timezone.
+select pg_temp.as_anon();
+set local timezone = 'Pacific/Auckland';
+create temp table tz1 on commit drop as
+select public.project_ingest(
+  (select (payload ->> 'project_id')::uuid from ex1),
+  (select (payload ->> 'source_id')::uuid from ex1),
+  (select payload ->> 'credential' from ex1),
+  '{"schema_version":1,"events":[{"event_id":"bbbbbbbb-0000-4000-8000-000000000001","source_sequence":50,"recorded_at":"2026-12-07T05:30:00+05:30","agent":"codex","payload":{"session_id":"s-tz","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb
+) as res;
+grant select on tz1 to anon, authenticated;
+select is((select res -> 'acknowledged' ->> 0 from tz1), 'bbbbbbbb-0000-4000-8000-000000000001', 'offset recorded_at accepted');
+reset role;
+select is((select recorded_at from public.project_events where event_id = 'bbbbbbbb-0000-4000-8000-000000000001'::uuid), '2026-12-07T00:00:00.000Z'::timestamptz, 'offset recorded_at normalized to same instant');
+select pg_temp.as_anon();
+set local timezone = 'America/Los_Angeles';
+create temp table tz2 on commit drop as
+select public.project_ingest(
+  (select (payload ->> 'project_id')::uuid from ex1),
+  (select (payload ->> 'source_id')::uuid from ex1),
+  (select payload ->> 'credential' from ex1),
+  '{"schema_version":1,"events":[{"event_id":"bbbbbbbb-0000-4000-8000-000000000001","source_sequence":50,"recorded_at":"2026-12-07T05:30:00+05:30","agent":"codex","payload":{"session_id":"s-tz","hook_event_name":"SessionStart","cwd":"."}}]}'::jsonb
+) as res;
+grant select on tz2 to anon, authenticated;
+select is((select res -> 'acknowledged' ->> 0 from tz2), 'bbbbbbbb-0000-4000-8000-000000000001', 'offset replay under different timezone acknowledged');
+reset role;
+select is((select count(*)::int from public.project_events where event_id = 'bbbbbbbb-0000-4000-8000-000000000001'::uuid), 1, 'offset replay did not duplicate row');
+select is((select recorded_at from public.project_events where event_id = 'bbbbbbbb-0000-4000-8000-000000000001'::uuid), '2026-12-07T00:00:00.000Z'::timestamptz, 'offset recorded_at unchanged after timezone-varied replay');
+
 -- No partial row from any rejected attempt above.
 reset role;
-select is((select count(*)::int from public.project_events where source_id = (select (payload ->> 'source_id')::uuid from ex1)), 3, 'rejected attempts left no extra rows');
+select is((select count(*)::int from public.project_events where source_id = (select (payload ->> 'source_id')::uuid from ex1)), 4, 'rejected attempts left no extra rows');
 select is((select count(*)::int from public.project_events where source_id = (select (payload ->> 'source_id')::uuid from ex_rev)), 0, 'revoked-source attempt stored nothing');
 
 select * from finish();

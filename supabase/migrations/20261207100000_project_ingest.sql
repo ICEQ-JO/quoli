@@ -119,7 +119,7 @@ begin
   if p_credential is null or p_credential !~ '^qp_[0-9a-f]{64}$' then
     raise exception 'invalid project source credential' using errcode = '28000';
   end if;
-  if p_batch is null or jsonb_typeof(p_batch) <> 'object' then
+  if p_batch is null or jsonb_typeof(p_batch) is distinct from 'object' then
     raise exception 'invalid batch' using errcode = '22023';
   end if;
 
@@ -129,16 +129,19 @@ begin
     raise exception 'batch too large' using errcode = '22023';
   end if;
 
-  -- Top-level shape: only schema_version and events.
+  -- Top-level shape: only schema_version and events, both required.
+  if not (p_batch ? 'schema_version' and p_batch ? 'events') then
+    raise exception 'invalid batch' using errcode = '22023';
+  end if;
   if not (select bool_and(key in ('schema_version', 'events'))
           from jsonb_object_keys(p_batch) as t(key)) then
     raise exception 'invalid batch' using errcode = '22023';
   end if;
-  if jsonb_typeof(p_batch -> 'schema_version') <> 'number'
-     or (p_batch ->> 'schema_version') <> '1' then
+  if jsonb_typeof(p_batch -> 'schema_version') is distinct from 'number'
+     or (p_batch ->> 'schema_version') is distinct from '1' then
     raise exception 'unsupported schema version' using errcode = '22023';
   end if;
-  if jsonb_typeof(p_batch -> 'events') <> 'array' then
+  if jsonb_typeof(p_batch -> 'events') is distinct from 'array' then
     raise exception 'invalid batch' using errcode = '22023';
   end if;
   v_events := p_batch -> 'events';
@@ -181,7 +184,7 @@ begin
   -- Validate all events before any append/conflict check.
   for v_i in 0 .. v_len - 1 loop
     v_event := v_events -> v_i;
-    if jsonb_typeof(v_event) <> 'object' then
+    if jsonb_typeof(v_event) is distinct from 'object' then
       raise exception 'invalid event' using errcode = '22023';
     end if;
     if not (select bool_and(key in ('event_id', 'source_sequence', 'recorded_at', 'agent', 'payload'))
@@ -193,13 +196,13 @@ begin
       raise exception 'invalid event' using errcode = '22023';
     end if;
 
-    if jsonb_typeof(v_event -> 'event_id') <> 'string'
+    if jsonb_typeof(v_event -> 'event_id') is distinct from 'string'
        or (v_event ->> 'event_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
       raise exception 'invalid event_id' using errcode = '22023';
     end if;
     v_event_id := (v_event ->> 'event_id')::uuid;
 
-    if jsonb_typeof(v_event -> 'source_sequence') <> 'number' then
+    if jsonb_typeof(v_event -> 'source_sequence') is distinct from 'number' then
       raise exception 'invalid source_sequence' using errcode = '22023';
     end if;
     v_seq_text := (v_event -> 'source_sequence')::text;
@@ -211,43 +214,49 @@ begin
     end if;
     v_seq := v_seq_text::bigint;
 
-    if jsonb_typeof(v_event -> 'recorded_at') <> 'string' then
+    if jsonb_typeof(v_event -> 'recorded_at') is distinct from 'string' then
+      raise exception 'invalid recorded_at' using errcode = '22023';
+    end if;
+    -- Require full ISO timestamp with explicit Z or numeric offset; reject bare/local/garbage forms.
+    if (v_event ->> 'recorded_at') !~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$' then
       raise exception 'invalid recorded_at' using errcode = '22023';
     end if;
     begin
       v_recorded_at := (v_event ->> 'recorded_at')::timestamptz;
+      -- Reject Postgres normalization (24:00:00, leap second) by round-tripping the local datetime.
+      if to_char(substring((v_event ->> 'recorded_at') from 1 for 19)::timestamp, 'YYYY-MM-DD"T"HH24:MI:SS')
+         <> substring((v_event ->> 'recorded_at') from 1 for 19) then
+        raise exception 'invalid recorded_at';
+      end if;
     exception when others then
       raise exception 'invalid recorded_at' using errcode = '22023';
     end;
-    if (v_event ->> 'recorded_at') !~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}' then
-      raise exception 'invalid recorded_at' using errcode = '22023';
-    end if;
 
-    if jsonb_typeof(v_event -> 'agent') <> 'string'
+    if jsonb_typeof(v_event -> 'agent') is distinct from 'string'
        or (v_event ->> 'agent') not in ('claude-code', 'codex', 'opencode', 'pi') then
       raise exception 'invalid agent' using errcode = '22023';
     end if;
     v_agent := v_event ->> 'agent';
 
     v_payload := v_event -> 'payload';
-    if jsonb_typeof(v_payload) <> 'object' then
+    if jsonb_typeof(v_payload) is distinct from 'object' then
       raise exception 'invalid payload' using errcode = '22023';
     end if;
     if octet_length(v_payload::text) > 524288 then
       raise exception 'payload too large' using errcode = '22023';
     end if;
-    if jsonb_typeof(v_payload -> 'session_id') <> 'string'
+    if jsonb_typeof(v_payload -> 'session_id') is distinct from 'string'
        or char_length(v_payload ->> 'session_id') < 1
        or char_length(v_payload ->> 'session_id') > 256 then
       raise exception 'invalid payload' using errcode = '22023';
     end if;
-    if jsonb_typeof(v_payload -> 'hook_event_name') <> 'string'
+    if jsonb_typeof(v_payload -> 'hook_event_name') is distinct from 'string'
        or char_length(v_payload ->> 'hook_event_name') < 1
        or char_length(v_payload ->> 'hook_event_name') > 80 then
       raise exception 'invalid payload' using errcode = '22023';
     end if;
-    if jsonb_typeof(v_payload -> 'cwd') <> 'string'
-       or (v_payload ->> 'cwd') <> '.' then
+    if jsonb_typeof(v_payload -> 'cwd') is distinct from 'string'
+       or (v_payload ->> 'cwd') is distinct from '.' then
       raise exception 'invalid payload' using errcode = '22023';
     end if;
     if v_payload ? 'transcript_path' or v_payload ? 'agent_transcript_path' then
