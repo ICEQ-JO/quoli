@@ -459,11 +459,7 @@ export function HostedSessions({ client, projectId }: Props) {
 
   const isStaleError = (error: unknown): boolean => {
     if (!error || typeof error !== "object") return false;
-    const e = error as { code?: unknown; message?: unknown };
-    return (
-      e.code === "40001" ||
-      (typeof e.message === "string" && e.message.toLowerCase().includes("stale"))
-    );
+    return (error as { code?: unknown }).code === "PT409";
   };
 
   const isReviewCurrent = (ref: SessionRef, epoch: number, op: number) =>

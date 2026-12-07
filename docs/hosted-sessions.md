@@ -59,7 +59,7 @@ tests, typecheck, touched-file Biome (three test warnings, no errors) and build.
 
 The coordinator reran `scripts/check-hosted-sessions.mjs`: 37 milestones (31
 required) passed, including paging/history/recovery, review finish/reload/undo,
-fresh and late evidence reopening, replay stability, stale 40001 no-auto-retry,
+fresh and late evidence reopening, replay stability, stale PT409 no-auto-retry,
 malformed review recovery and keyboard controls. Delayed finish/undo/preflight
 A → B → A, no write after stale preflight, refresh exclusion during mutation and
 sign-out safety passed. The worker's onboarding harness also passed 55 milestones

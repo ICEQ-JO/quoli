@@ -391,12 +391,12 @@ function makeApi(state) {
       };
       if (rev.count === 0) return reply(404, { message: "session not found", code: "P0002" });
       if (req.p_expected_state_version !== stored.state_version)
-        return reply(409, { message: "stale review state", code: "40001" });
+        return reply(409, { message: "stale review state", code: "PT409" });
       if (
         req.p_expected_event_count !== rev.count ||
         req.p_expected_max_source_sequence !== rev.max
       )
-        return reply(409, { message: "stale evidence revision", code: "40001" });
+        return reply(409, { message: "stale evidence revision", code: "PT409" });
       const next = {
         state_version: stored.state_version + 1,
         reviewed_event_count: rev.count,
@@ -432,7 +432,7 @@ function makeApi(state) {
       if (!stored || (stored.reviewed_event_count == null && stored.state_version === 0))
         return reply(404, { message: "review state not found", code: "P0002" });
       if (req.p_expected_state_version !== stored.state_version)
-        return reply(409, { message: "stale review state", code: "40001" });
+        return reply(409, { message: "stale review state", code: "PT409" });
       const next = {
         state_version: stored.state_version + 1,
         reviewed_event_count: null,
@@ -705,7 +705,7 @@ async function main() {
     "desktop:review-undo",
     "desktop:review-fresh-evidence-reopens",
     "desktop:review-late-lower-seq-reopens",
-    "desktop:review-stale-40001-no-retry",
+    "desktop:review-stale-PT409-no-retry",
     "desktop:review-malformed-recovery",
     "desktop:review-stale-switch-safe",
     "desktop:review-keyboard",
@@ -1081,7 +1081,7 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
   record("desktop:empty-revoked-history-real");
 
-  // review: finish/reload/undo, fresh evidence, late lower-seq, replay stable, stale 40001, malformed/rejected recovery, delayed stale response
+  // review: finish/reload/undo, fresh evidence, late lower-seq, replay stable, stale PT409, malformed/rejected recovery, delayed stale response
   state.sessionsByProject[ALPHA] = [
     sessionRow({
       session_id: "alpha-s",
@@ -1240,7 +1240,7 @@ async function runDesktop(browser, base, axeSource) {
   assert(state.reviewGetCalls.length - reviewCallsBefore >= 1);
   record("desktop:review-replay-stable");
 
-  // stale 40001 finish: no auto-retry
+  // stale PT409 finish: no auto-retry
   state.reviewByKey[revKey] = {
     state_version: 10,
     reviewed_event_count: null,
@@ -1251,7 +1251,7 @@ async function runDesktop(browser, base, axeSource) {
     waitUntil: "domcontentloaded",
   });
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
-  state.reviewFinishError = { status: 409, body: { message: "stale review state", code: "40001" } };
+  state.reviewFinishError = { status: 409, body: { message: "stale review state", code: "PT409" } };
   const finishBefore = state.reviewFinishCalls.length;
   await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
   await page
@@ -1260,7 +1260,7 @@ async function runDesktop(browser, base, axeSource) {
   await page.waitForTimeout(300);
   assert.equal(state.reviewFinishCalls.length - finishBefore, 1);
   state.reviewFinishError = null;
-  record("desktop:review-stale-40001-no-retry");
+  record("desktop:review-stale-PT409-no-retry");
 
   // rejected/malformed review get recovers
   state.reviewGetResponse = () => ({ schema_version: 999 });
