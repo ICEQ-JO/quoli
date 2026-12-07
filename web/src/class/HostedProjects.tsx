@@ -413,8 +413,8 @@ export function HostedProjects({ client, userId }: Props) {
         <div>
           <h2 id="projects-h">Projects</h2>
           <p className="faint">
-            Connect a Git checkout to a hosted Quoli project. This preview saves a project grant
-            only.
+            Connect a Git checkout to a hosted Quoli project. This preview saves a project grant and
+            can show stored evidence for selected projects.
           </p>
         </div>
       </div>

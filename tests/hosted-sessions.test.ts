@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  formatAgent,
   parseSessionEventsPage,
   parseSessionListPage,
   readSessionRef,
@@ -17,7 +16,7 @@ const SID2 = "22222222-2222-4222-8222-222222222223";
 const EID = "33333333-3333-4333-8333-333333333333";
 const EID2 = "33333333-3333-4333-8333-333333333334";
 
-function sessionRow(overrides: Record<string, unknown> = {}) {
+function sessionRow(overrides: Record<string, unknown> = {}): any {
   return {
     project_id: PID,
     source_id: SID,
@@ -289,27 +288,227 @@ test("readSessionRef/withSessionRef keep arbitrary encoded session ids and rejec
   assert.equal(cleaned.searchParams.get("session"), null);
 });
 
-test("summarizeEvent renders recorded kinds as plain text summaries", () => {
-  assert.deepEqual(summarizeEvent({ hook_event_name: "UserPromptSubmit", prompt: "hello" }), {
-    kind: "Prompt",
-    detail: "hello",
-    extra: null,
-  });
-  const tool = summarizeEvent({
-    hook_event_name: "PreToolUse",
+test("summarizeEvent renders Claude-shaped recorded kinds and keeps full details", () => {
+  const prompt = summarizeEvent({ hook_event_name: "UserPromptSubmit", prompt: "hello" });
+  assert.equal(prompt.kind, "Prompt");
+  assert.equal(prompt.detail, "hello");
+  assert.match(prompt.full ?? "", /hello/);
+
+  const res = summarizeEvent({
+    hook_event_name: "PostToolUse",
     tool_name: "Bash",
-    tool_input: { command: "echo hi" },
+    tool_response: { stdout: "real stdout\nSECOND_LINE", stderr: "" },
   });
-  assert.equal(tool.kind, "Tool call");
-  assert.match(tool.detail ?? "", /Bash/);
-  assert.match(tool.extra ?? "", /command: echo hi/);
-
-  const res = summarizeEvent({ hook_event_name: "PostToolUse", tool_name: "Bash", output: "ok" });
   assert.equal(res.kind, "Tool result");
-  assert.equal(res.extra, "ok");
+  assert.match(res.extra ?? "", /real stdout/);
+  assert.match(res.full ?? "", /SECOND_LINE/);
 
-  const unknown = summarizeEvent({ hook_event_name: "Weird", payload: "<img onerror=alert(1)>" });
-  assert.equal(unknown.kind, "Weird");
-  assert.match(unknown.extra ?? "", /<img onerror=alert\(1\)>/); // preserved as text, never HTML
-  assert.equal(formatAgent("claude-code"), "Claude Code");
+  const fail = summarizeEvent({
+    hook_event_name: "PostToolUseFailure",
+    tool_name: "Bash",
+    error: "Command failed\nFULL_TRACE",
+    is_interrupt: false,
+  });
+  assert.equal(fail.kind, "Tool failure");
+  assert.match(fail.extra ?? "", /Command failed/);
+  assert.match(fail.full ?? "", /FULL_TRACE/);
+});
+
+test("parseSessionListPage rejects wrong-row cursor and non-advancing/repeated pages", () => {
+  const a = sessionRow({ session_id: "a", last_received_at: "2026-12-07T03:00:00.000001Z" });
+  const b = sessionRow({ session_id: "b", last_received_at: "2026-12-07T02:00:00.000001Z" });
+  const c = sessionRow({ session_id: "c", last_received_at: "2026-12-07T01:00:00.000001Z" });
+  const cursorA = {
+    last_received_at: a.last_received_at,
+    source_id: a.source_id,
+    agent: a.agent as any,
+    session_id: a.session_id,
+  };
+  const cursorB = {
+    last_received_at: b.last_received_at,
+    source_id: b.source_id,
+    agent: b.agent as any,
+    session_id: b.session_id,
+  };
+  assert.equal(
+    parseSessionListPage(
+      { schema_version: 1, project_id: PID, sessions: [a, b], next_cursor: cursorA },
+      PID,
+    ),
+    null,
+  );
+  assert.ok(
+    parseSessionListPage(
+      { schema_version: 1, project_id: PID, sessions: [a, b], next_cursor: cursorB },
+      PID,
+    ),
+  );
+  assert.equal(
+    parseSessionListPage(
+      {
+        schema_version: 1,
+        project_id: PID,
+        sessions: [b, c],
+        next_cursor: {
+          last_received_at: c.last_received_at,
+          source_id: c.source_id,
+          agent: c.agent as any,
+          session_id: c.session_id,
+        },
+      },
+      PID,
+      { after: cursorB },
+    ),
+    null,
+  );
+  assert.ok(
+    parseSessionListPage(
+      { schema_version: 1, project_id: PID, sessions: [c], next_cursor: null },
+      PID,
+      { after: cursorB, seen: new Set([sessionKey(a), sessionKey(b)]) },
+    ),
+  );
+  assert.equal(
+    parseSessionListPage(
+      { schema_version: 1, project_id: PID, sessions: [c], next_cursor: null },
+      PID,
+      { after: cursorB, seen: new Set([sessionKey(c)]) },
+    ),
+    null,
+  );
+});
+
+test("parseSessionEventsPage rejects wrong-row cursor and non-advancing pages", () => {
+  const ctx = { project_id: PID, source_id: SID, agent: "codex" as const, session_id: "s1" };
+  const ev = (n: number) => ({
+    project_id: PID,
+    source_id: SID,
+    event_id: n === 1 ? EID : EID2,
+    source_sequence: n,
+    recorded_at: "2026-12-07T00:00:00Z",
+    received_at: "2026-12-07T00:00:01Z",
+    agent: "codex",
+    payload: { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: `p${n}` },
+  });
+  assert.equal(
+    parseSessionEventsPage(
+      {
+        schema_version: 1,
+        ...ctx,
+        events: [ev(1), ev(2)],
+        next_cursor: { source_sequence: 1, event_id: EID },
+      },
+      ctx,
+    ),
+    null,
+  );
+  assert.ok(
+    parseSessionEventsPage(
+      {
+        schema_version: 1,
+        ...ctx,
+        events: [ev(1), ev(2)],
+        next_cursor: { source_sequence: 2, event_id: EID2 },
+      },
+      ctx,
+    ),
+  );
+  assert.equal(
+    parseSessionEventsPage({ schema_version: 1, ...ctx, events: [ev(1)], next_cursor: null }, ctx, {
+      after: { source_sequence: 1, event_id: EID },
+    }),
+    null,
+  );
+});
+
+test("timestamp/session/event contract validation", () => {
+  const row = sessionRow({
+    last_received_at: "2026-12-07T01:00:00.000001+00:00",
+    first_received_at: "2026-12-07T00:00:00+00",
+  });
+  assert.ok(
+    parseSessionListPage(
+      { schema_version: 1, project_id: PID, sessions: [row], next_cursor: null },
+      PID,
+    ),
+  );
+  assert.equal(
+    parseSessionListPage(
+      {
+        schema_version: 1,
+        project_id: PID,
+        sessions: [sessionRow({ last_received_at: "2026-12-07" })],
+        next_cursor: null,
+      },
+      PID,
+    ),
+    null,
+  );
+  assert.equal(
+    parseSessionListPage(
+      {
+        schema_version: 1,
+        project_id: PID,
+        sessions: [sessionRow({ last_received_at: "2026-12-07T01:00:00" })],
+        next_cursor: null,
+      },
+      PID,
+    ),
+    null,
+  );
+  assert.equal(
+    parseSessionListPage(
+      {
+        schema_version: 1,
+        project_id: PID,
+        sessions: [sessionRow({ last_received_at: "2026-12-07T01:00:00.1234567Z" })],
+        next_cursor: null,
+      },
+      PID,
+    ),
+    null,
+  );
+  const emojiSession = "😀".repeat(256);
+  assert.ok(
+    readSessionRef(`?source=${SID}&agent=codex&session=${encodeURIComponent(emojiSession)}`),
+  );
+  assert.equal(
+    readSessionRef(`?source=${SID}&agent=codex&session=${encodeURIComponent("😀".repeat(257))}`),
+    null,
+  );
+  const ctx = { project_id: PID, source_id: SID, agent: "codex" as const, session_id: "s1" };
+  const base = {
+    project_id: PID,
+    source_id: SID,
+    event_id: EID,
+    source_sequence: 1,
+    received_at: "2026-12-07T00:00:01Z",
+    agent: "codex",
+  };
+  assert.equal(
+    parseSessionEventsPage(
+      {
+        schema_version: 1,
+        ...ctx,
+        events: [{ ...base, recorded_at: null, payload: { session_id: "s1" } }],
+        next_cursor: null,
+      },
+      ctx,
+    ),
+    null,
+  );
+  assert.equal(
+    parseSessionEventsPage(
+      {
+        schema_version: 1,
+        ...ctx,
+        events: [
+          { ...base, recorded_at: "2026-12-07T00:00:00Z", payload: { hook_event_name: "X" } },
+        ],
+        next_cursor: null,
+      },
+      ctx,
+    ),
+    null,
+  );
 });

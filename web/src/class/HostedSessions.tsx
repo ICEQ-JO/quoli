@@ -84,8 +84,14 @@ export function HostedSessions({ client, projectId }: Props) {
   const eventsEpoch = useRef(0);
   const eventCursorStack = useRef<(EventCursor | null)[]>([null]);
 
+  const listSeen = useRef<Set<string>>(new Set());
   const loadList = useCallback(
-    async (cursor: SessionListCursor | null, page: number, stack: (SessionListCursor | null)[]) => {
+    async (
+      cursor: SessionListCursor | null,
+      page: number,
+      stack: (SessionListCursor | null)[],
+      mode: "refresh" | "next" | "prev" = "refresh",
+    ) => {
       const id = ++listReq.current;
       const epoch = listEpoch.current;
       setListLoading(true);
@@ -101,11 +107,19 @@ export function HostedSessions({ client, projectId }: Props) {
           setListError(formatError(error));
           return;
         }
-        const parsed = parseSessionListPage(data, projectId);
+        const parsed = parseSessionListPage(data, projectId, {
+          after: cursor,
+          seen: mode === "next" ? listSeen.current : undefined,
+        });
         if (!mounted.current || id !== listReq.current || epoch !== listEpoch.current) return;
         if (!parsed) {
           setListError("The project service returned an unexpected response.");
           return;
+        }
+        if (mode === "refresh") {
+          listSeen.current = new Set(parsed.sessions.map((row) => sessionKey(row)));
+        } else if (mode === "next") {
+          for (const row of parsed.sessions) listSeen.current.add(sessionKey(row));
         }
         listCursorStack.current = stack;
         setList({ rows: parsed.sessions, next: parsed.next_cursor, cursor, page });
@@ -123,21 +137,25 @@ export function HostedSessions({ client, projectId }: Props) {
   const refreshList = useCallback(() => {
     listEpoch.current += 1;
     listCursorStack.current = [null];
-    void loadList(null, 1, [null]);
+    listSeen.current = new Set();
+    void loadList(null, 1, [null], "refresh");
   }, [loadList]);
 
   useEffect(() => {
     listEpoch.current += 1;
     listCursorStack.current = [null];
-    void loadList(null, 1, [null]);
+    listSeen.current = new Set();
+    void loadList(null, 1, [null], "refresh");
   }, [loadList]);
 
+  const eventsSeen = useRef<Set<string>>(new Set());
   const loadEvents = useCallback(
     async (
       ref: SessionRef,
       cursor: EventCursor | null,
       page: number,
       stack: (EventCursor | null)[],
+      mode: "refresh" | "next" | "prev" = "refresh",
     ) => {
       const id = ++eventsReq.current;
       const epoch = eventsEpoch.current;
@@ -163,12 +181,16 @@ export function HostedSessions({ client, projectId }: Props) {
           setEventsError(formatError(error));
           return;
         }
-        const parsed = parseSessionEventsPage(data, {
-          project_id: projectId,
-          source_id: ref.source_id,
-          agent: ref.agent,
-          session_id: ref.session_id,
-        });
+        const parsed = parseSessionEventsPage(
+          data,
+          {
+            project_id: projectId,
+            source_id: ref.source_id,
+            agent: ref.agent,
+            session_id: ref.session_id,
+          },
+          { after: cursor, seen: mode === "next" ? eventsSeen.current : undefined },
+        );
         if (
           !mounted.current ||
           id !== eventsReq.current ||
@@ -179,6 +201,11 @@ export function HostedSessions({ client, projectId }: Props) {
         if (!parsed) {
           setEventsError("The project service returned an unexpected response.");
           return;
+        }
+        if (mode === "refresh") {
+          eventsSeen.current = new Set(parsed.events.map((row) => eventAnchor(row)));
+        } else if (mode === "next") {
+          for (const row of parsed.events) eventsSeen.current.add(eventAnchor(row));
         }
         eventCursorStack.current = stack;
         setEvents({ rows: parsed.events, next: parsed.next_cursor, cursor, page });
@@ -216,7 +243,8 @@ export function HostedSessions({ client, projectId }: Props) {
       const url = next.pathname + next.search + next.hash;
       if (mode === "replace") history.replaceState(null, "", url);
       else history.pushState(null, "", url);
-      void loadEvents(ref, null, 1, [null]);
+      eventsSeen.current = new Set();
+      void loadEvents(ref, null, 1, [null], "refresh");
     },
     [loadEvents],
   );
@@ -270,33 +298,34 @@ export function HostedSessions({ client, projectId }: Props) {
     if (!ref) return;
     eventsEpoch.current += 1;
     eventCursorStack.current = [null];
-    void loadEvents(ref, null, 1, [null]);
+    eventsSeen.current = new Set();
+    void loadEvents(ref, null, 1, [null], "refresh");
   };
 
   const nextListPage = () => {
     if (!list.next || listLoading) return;
     const stack = [...listCursorStack.current, list.next];
-    void loadList(list.next, list.page + 1, stack);
+    void loadList(list.next, list.page + 1, stack, "next");
   };
   const prevListPage = () => {
     if (list.page <= 1 || listLoading) return;
     const stack = listCursorStack.current.slice(0, -1);
     const cursor = stack[stack.length - 1] ?? null;
-    void loadList(cursor, stack.length, stack);
+    void loadList(cursor, stack.length, stack, "prev");
   };
 
   const nextEventsPage = () => {
     const ref = selectedRef.current;
     if (!ref || !events.next || eventsLoading) return;
     const stack = [...eventCursorStack.current, events.next];
-    void loadEvents(ref, events.next, events.page + 1, stack);
+    void loadEvents(ref, events.next, events.page + 1, stack, "next");
   };
   const prevEventsPage = () => {
     const ref = selectedRef.current;
     if (!ref || events.page <= 1 || eventsLoading) return;
     const stack = eventCursorStack.current.slice(0, -1);
     const cursor = stack[stack.length - 1] ?? null;
-    void loadEvents(ref, cursor, stack.length, stack);
+    void loadEvents(ref, cursor, stack.length, stack, "prev");
   };
 
   return (
@@ -308,7 +337,13 @@ export function HostedSessions({ client, projectId }: Props) {
           </h3>
           <p className="faint">Stored evidence from connected sources. Not live status.</p>
         </div>
-        <button type="button" className="btn" onClick={refreshList} disabled={listLoading} aria-busy={listLoading}>
+        <button
+          type="button"
+          className="btn"
+          onClick={refreshList}
+          disabled={listLoading}
+          aria-busy={listLoading}
+        >
           Refresh sessions
         </button>
       </div>
@@ -482,15 +517,16 @@ function EventRow({ e }: { e: SessionEvent }) {
         </span>
       </div>
       {s.detail && <p className="class-event-detail">{s.detail}</p>}
-      {s.extra && (
+      {s.extra && <p className="class-event-detail class-event-extra">{s.extra}</p>}
+      {s.full && (
         <details className="class-event-more">
-          <summary>Details</summary>
+          <summary>Full recorded details</summary>
           <pre className="class-command class-command-block class-event-pre">
-            <code>{s.extra}</code>
+            <code>{s.full}</code>
           </pre>
         </details>
       )}
-      {!s.detail && !s.extra && <p className="faint">No extra details recorded.</p>}
+      {!s.detail && !s.extra && !s.full && <p className="faint">No extra details recorded.</p>}
     </li>
   );
 }

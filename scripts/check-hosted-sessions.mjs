@@ -531,11 +531,14 @@ async function main() {
     "desktop:aba-stale-ignored",
     "desktop:rejected-recovery",
     "desktop:malformed-envelope",
-    "desktop:empty-revoked-history",
+    "desktop:wrong-cursor-rejected",
+    "desktop:stale-event-ignored",
+    "desktop:full-result-visible",
     "desktop:keyboard-controls",
     "desktop:axe-scoped",
     "desktop:overflow",
     "mobile:overflow",
+    "mobile:full-result-visible",
     "desktop:account-switch-clears",
   ];
   for (const r of required) assert(results.includes(r), `missing ${r}`);
@@ -577,7 +580,7 @@ async function runDesktop(browser, base, axeSource) {
   await page
     .getByRole("heading", { name: "Recorded activity", exact: true })
     .waitFor({ timeout: 10_000 });
-  await page.getByText("hello same").waitFor({ timeout: 10_000 });
+  await page.getByText("hello same").first().waitFor({ timeout: 10_000 });
   await page.getByText("Codex · source", { exact: false }).first().waitFor({ timeout: 10_000 });
   const url1 = page.url();
   assert(url1.includes("agent=codex"));
@@ -599,13 +602,18 @@ async function runDesktop(browser, base, axeSource) {
   // Event paging + refresh
   // go back to codex same (6 events, limit 5)
   await page.getByRole("button", { name: /Alpha codex/ }).click();
-  await page.getByText("hello same").waitFor({ timeout: 10_000 });
-  const nextEvent = page.locator(".class-session-detail").getByRole("button", { name: "Next", exact: true });
+  await page.getByText("hello same").first().waitFor({ timeout: 10_000 });
+  const nextEvent = page
+    .locator(".class-session-detail")
+    .getByRole("button", { name: "Next", exact: true });
   await nextEvent.waitFor({ timeout: 10_000 });
   await nextEvent.click();
-  await page.locator(".class-session-detail").getByText("Page 2", { exact: false }).waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-session-detail")
+    .getByText("Page 2", { exact: false })
+    .waitFor({ timeout: 10_000 });
   // refresh restarts from beginning
-    const evKey = `${ALPHA}\0${SRC_A}\0codex\0same`;
+  const evKey = `${ALPHA}\0${SRC_A}\0codex\0same`;
   const prev = state.eventsBySession[evKey];
   state.eventsBySession[evKey] = [
     eventRow({
@@ -616,12 +624,16 @@ async function runDesktop(browser, base, axeSource) {
       source_sequence: 1,
       recorded_at: "2026-12-06T23:59:59Z",
       received_at: "2026-12-06T23:59:59Z",
-      payload: { session_id: "same", hook_event_name: "UserPromptSubmit", prompt: "refreshed-first" },
+      payload: {
+        session_id: "same",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "refreshed-first",
+      },
     }),
     ...prev.map((e, i) => ({ ...e, source_sequence: i + 2, event_id: EVT(100 + i) })),
   ];
   await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
-  await page.getByText("refreshed-first").waitFor({ timeout: 10_000 });
+  await page.getByText("refreshed-first").first().waitFor({ timeout: 10_000 });
   record("desktop:event-paging-refresh");
 
   // List paging + refresh. Force 2 pages by using small synthetic set (we have 4 rows total so >50? no).
@@ -673,7 +685,10 @@ async function runDesktop(browser, base, axeSource) {
   };
   await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
   await page.getByText("Page1 row").waitFor({ timeout: 10_000 });
-  await page.locator(".class-sessions > .class-project-actions").getByRole("button", { name: "Next", exact: true }).click();
+  await page
+    .locator(".class-sessions > .class-project-actions")
+    .getByRole("button", { name: "Next", exact: true })
+    .click();
   await page.getByText("Page2 row").waitFor({ timeout: 10_000 });
   // refresh returns to beginning
   await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
@@ -726,7 +741,7 @@ async function runDesktop(browser, base, axeSource) {
   await page
     .getByRole("heading", { name: "Recorded activity", exact: true })
     .waitFor({ timeout: 10_000 });
-  await page.getByText(state.hostileSessionId).waitFor({ timeout: 10_000 });
+  await page.getByText(state.hostileSessionId).first().waitFor({ timeout: 10_000 });
   // back/forward
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.waitForTimeout(200);
@@ -778,8 +793,56 @@ async function runDesktop(browser, base, axeSource) {
   assert.equal(await page.getByText("Beta session").count(), 0);
   record("desktop:aba-stale-ignored");
   // Rejected promise recovery + malformed envelope
+  const LONG = `TOOL_OUTPUT_START ${"x".repeat(260)} TAIL_SUFFIX_VISIBLE`;
   state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = [
-    eventRow({ project_id: ALPHA, source_id: SRC_A, agent: "codex", session_id: "alpha-s", event_id: EVT(500), source_sequence: 500, recorded_at: "2026-12-07T00:00:00Z", received_at: "2026-12-07T00:00:01Z", payload: { session_id: "alpha-s", hook_event_name: "UserPromptSubmit", prompt: "hello alpha-s" } }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(500),
+      source_sequence: 500,
+      recorded_at: "2026-12-07T00:00:00Z",
+      received_at: "2026-12-07T00:00:01Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "hello alpha-s",
+      },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(501),
+      source_sequence: 501,
+      recorded_at: "2026-12-07T00:00:02Z",
+      received_at: "2026-12-07T00:00:03Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_response: { stdout: LONG, stderr: "" },
+      },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(502),
+      source_sequence: 502,
+      recorded_at: "2026-12-07T00:00:04Z",
+      received_at: "2026-12-07T00:00:05Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        error: "Command failed\nTRACE_TAIL",
+        is_interrupt: false,
+      },
+    }),
   ];
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
@@ -790,7 +853,7 @@ async function runDesktop(browser, base, axeSource) {
     .waitFor({ timeout: 10_000 });
   state.failRpc = null;
   await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await page.getByText("hello alpha-s").waitFor({ timeout: 10_000 });
+  await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
   record("desktop:rejected-recovery");
 
   // malformed/mismatched envelope
@@ -816,6 +879,92 @@ async function runDesktop(browser, base, axeSource) {
   // source history still readable
   await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
   record("desktop:empty-revoked-history-real");
+
+  // wrong-row cursor is rejected by UI
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "a",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "A",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+    sessionRow({
+      session_id: "b",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "B",
+      last_received_at: "2026-12-07T02:00:00.000001Z",
+    }),
+  ];
+  state.listResponse = (_req) => {
+    const rows = state.sessionsByProject[ALPHA];
+    return {
+      schema_version: 1,
+      project_id: ALPHA,
+      sessions: rows,
+      next_cursor: {
+        last_received_at: rows[0].last_received_at,
+        source_id: rows[0].source_id,
+        agent: rows[0].agent,
+        session_id: rows[0].session_id,
+      },
+    };
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page
+    .getByText("The project service returned an unexpected response.", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.listResponse = null;
+  record("desktop:wrong-cursor-rejected");
+
+  // stale event response / session switch
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "alpha-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha session",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+    sessionRow({
+      session_id: "beta-same",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Other session",
+      last_received_at: "2026-12-07T02:00:00.000001Z",
+    }),
+  ];
+  state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0beta-same`] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "beta-same",
+      event_id: EVT(700),
+      source_sequence: 700,
+      recorded_at: "2026-12-07T00:00:00Z",
+      received_at: "2026-12-07T00:00:01Z",
+      payload: {
+        session_id: "beta-same",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "other session prompt",
+      },
+    }),
+  ];
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  const gateEv = makeGate();
+  state.delayEvents = { project: ALPHA, session_id: "alpha-s", gate: gateEv };
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await waitFor(() => gateEv.started >= 1, "alpha events delayed");
+  await page.getByRole("button", { name: /Other session/ }).click();
+  await page.getByText("other session prompt").first().waitFor({ timeout: 10_000 });
+  gateEv.release();
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByText("hello alpha-s").count(), 0);
+  state.delayEvents = null;
+  record("desktop:stale-event-ignored");
 
   // keyboard controls
   state.sessionsByProject[ALPHA] = [
@@ -876,6 +1025,27 @@ async function runDesktop(browser, base, axeSource) {
   const serious = axe.filter((v) => v.impact === "serious" || v.impact === "critical");
   assert.deepEqual(serious, [], `axe: ${JSON.stringify(axe)}`);
   record("desktop:axe-scoped");
+  // final screenshot: populated selected activity with expanded long real tool response/failure
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "alpha-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha session",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+  ];
+  state.listResponse = null;
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
+  await page.getByText("Tool failure").first().waitFor({ timeout: 10_000 });
+  const details = page.locator("summary", { hasText: "Full recorded details" });
+  const count = await details.count();
+  for (let i = 0; i < count; i++) await details.nth(i).click();
+  await page.getByText("TAIL_SUFFIX_VISIBLE").first().waitFor({ timeout: 10_000 });
+  record("desktop:full-result-visible");
   await page.screenshot({ path: join(out, "desktop-sessions.png"), fullPage: true });
 
   // account switch clears selected session/project state (same-app session replacement)
@@ -924,12 +1094,72 @@ async function runDesktop(browser, base, axeSource) {
 
 async function runMobile(browser, base) {
   baseUrl = base;
-  const { context, page } = await setupPage(browser, { width: 390, height: 844 }, "mobile");
+  const { context, page, state } = await setupPage(browser, { width: 390, height: 844 }, "mobile");
+  const LONG = `TOOL_OUTPUT_START ${"x".repeat(260)} TAIL_SUFFIX_VISIBLE`;
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "alpha-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha session",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+  ];
+  state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(500),
+      source_sequence: 500,
+      recorded_at: "2026-12-07T00:00:00Z",
+      received_at: "2026-12-07T00:00:01Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "hello alpha-s",
+      },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(501),
+      source_sequence: 501,
+      recorded_at: "2026-12-07T00:00:02Z",
+      received_at: "2026-12-07T00:00:03Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_response: { stdout: LONG, stderr: "" },
+      },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(502),
+      source_sequence: 502,
+      recorded_at: "2026-12-07T00:00:04Z",
+      received_at: "2026-12-07T00:00:05Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        error: "Command failed\nTRACE_TAIL",
+        is_interrupt: false,
+      },
+    }),
+  ];
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page
     .getByRole("heading", { name: "Recorded sessions", exact: true })
     .waitFor({ timeout: 20_000 });
-  await page.getByRole("button", { name: /Alpha codex/ }).click();
+  await page.getByRole("button", { name: /Alpha session/ }).click();
   await page
     .getByRole("heading", { name: "Recorded activity", exact: true })
     .waitFor({ timeout: 10_000 });
@@ -949,6 +1179,14 @@ async function runMobile(browser, base) {
     return bad.slice(0, 10);
   });
   assert.deepEqual(overflow, [], `mobile overflow: ${JSON.stringify(overflow)}`);
+  // populated selected activity with expanded long real tool response/failure
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, { waitUntil: "domcontentloaded" });
+  await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
+  const detailsM = page.locator("summary", { hasText: "Full recorded details" });
+  const countM = await detailsM.count();
+  for (let i = 0; i < countM; i++) await detailsM.nth(i).click();
+  await page.getByText("TAIL_SUFFIX_VISIBLE").first().waitFor({ timeout: 10_000 });
+  record("mobile:full-result-visible");
   await page.screenshot({ path: join(out, "mobile-sessions.png"), fullPage: true });
   record("mobile:overflow");
   await context.close();
