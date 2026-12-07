@@ -257,7 +257,7 @@ begin
   end if;
   if v_current_count is distinct from p_expected_event_count
      or v_current_max is distinct from p_expected_max_source_sequence then
-    raise exception 'stale evidence revision' using errcode = '40001';
+    raise exception 'stale evidence revision' using errcode = 'PT409';
   end if;
 
   select r.state_version, r.reviewed_event_count, r.reviewed_max_source_sequence, r.reviewed_at
@@ -271,7 +271,7 @@ begin
 
   if found then
     if v_row.state_version is distinct from p_expected_state_version then
-      raise exception 'stale review state' using errcode = '40001';
+      raise exception 'stale review state' using errcode = 'PT409';
     end if;
     v_new_version := v_row.state_version + 1;
     update public.project_session_reviews
@@ -285,7 +285,7 @@ begin
       and session_id = p_session_id;
   else
     if p_expected_state_version is distinct from 0 then
-      raise exception 'stale review state' using errcode = '40001';
+      raise exception 'stale review state' using errcode = 'PT409';
     end if;
     v_new_version := 1;
     insert into public.project_session_reviews (
@@ -367,7 +367,7 @@ begin
     raise exception 'review state not found' using errcode = 'P0002';
   end if;
   if v_row.state_version is distinct from p_expected_state_version then
-    raise exception 'stale review state' using errcode = '40001';
+    raise exception 'stale review state' using errcode = 'PT409';
   end if;
 
   v_new_version := v_row.state_version + 1;

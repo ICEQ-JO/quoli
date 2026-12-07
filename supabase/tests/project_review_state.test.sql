@@ -159,7 +159,7 @@ select throws_ok(
 -- Finish with stale evidence snapshot rejected.
 select throws_ok(
   format($$select public.project_session_review_finish(%L::uuid,%L::uuid,'codex','s1',0,1,1)$$, (select project_id from p1), (select (payload->>'source_id')::uuid from ex1)),
-  '40001', 'stale evidence revision', 'stale evidence snapshot rejected');
+  'PT409', 'stale evidence revision', 'stale evidence snapshot rejected');
 
 -- Finish success.
 create temp table fin1 on commit drop as
@@ -174,12 +174,12 @@ select ok((select (res->>'reviewed_at') is not null from fin1), 'finish stores r
 -- Stale state version rejected after finish.
 select throws_ok(
   format($$select public.project_session_review_finish(%L::uuid,%L::uuid,'codex','s1',0,2,10)$$, (select project_id from p1), (select (payload->>'source_id')::uuid from ex1)),
-  '40001', 'stale review state', 'stale state version rejected on finish');
+  'PT409', 'stale review state', 'stale state version rejected on finish');
 
 -- Undo with wrong version rejected.
 select throws_ok(
   format($$select public.project_session_review_undo(%L::uuid,%L::uuid,'codex','s1',2)$$, (select project_id from p1), (select (payload->>'source_id')::uuid from ex1)),
-  '40001', 'stale review state', 'stale state version rejected on undo');
+  'PT409', 'stale review state', 'stale state version rejected on undo');
 
 -- Undo success: tombstone, version increments.
 create temp table undo1 on commit drop as
@@ -194,7 +194,7 @@ select is((select res->'reviewed_at' from undo1), 'null'::jsonb, 'undo clears re
 -- ABA: version 0 not accepted after undo tombstone exists.
 select throws_ok(
   format($$select public.project_session_review_finish(%L::uuid,%L::uuid,'codex','s1',0,2,10)$$, (select project_id from p1), (select (payload->>'source_id')::uuid from ex1)),
-  '40001', 'stale review state', 'ABA: version 0 rejected after undo');
+  'PT409', 'stale review state', 'ABA: version 0 rejected after undo');
 -- Finish works with version 2.
 select lives_ok(
   format($$select public.project_session_review_finish(%L::uuid,%L::uuid,'codex','s1',2,2,10)$$, (select project_id from p1), (select (payload->>'source_id')::uuid from ex1)),

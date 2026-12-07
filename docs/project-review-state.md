@@ -41,8 +41,16 @@ Marks the session reviewed at the current exact evidence revision. Requires:
 - `p_expected_event_count` / `p_expected_max_source_sequence` equal to the
   current evidence revision.
 
-Stale state version => `stale review state` (SQLSTATE `40001`).
-Stale evidence revision => `stale evidence revision` (SQLSTATE `40001`).
+Stale state version => `stale review state` (SQLSTATE `PT409`).
+Stale evidence revision => `stale evidence revision` (SQLSTATE `PT409`).
+
+Both return HTTP 409 through PostgREST. Phase 1.5/5 #174 replaces the earlier
+application-raised `40001`: it denotes a retryable database serialization failure,
+and older gateways can repeatedly retry a deterministic stale request. `PT409`
+keeps the same version/evidence checks while requiring a new deliberate client
+action. This migration is still unpublished; no live state was changed.
+References: [Supabase troubleshooting](https://supabase.com/kb/troubleshooting/high-cpu-and-infinite-transaction-retries-when-using-custom-error-codes-in-rpc-functions-77326b),
+[PostgREST custom HTTP errors](https://docs.postgrest.org/en/v12/references/errors.html#raise-errors-with-http-status-codes).
 
 ### `project_session_review_undo(p_project_id uuid, p_source_id uuid, p_agent text, p_session_id text, p_expected_state_version bigint) -> jsonb`
 
