@@ -21,7 +21,7 @@ it does not declare the proposed SaaS shipped.
 | [#160](https://github.com/ICEQ-JO/quoli/issues/160) | Packaged real-gateway acceptance (part of #140) | Reviewed Node24 copied-package HTTP capture/offline/replay/revocation passed against disposable PostgREST; cleanup/secret canaries passed; full Supabase Auth remains unverified |
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
 | [#159](https://github.com/ICEQ-JO/quoli/issues/159) | Bounded owner-only evidence reads (part of #141) | Reviewed: 70 SQL checks, failure canaries and concurrent append/fresh traversal passed on disposable Postgres; hosted session projection/UI remains |
-| [#164](https://github.com/ICEQ-JO/quoli/issues/164) | Stored session index and scoped reads (part of #141) | Supporting implementation in progress; namespaced identity, rebuildable projection and bounded owner queries required |
+| [#164](https://github.com/ICEQ-JO/quoli/issues/164) | Stored session index and scoped reads (part of #141) | Reviewed: 98 SQL assertions, transactional backfill/rebuild blocking checks and combined 76-assertion review-state suite passed; explicit migration transaction required; real Supabase runner/gateway proof remains |
 | [#167](https://github.com/ICEQ-JO/quoli/issues/167) | Hosted session browser and recorded activity (part of #141) | Supporting UI implementation in progress against fixed scoped-read contracts; full hosted lens parity remains separate |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |

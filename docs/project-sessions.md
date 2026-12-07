@@ -208,6 +208,13 @@ result as the trigger for the same event set.
 
 ## Limits / not claimed
 
+Coordinator validation passed the disposable harness's 98 SQL assertions, failure
+canaries, replay/rollback/rebuild checks, and observed blocking during concurrent
+backfill and rebuild. Autocommit application failed before schema mutation;
+`psql --single-transaction` succeeded. The 76-assertion review-state suite and its
+concurrency checks also passed with this session projection and shared read index
+installed. The Supabase migration runner itself remains unverified.
+
 - Not a full SessionDetail/read model, not a usage/cost/liveness projection.
 - Not a lossless cross-mutation watermark/sync protocol.
 - No browser UI, no Supabase PostgREST/browser-session end-to-end proof.

@@ -432,7 +432,19 @@ denied; revoked history stays visible to its owner. Coordinator validation passe
 70 SQL assertions, harness failure canaries and concurrent append/fresh traversal
 checks on disposable Postgres. Receipt-time cursors are not lossless sync
 watermarks: refresh must traverse from the newest page and deduplicate stable IDs.
-Session projection, browser review and managed Supabase verification remain open.
+Browser review and managed Supabase verification remain open.
+
+Phase 1.5/5 [#164](https://github.com/ICEQ-JO/quoli/issues/164) adds a
+[rebuildable session index and scoped owner reads](project-sessions.md). Session
+identity includes source, agent and recorded session ID. New event inserts update
+the projection atomically; replay leaves it unchanged. The migration locks event
+writes before installing the trigger and backfilling existing history, and requires
+an explicit transaction. Session lists return at most 50 rows; session evidence
+pages return at most five events within the existing 4MiB guard. Refresh starts
+from the beginning because appends can move sessions between pages. Coordinator
+validation passed 98 SQL assertions, observed backfill/rebuild blocking checks and
+the combined 76-assertion review-state suite. Supabase migration-runner and owner
+read gateway behavior remain unverified.
 
 Phase 3/5 [#160](https://github.com/ICEQ-JO/quoli/issues/160) adds the
 [disposable gateway check](project-gateway-check.md). Coordinator validation on
