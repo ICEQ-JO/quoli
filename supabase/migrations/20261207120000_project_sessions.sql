@@ -11,17 +11,8 @@
 -- - Missing/foreign project IDs fail with the same generic error.
 -- - No credential hashes/plaintext, no source snapshot reads, no arbitrary filters.
 
--- Require transactional application so the lock is held through backfill.
-do $$
-begin
-  if (select xact_start = query_start from pg_stat_activity where pid = pg_backend_pid()) then
-    raise exception 'project_sessions migration must run inside a transaction (use psql --single-transaction or a migration runner transaction)'
-      using errcode = '25001';
-  end if;
-end
-$$;
-
--- Block new event inserts (and thus trigger maintenance) until backfill completes.
+-- Lock first: fails outside an explicit transaction block (autocommit), and blocks
+-- new event inserts (and thus trigger maintenance) until backfill completes.
 lock table public.project_events in share row exclusive mode;
 
 create table public.project_sessions (

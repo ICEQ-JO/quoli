@@ -156,12 +156,12 @@ Order: `source_sequence asc, event_id asc` within the named session.
 
 ## Migration transaction model
 
-`20261207120000_project_sessions.sql` must run inside a transaction (e.g.
-`psql --single-transaction` or a Supabase migration runner transaction). The
-migration fails closed when applied statement-by-statement/autocommit. It takes
-`LOCK TABLE public.project_events IN SHARE ROW EXCLUSIVE MODE` before creating the
-trigger/backfill so concurrent inserts cannot land between trigger installation
-and backfill.
+`20261207120000_project_sessions.sql` must run inside an explicit transaction
+(e.g. `psql --single-transaction` or a Supabase migration-runner transaction).
+The migration's first statement is `LOCK TABLE public.project_events IN SHARE ROW
+EXCLUSIVE MODE`, which fails in autocommit/statement-by-statement application
+before any schema mutation and holds through trigger installation + backfill so
+concurrent inserts cannot land between them.
 
 ## Rebuild procedure (admin only, deterministic)
 

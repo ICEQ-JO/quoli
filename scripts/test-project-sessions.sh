@@ -283,6 +283,21 @@ cat > "$TMP_DIR/rebuild_hold.sql" <<'SQL'
 begin;
 lock table public.project_events in share row exclusive mode;
 select pg_advisory_xact_lock(9916, 1);
+do $$
+declare v_blocked boolean;
+begin
+  loop
+    perform pg_stat_clear_snapshot();
+    execute $q$ select exists (
+      select 1 from pg_stat_activity a
+      where a.application_name = 'quoli_rebuild_append'
+        and a.wait_event_type = 'Lock'
+        and pg_backend_pid() = any(pg_blocking_pids(a.pid))
+    ) $q$ into v_blocked;
+    exit when v_blocked;
+    perform pg_sleep(0.05);
+  end loop;
+end $$;
 truncate table public.project_sessions;
 insert into public.project_sessions (
   project_id, source_id, agent, session_id, event_count,
@@ -310,10 +325,10 @@ left join lateral (
   order by pe.source_sequence asc, pe.event_id asc
   limit 1
 ) p on true;
-select pg_sleep(0.4);
 commit;
 SQL
 cat > "$TMP_DIR/rebuild_append.sql" <<'SQL'
+set application_name = 'quoli_rebuild_append';
 insert into public.project_events (project_id,source_id,event_id,source_sequence,recorded_at,received_at,agent,payload)
 values ('10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',500,'2026-12-07T00:10:00Z','2026-12-07T12:00:00Z','codex','{"session_id":"s-rebuild-append","hook_event_name":"SessionStart","cwd":"."}'::jsonb);
 SQL
@@ -334,6 +349,37 @@ assert_eq "rebuild hold errors" "$( (grep -E "^ERROR:" "$TMP_DIR/rebuild_hold.ou
 assert_eq "rebuild append errors" "$( (grep -E "^ERROR:" "$TMP_DIR/rebuild_append.out" || true) | wc -l | tr -d ' ')" "0"
 assert_eq "rebuild+append session present" "$(run_sql "select count(*) from public.project_sessions where project_id='10000000-0000-4000-8000-000000000001' and session_id='s-rebuild-append';")" "1"
 assert_eq "rebuild+append event present" "$(run_sql "select count(*) from public.project_events where event_id='60000000-0000-4000-8000-000000000001';")" "1"
+
+echo "== autocommit fails before schema mutation; single-transaction passes =="
+DB_AUTO="quoli_project_test_auto_$(date +%s)_$$"
+[ "${#DB_AUTO}" -le 63 ] || DB_AUTO="quoli_project_test_auto_$$"
+psql_admin -c "create database \"$DB_AUTO\";" >/dev/null
+cleanup_db_auto() { timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=0 -q -t -A -c "drop database if exists \"$DB_AUTO\";" >/dev/null 2>&1 || true; }
+trap 'cleanup; cleanup_db_auto' EXIT
+cat <<'SQL' | timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A >/dev/null
+do $$ begin if not exists (select 1 from pg_roles where rolname='anon') then create role anon noinherit; end if; if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated noinherit; end if; end $$;
+create schema if not exists auth; create schema if not exists extensions; create extension if not exists pgcrypto with schema extensions;
+grant usage on schema public, auth, extensions to anon, authenticated;
+create table if not exists auth.users (id uuid primary key, raw_user_meta_data jsonb, email text);
+create or replace function auth.uid() returns uuid language sql stable as $$ select (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid $$;
+SQL
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A --single-transaction < "$MIGRATION_GRANTS" >/dev/null
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A --single-transaction < "$MIGRATION_INGEST" >/dev/null
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A --single-transaction < "$MIGRATION_READ" >/dev/null
+set +e
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A < "$MIGRATION_SESSIONS" > "$TMP_DIR/autocommit.out" 2>&1
+AUTO_STATUS=$?
+set -e
+[ "$AUTO_STATUS" -ne 0 ] || { echo "autocommit migration should fail" >&2; exit 1; }
+AUTO_TABLE=$(timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A -c "select count(*) from information_schema.tables where table_schema='public' and table_name='project_sessions';" | tail -n 1)
+AUTO_FN=$(timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A -c "select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='project_sessions_apply_event';" | tail -n 1)
+assert_eq "autocommit left no project_sessions table" "$AUTO_TABLE" "0"
+assert_eq "autocommit left no trigger function" "$AUTO_FN" "0"
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A --single-transaction < "$MIGRATION_SESSIONS" >/dev/null
+AUTO_TABLE2=$(timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB_AUTO" -v ON_ERROR_STOP=1 -q -t -A -c "select count(*) from information_schema.tables where table_schema='public' and table_name='project_sessions';" | tail -n 1)
+assert_eq "single-transaction migration applied" "$AUTO_TABLE2" "1"
+cleanup_db_auto
+trap cleanup EXIT
 
 echo "== migration/backfill + concurrent append (bounded two-session proof) =="
 DB2="quoli_project_test_mig_$(date +%s)_$$"
@@ -360,9 +406,24 @@ SQL
 cat "$MIGRATION_SESSIONS" > "$TMP_DIR/migration_hold.sql"
 cat >> "$TMP_DIR/migration_hold.sql" <<'SQL'
 select pg_advisory_xact_lock(9917, 1);
-select pg_sleep(0.4);
+do $$
+declare v_blocked boolean;
+begin
+  loop
+    perform pg_stat_clear_snapshot();
+    execute $q$ select exists (
+      select 1 from pg_stat_activity a
+      where a.application_name = 'quoli_migration_append'
+        and a.wait_event_type = 'Lock'
+        and pg_backend_pid() = any(pg_blocking_pids(a.pid))
+    ) $q$ into v_blocked;
+    exit when v_blocked;
+    perform pg_sleep(0.05);
+  end loop;
+end $$;
 SQL
 cat > "$TMP_DIR/migration_append.sql" <<'SQL'
+set application_name = 'quoli_migration_append';
 insert into public.project_events (project_id,source_id,event_id,source_sequence,recorded_at,received_at,agent,payload)
 values ('10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000001',3,'2026-12-07T00:00:03Z','2026-12-07T01:00:03Z','codex','{"session_id":"s-pre","hook_event_name":"ToolUse","cwd":"."}'::jsonb);
 SQL
