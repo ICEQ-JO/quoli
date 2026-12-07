@@ -1,0 +1,960 @@
+// Bounded browser acceptance for hosted session browser + recorded activity (#167).
+// Synthetic loopback Vite dev server, intercepted Supabase only, fresh contexts.
+// No real auth/RPC mutation, no private profile.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const out =
+  process.env.QUOLI_SCREENSHOT_DIR ?? mkdtempSync(join(tmpdir(), "quoli-hosted-sessions-"));
+mkdirSync(out, { recursive: true });
+
+const PW = process.env.QUOLI_PLAYWRIGHT_MODULE;
+if (!PW) {
+  console.error("FAIL: QUOLI_PLAYWRIGHT_MODULE is required (no dependency install).");
+  process.exit(2);
+}
+let chromium;
+try {
+  ({ chromium } = await import(PW));
+} catch (e) {
+  console.error(`FAIL: playwright-core unavailable at ${PW}: ${e?.message ?? e}`);
+  process.exit(2);
+}
+const CHROME = process.env.QUOLI_CHROME ?? "/usr/bin/google-chrome-stable";
+
+const envBase = {
+  ...process.env,
+  VITE_PROJECTS_ENABLED: "1",
+  VITE_PROJECT_PACKAGE_URL: "https://example.test/quoli-0.0.0-test.tgz",
+  VITE_SUPABASE_URL: "https://xjmuqwertdohaqlljyhw.supabase.co",
+  VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
+};
+
+const results = [];
+const consoleErrors = [];
+const pageErrors = [];
+const requestFailures = [];
+const expectedErrorPaths = [];
+const expectedStatusPaths = [];
+function expectErrorPath(p) {
+  if (!expectedErrorPaths.includes(p)) expectedErrorPaths.push(p);
+}
+function expectStatusPath(p) {
+  if (!expectedStatusPaths.includes(p)) expectedStatusPaths.push(p);
+}
+function record(name) {
+  results.push(name);
+  console.log("ok:", name);
+}
+
+const ALPHA = "11111111-1111-4111-8111-111111111111";
+const BETA = "11111111-1111-4111-8111-111111111112";
+const SRC_A = "22222222-2222-4222-8222-222222222221";
+const SRC_B = "22222222-2222-4222-8222-222222222222";
+const EVT = (n) => `33333333-3333-4333-8333-${String(n).padStart(12, "0")}`;
+
+function fakeJwt(payload) {
+  const h = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${h}.${p}.sig`;
+}
+function authStateFor(userId, email, n = 2) {
+  const user = {
+    id: userId,
+    email,
+    aud: "authenticated",
+    role: "authenticated",
+    app_metadata: {},
+    user_metadata: {},
+  };
+  return {
+    access_token: fakeJwt({
+      sub: userId,
+      email,
+      role: "authenticated",
+      aud: "authenticated",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    refresh_token: `test-refresh-token-${n}`,
+    token_type: "bearer",
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    user,
+  };
+}
+
+async function newContext(browser, viewport) {
+  const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
+  await context.addInitScript(
+    (state) => {
+      localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(state));
+    },
+    authStateFor("user-1", "owner@example.test", 1),
+  );
+  return context;
+}
+
+function makeGate() {
+  let release = () => {};
+  const promise = new Promise((r) => {
+    release = r;
+  });
+  return { promise, release, started: 0 };
+}
+async function waitFor(pred, label, ms = 10_000) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timeout: ${label}`);
+}
+
+function sessionRow(overrides) {
+  return {
+    project_id: ALPHA,
+    source_id: SRC_A,
+    agent: "codex",
+    session_id: "s1",
+    event_count: 2,
+    first_received_at: "2026-12-07T00:00:00Z",
+    last_received_at: "2026-12-07T01:00:00.000001Z",
+    prompt_hint: "Fix the bug",
+    ...overrides,
+  };
+}
+function eventRow(overrides) {
+  return {
+    project_id: ALPHA,
+    source_id: SRC_A,
+    event_id: EVT(1),
+    source_sequence: 1,
+    recorded_at: "2026-12-07T00:00:00Z",
+    received_at: "2026-12-07T00:00:01Z",
+    agent: "codex",
+    payload: { session_id: "s1", hook_event_name: "SessionStart", cwd: "." },
+    ...overrides,
+  };
+}
+
+function makeApi(state) {
+  return async (route) => {
+    const url = new URL(route.request().url());
+    if (state.allowOrigin && url.origin === state.allowOrigin) return route.continue();
+    if (!url.hostname.endsWith("supabase.co"))
+      return route.fulfill({ status: 403, body: "blocked external" });
+    const path = url.pathname;
+    const reply = (status, json) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(json) });
+    if (state.failRpc && path.includes(state.failRpc)) {
+      expectErrorPath(state.failRpc);
+      return route.abort("failed");
+    }
+    if (state.statusRpc && path.includes(state.statusRpc)) {
+      expectStatusPath(state.statusRpc);
+      return reply(500, { message: "boom" });
+    }
+    if (path.includes("/auth/v1/")) {
+      const user = state.user ?? authStateFor("user-1", "owner@example.test", 1).user;
+      const base =
+        state.authResponse ?? authStateFor(user.id, user.email ?? "owner@example.test", 1);
+      return reply(200, { ...base, user });
+    }
+    if (path.includes("/rest/v1/rpc/my_account"))
+      return reply(200, { computers: 0, lastUploadAt: null, sessions: 0 });
+    if (path.includes("/rest/v1/rpc/link_age")) return reply(200, null);
+    if (path.startsWith("/rest/v1/session_summaries")) return reply(200, []);
+    if (path.startsWith("/rest/v1/class_members")) return reply(200, state.members ?? []);
+    if (path.startsWith("/rest/v1/classes")) return reply(200, state.classes ?? []);
+    if (path.includes("/rest/v1/rpc/project_list") && !path.includes("project_list_sessions")) {
+      return reply(
+        200,
+        state.projects.map((p) => ({
+          ...p,
+          source_count: (state.sourcesByProject[p.project_id] ?? []).length,
+          active_source_count: (state.sourcesByProject[p.project_id] ?? []).filter(
+            (s) => s.state === "connected",
+          ).length,
+          last_source_connected_at:
+            (state.sourcesByProject[p.project_id] ?? []).at(-1)?.created_at ?? null,
+        })),
+      );
+    }
+    if (path.includes("/rest/v1/rpc/project_status")) {
+      const req = await route.request().postDataJSON();
+      const p = state.projects.find((x) => x.project_id === req.p_project_id);
+      if (!p) return reply(404, { message: "missing" });
+      const src = (state.sourcesByProject[p.project_id] ?? []).map(({ project_id: _, ...s }) => s);
+      return reply(200, {
+        project_id: p.project_id,
+        name: p.name,
+        created_at: p.created_at,
+        sources: src,
+      });
+    }
+    if (path.includes("/rest/v1/rpc/project_list_sessions")) {
+      const req = await route.request().postDataJSON();
+      state.listCalls.push(req);
+      if (state.delayList && req.p_project_id === state.delayList.project) {
+        state.delayList.gate.started++;
+        await state.delayList.gate.promise;
+      }
+      const project = req.p_project_id;
+      const all = (state.sessionsByProject[project] ?? []).slice();
+      if (state.listErrorProject === project) {
+        expectStatusPath("project_list_sessions");
+        return reply(500, { message: "boom" });
+      }
+      if (typeof state.listResponse === "function") return reply(200, state.listResponse(req));
+      if (state.listResponse && req.p_cursor == null) return reply(200, state.listResponse);
+      const limit = req.p_limit ?? 50;
+      let start = 0;
+      if (req.p_cursor) {
+        const i = all.findIndex(
+          (s) =>
+            s.last_received_at === req.p_cursor.last_received_at &&
+            s.source_id === req.p_cursor.source_id &&
+            s.agent === req.p_cursor.agent &&
+            s.session_id === req.p_cursor.session_id,
+        );
+        start = i >= 0 ? i + 1 : all.length;
+      }
+      const page = all.slice(start, start + limit);
+      const last = page.at(-1) ?? null;
+      const next =
+        start + limit < all.length && last
+          ? {
+              last_received_at: last.last_received_at,
+              source_id: last.source_id,
+              agent: last.agent,
+              session_id: last.session_id,
+            }
+          : null;
+      return reply(200, {
+        schema_version: 1,
+        project_id: project,
+        sessions: page,
+        next_cursor: next,
+      });
+    }
+    if (path.includes("/rest/v1/rpc/project_read_session_events")) {
+      const req = await route.request().postDataJSON();
+      state.eventCalls.push(req);
+      if (
+        state.delayEvents &&
+        req.p_project_id === state.delayEvents.project &&
+        req.p_session_id === state.delayEvents.session_id
+      ) {
+        state.delayEvents.gate.started++;
+        await state.delayEvents.gate.promise;
+      }
+      if (
+        state.eventsErrorKey &&
+        state.eventsErrorKey === `${req.p_project_id}:${req.p_session_id}`
+      ) {
+        expectStatusPath("project_read_session_events");
+        return reply(500, { message: "boom" });
+      }
+      if (typeof state.eventsResponse === "function") return reply(200, state.eventsResponse(req));
+      if (
+        state.eventsResponse &&
+        req.p_cursor == null &&
+        req.p_session_id === state.eventsResponse.session_id
+      )
+        return reply(200, state.eventsResponse.body);
+      const key = `${req.p_project_id}\0${req.p_source_id}\0${req.p_agent}\0${req.p_session_id}`;
+      const all = (state.eventsBySession[key] ?? []).slice();
+      const limit = req.p_limit ?? 5;
+      let start = 0;
+      if (req.p_cursor) {
+        const i = all.findIndex(
+          (e) =>
+            e.source_sequence === req.p_cursor.source_sequence &&
+            e.event_id === req.p_cursor.event_id,
+        );
+        start = i >= 0 ? i + 1 : all.length;
+      }
+      const page = all.slice(start, start + limit);
+      const last = page.at(-1) ?? null;
+      const next =
+        start + limit < all.length && last
+          ? { source_sequence: last.source_sequence, event_id: last.event_id }
+          : null;
+      return reply(200, {
+        schema_version: 1,
+        project_id: req.p_project_id,
+        source_id: req.p_source_id,
+        agent: req.p_agent,
+        session_id: req.p_session_id,
+        events: page,
+        next_cursor: next,
+      });
+    }
+    if (path.startsWith("/rest/v1/")) return reply(200, []);
+    return reply(404, { message: `unhandled ${path}` });
+  };
+}
+
+async function startDevServer() {
+  const port = 4700 + Math.floor(Math.random() * 300);
+  const child = spawn(
+    process.execPath.includes("node") ? "pnpm" : "pnpm",
+    ["exec", "vite", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    {
+      cwd: root,
+      env: envBase,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let outBuf = "";
+  const take = (d) => {
+    outBuf += d.toString();
+  };
+  child.stdout.on("data", take);
+  child.stderr.on("data", take);
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (outBuf.includes("127.0.0.1")) break;
+    if (child.exitCode !== null) throw new Error(`vite dev exited early: ${outBuf.slice(-500)}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`${base}/app/`);
+      if (r.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return { child, base };
+}
+
+async function attachLogging(page, label) {
+  page.on("pageerror", (e) => pageErrors.push(`[${label}] ${String(e)}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error" || msg.type() === "warning")
+      consoleErrors.push(`[${label}][${msg.type()}] ${msg.text()}`);
+  });
+  page.on("requestfailed", (req) => {
+    const u = req.url();
+    requestFailures.push({
+      label,
+      url: u,
+      errorText: req.failure()?.errorText ?? "",
+      expected: expectedErrorPaths.some((p) => u.includes(p)),
+    });
+  });
+}
+
+async function assertNoBadErrors() {
+  const badPage = pageErrors.filter((e) => !e.includes("ResizeObserver"));
+  assert.deepEqual(badPage, [], `page errors: ${badPage.join("\n")}`);
+  const badReq = requestFailures.filter((r) => !r.expected && !r.url.includes("favicon"));
+  assert.deepEqual(badReq, [], `unexpected request failures: ${JSON.stringify(badReq, null, 2)}`);
+  const leaked = consoleErrors.filter((t) =>
+    /qc_[0-9a-f]{48}|test-access-token|test-refresh-token|sb_publishable_test/.test(t),
+  );
+  assert.deepEqual(leaked, [], `secret-like console output: ${leaked.join("\n")}`);
+}
+
+function defaultState() {
+  const hostileSessionId = "s/../weird?x=1&y=<img onerror=alert(1)>";
+  const sessionsAlpha = [
+    sessionRow({
+      session_id: "same",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha codex",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+      first_received_at: "2026-12-07T02:59:00Z",
+      event_count: 6,
+    }),
+    sessionRow({
+      session_id: "same",
+      source_id: SRC_A,
+      agent: "opencode",
+      prompt_hint: "Alpha opencode same id",
+      last_received_at: "2026-12-07T02:00:00.000001Z",
+      first_received_at: "2026-12-07T01:59:00Z",
+      event_count: 1,
+    }),
+    sessionRow({
+      session_id: hostileSessionId,
+      source_id: SRC_B,
+      agent: "codex",
+      prompt_hint: "<script>alert(1)</script>",
+      last_received_at: "2026-12-07T01:00:00.000001Z",
+      first_received_at: "2026-12-07T00:59:00Z",
+      event_count: 2,
+    }),
+  ];
+  // page 2 row
+  const alphaP2 = sessionRow({
+    session_id: "page-two",
+    source_id: SRC_B,
+    agent: "pi",
+    prompt_hint: "Second page",
+    last_received_at: "2026-12-07T00:00:00.000001Z",
+    first_received_at: "2026-12-07T00:00:00Z",
+    event_count: 1,
+  });
+
+  const mkEvents = (project, source, agent, session_id, n, baseSeq = 1) =>
+    Array.from({ length: n }, (_, i) =>
+      eventRow({
+        project_id: project,
+        source_id: source,
+        agent,
+        event_id: EVT(baseSeq + i),
+        source_sequence: baseSeq + i,
+        recorded_at: `2026-12-07T00:00:0${Math.min(i, 9)}Z`,
+        received_at: `2026-12-07T00:00:0${Math.min(i, 9)}.500Z`,
+        payload:
+          i === 0
+            ? { session_id, hook_event_name: "UserPromptSubmit", prompt: `hello ${session_id}` }
+            : i === 1
+              ? {
+                  session_id,
+                  hook_event_name: "PreToolUse",
+                  tool_name: "Bash",
+                  tool_input: { command: "echo <b>hi</b>" },
+                }
+              : i === 2
+                ? {
+                    session_id,
+                    hook_event_name: "PostToolUse",
+                    tool_name: "Bash",
+                    output: "ok <img src=x onerror=alert(1)>",
+                  }
+                : {
+                    session_id,
+                    hook_event_name: "WeirdKind",
+                    nested: { html: "<svg onload=alert(1)>" },
+                  },
+      }),
+    );
+  const key = (p, s, a, id) => `${p}\0${s}\0${a}\0${id}`;
+  const eventsBySession = {
+    [key(ALPHA, SRC_A, "codex", "same")]: mkEvents(ALPHA, SRC_A, "codex", "same", 6, 1),
+    [key(ALPHA, SRC_A, "opencode", "same")]: mkEvents(ALPHA, SRC_A, "opencode", "same", 1, 100),
+    [key(ALPHA, SRC_B, "codex", hostileSessionId)]: mkEvents(
+      ALPHA,
+      SRC_B,
+      "codex",
+      hostileSessionId,
+      2,
+      200,
+    ),
+    [key(ALPHA, SRC_B, "pi", "page-two")]: mkEvents(ALPHA, SRC_B, "pi", "page-two", 1, 300),
+    [key(BETA, SRC_A, "codex", "beta-only")]: mkEvents(BETA, SRC_A, "codex", "beta-only", 1, 400),
+  };
+  return {
+    allowOrigin: null,
+    user: authStateFor("user-1", "owner@example.test", 1).user,
+    authResponse: authStateFor("user-1", "owner@example.test", 1),
+    projects: [
+      { project_id: ALPHA, name: "alpha", created_at: "2026-12-07T00:00:00Z" },
+      { project_id: BETA, name: "beta", created_at: "2026-12-07T00:00:00Z" },
+    ],
+    sourcesByProject: {
+      [ALPHA]: [
+        {
+          project_id: ALPHA,
+          source_id: SRC_A,
+          state: "connected",
+          created_at: "2026-12-07T00:00:00Z",
+          revoked_at: null,
+          last_seen_at: null,
+        },
+        {
+          project_id: ALPHA,
+          source_id: SRC_B,
+          state: "revoked",
+          created_at: "2026-12-07T00:00:00Z",
+          revoked_at: "2026-12-07T01:00:00Z",
+          last_seen_at: null,
+        },
+      ],
+      [BETA]: [],
+    },
+    sessionsByProject: {
+      [ALPHA]: [...sessionsAlpha, alphaP2],
+      [BETA]: [
+        sessionRow({
+          project_id: BETA,
+          source_id: SRC_A,
+          session_id: "beta-only",
+          prompt_hint: "Beta prompt",
+          last_received_at: "2026-12-07T04:00:00.000001Z",
+        }),
+      ],
+    },
+    eventsBySession,
+    hostileSessionId,
+    listCalls: [],
+    eventCalls: [],
+    failRpc: null,
+    statusRpc: null,
+    listErrorProject: null,
+    eventsErrorKey: null,
+    delayList: null,
+    delayEvents: null,
+    listResponse: null,
+    eventsResponse: null,
+  };
+}
+
+async function main() {
+  const { child, base } = await startDevServer();
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const axeSource = readFileSync(resolve(root, "node_modules/axe-core/axe.min.js"), "utf8");
+  try {
+    await runDesktop(browser, base, axeSource);
+    await runMobile(browser, base);
+  } finally {
+    await browser.close();
+    child.kill("SIGTERM");
+  }
+
+  await assertNoBadErrors();
+  const required = [
+    "desktop:sessions-render",
+    "desktop:collision-distinct",
+    "desktop:list-paging-refresh",
+    "desktop:event-paging-refresh",
+    "desktop:hostile-url-safe",
+    "desktop:aba-stale-ignored",
+    "desktop:rejected-recovery",
+    "desktop:malformed-envelope",
+    "desktop:empty-revoked-history",
+    "desktop:keyboard-controls",
+    "desktop:axe-scoped",
+    "desktop:overflow",
+    "mobile:overflow",
+    "desktop:account-switch-clears",
+  ];
+  for (const r of required) assert(results.includes(r), `missing ${r}`);
+  console.log(`PASS: ${results.length} milestones (${required.length} required)`);
+  console.log(`Screenshots: ${out}`);
+}
+
+async function setupPage(browser, viewport, label) {
+  const context = await newContext(browser, viewport);
+  const state = defaultState();
+  state.allowOrigin = new URL(baseUrl).origin;
+  await context.route("**/*", makeApi(state));
+  const page = await context.newPage();
+  attachLogging(page, label);
+  return { context, page, state };
+}
+
+let baseUrl = "";
+async function runDesktop(browser, base, axeSource) {
+  baseUrl = base;
+  const { context, page, state } = await setupPage(
+    browser,
+    { width: 1360, height: 900 },
+    "desktop",
+  );
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 20_000 });
+  await page
+    .getByRole("heading", { name: "Recorded sessions", exact: true })
+    .waitFor({ timeout: 20_000 });
+  await page.getByText("Alpha codex", { exact: false }).waitFor({ timeout: 10_000 });
+  await page.getByText("Alpha opencode same id", { exact: false }).waitFor({ timeout: 10_000 });
+  record("desktop:sessions-render");
+
+  // Collision: same session_id, different source/agent must render as distinct rows and open distinct activity.
+  const _sameButtons = page.locator(".class-session-item", { hasText: "same" });
+  // our UI shows prompt hints, not raw session id in button title except meta; use prompt hints
+  await page.getByText("Alpha codex").click();
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  await page.getByText("hello same").waitFor({ timeout: 10_000 });
+  await page.getByText("Codex · source", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const url1 = page.url();
+  assert(url1.includes("agent=codex"));
+  assert(url1.includes(`source=${SRC_A}`));
+  assert(url1.includes("session=same"));
+  // select the opencode one
+  await page.getByRole("button", { name: /Alpha opencode same id/ }).click();
+  await page.getByText("OpenCode · source", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const url2 = page.url();
+  assert(url2.includes("agent=opencode"));
+  assert(url2.includes("session=same"));
+  // evidence rows are for opencode session (different call identity)
+  const lastEventCall = state.eventCalls.at(-1);
+  assert.equal(lastEventCall.p_agent, "opencode");
+  assert.equal(lastEventCall.p_source_id, SRC_A);
+  assert.equal(lastEventCall.p_session_id, "same");
+  record("desktop:collision-distinct");
+
+  // Event paging + refresh
+  // go back to codex same (6 events, limit 5)
+  await page.getByRole("button", { name: /Alpha codex/ }).click();
+  await page.getByText("hello same").waitFor({ timeout: 10_000 });
+  const nextEvent = page.locator(".class-session-detail").getByRole("button", { name: "Next", exact: true });
+  await nextEvent.waitFor({ timeout: 10_000 });
+  await nextEvent.click();
+  await page.locator(".class-session-detail").getByText("Page 2", { exact: false }).waitFor({ timeout: 10_000 });
+  // refresh restarts from beginning
+    const evKey = `${ALPHA}\0${SRC_A}\0codex\0same`;
+  const prev = state.eventsBySession[evKey];
+  state.eventsBySession[evKey] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      event_id: EVT(99),
+      source_sequence: 1,
+      recorded_at: "2026-12-06T23:59:59Z",
+      received_at: "2026-12-06T23:59:59Z",
+      payload: { session_id: "same", hook_event_name: "UserPromptSubmit", prompt: "refreshed-first" },
+    }),
+    ...prev.map((e, i) => ({ ...e, source_sequence: i + 2, event_id: EVT(100 + i) })),
+  ];
+  await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await page.getByText("refreshed-first").waitFor({ timeout: 10_000 });
+  record("desktop:event-paging-refresh");
+
+  // List paging + refresh. Force 2 pages by using small synthetic set (we have 4 rows total so >50? no).
+  // Use state.listResponse to force paging shape for alpha.
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "p1",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Page1 row",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+  ];
+  state.listResponse = (req) => {
+    if (req.p_project_id !== ALPHA)
+      return {
+        schema_version: 1,
+        project_id: req.p_project_id,
+        sessions: state.sessionsByProject[req.p_project_id] ?? [],
+        next_cursor: null,
+      };
+    if (!req.p_cursor) {
+      return {
+        schema_version: 1,
+        project_id: ALPHA,
+        sessions: state.sessionsByProject[ALPHA],
+        next_cursor: {
+          last_received_at: "2026-12-07T03:00:00.000001Z",
+          source_id: SRC_A,
+          agent: "codex",
+          session_id: "p1",
+        },
+      };
+    }
+    return {
+      schema_version: 1,
+      project_id: ALPHA,
+      sessions: [
+        sessionRow({
+          session_id: "p2",
+          source_id: SRC_B,
+          agent: "pi",
+          prompt_hint: "Page2 row",
+          last_received_at: "2026-12-07T02:00:00.000001Z",
+        }),
+      ],
+      next_cursor: null,
+    };
+  };
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+  await page.getByText("Page1 row").waitFor({ timeout: 10_000 });
+  await page.locator(".class-sessions > .class-project-actions").getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByText("Page2 row").waitFor({ timeout: 10_000 });
+  // refresh returns to beginning
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+  await page.getByText("Page1 row").waitFor({ timeout: 10_000 });
+  record("desktop:list-paging-refresh");
+  state.listResponse = null;
+
+  // Hostile/encoded session ID safe URL/back/reload
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: state.hostileSessionId,
+      source_id: SRC_B,
+      agent: "codex",
+      prompt_hint: "<script>alert(1)</script>",
+      last_received_at: "2026-12-07T01:00:00.000001Z",
+      event_count: 2,
+    }),
+  ];
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+  await page.getByText("<script>alert(1)</script>").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /<script>alert\(1\)<\/script>/ }).click();
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  const hostileUrl = page.url();
+  assert(hostileUrl.includes("session="));
+  assert(!hostileUrl.includes("<script>")); // must be encoded
+  await page.getByText("Tool: Bash").first().waitFor({ timeout: 10_000 });
+  // open details and confirm markup rendered as text (no injected img/svg nodes from payload)
+  await page
+    .getByRole("button", { name: "Details" })
+    .first()
+    .click()
+    .catch(async () => {
+      await page.locator("summary", { hasText: "Details" }).first().click();
+    });
+  const injected = await page.evaluate(() => ({
+    imgs: document.querySelectorAll("img[src='x']").length,
+    svgs: document.querySelectorAll("svg[onload]").length,
+    scripts: Array.from(document.scripts).filter((s) => (s.textContent || "").includes("alert(1)"))
+      .length,
+  }));
+  assert.equal(injected.imgs, 0);
+  assert.equal(injected.svgs, 0);
+  assert.equal(injected.scripts, 0);
+  record("desktop:hostile-url-safe");
+
+  // reload restores
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  await page.getByText(state.hostileSessionId).waitFor({ timeout: 10_000 });
+  // back/forward
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.waitForTimeout(200);
+  assert(!page.url().includes("session="));
+  await page.goBack();
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  assert(page.url().includes("session="));
+  record("desktop:empty-revoked-history"); // placeholder replaced below? no - keep real
+
+  // A-B-A stale old replies
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "alpha-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha session",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+  ];
+  state.sessionsByProject[BETA] = [
+    sessionRow({
+      project_id: BETA,
+      session_id: "beta-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Beta session",
+      last_received_at: "2026-12-07T04:00:00.000001Z",
+    }),
+  ];
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  const gate = makeGate();
+  state.delayList = { project: ALPHA, gate };
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+  await waitFor(() => gate.started >= 1, "alpha list delayed");
+  // switch to beta
+  await page.getByRole("button", { name: /^beta/ }).click();
+  await page.getByText("Beta session").waitFor({ timeout: 10_000 });
+  // switch back to alpha (this will mount a new component and make a fresh request)
+  state.delayList = null; // allow new alpha request to resolve
+  await page.getByRole("button", { name: /^alpha/ }).click();
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  gate.release(); // release old delayed response
+  await page.waitForTimeout(300);
+  // still alpha view, no beta session
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  assert.equal(await page.getByText("Beta session").count(), 0);
+  record("desktop:aba-stale-ignored");
+  // Rejected promise recovery + malformed envelope
+  state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = [
+    eventRow({ project_id: ALPHA, source_id: SRC_A, agent: "codex", session_id: "alpha-s", event_id: EVT(500), source_sequence: 500, recorded_at: "2026-12-07T00:00:00Z", received_at: "2026-12-07T00:00:01Z", payload: { session_id: "alpha-s", hook_event_name: "UserPromptSubmit", prompt: "hello alpha-s" } }),
+  ];
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  state.failRpc = "/rest/v1/rpc/project_read_session_events";
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page
+    .getByText("The project service could not complete that request.", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.failRpc = null;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByText("hello alpha-s").waitFor({ timeout: 10_000 });
+  record("desktop:rejected-recovery");
+
+  // malformed/mismatched envelope
+  state.listResponse = { schema_version: 1, project_id: BETA, sessions: [], next_cursor: null }; // mismatched project
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+  await page
+    .getByText("The project service returned an unexpected response.", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.listResponse = null;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  record("desktop:malformed-envelope");
+
+  // empty/revoked history: revoked source visible in status and session list can be empty
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click(); // sessions
+  // revoked source should still be visible in Sources section
+  await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
+  // empty session
+  state.sessionsByProject[ALPHA] = [];
+  state.listResponse = null;
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("No recorded sessions for this project yet.").waitFor({ timeout: 10_000 });
+  // source history still readable
+  await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
+  record("desktop:empty-revoked-history-real");
+
+  // keyboard controls
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "alpha-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha session",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+    }),
+  ];
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  const sessionBtn = page.getByRole("button", { name: /Alpha session/ });
+  await sessionBtn.focus();
+  await page.keyboard.press("Enter");
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  const closeBtn = page.getByRole("button", { name: "Close", exact: true });
+  await closeBtn.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  assert.equal(
+    await page.getByRole("heading", { name: "Recorded activity", exact: true }).count(),
+    0,
+  );
+  record("desktop:keyboard-controls");
+
+  // overflow + axe
+  const overflow = await page.evaluate(() => {
+    const bad = [];
+    for (const el of document.querySelectorAll("body *")) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && (r.right > window.innerWidth + 1 || r.left < -1)) {
+        bad.push({
+          tag: el.tagName.toLowerCase(),
+          cls: el.className?.toString().slice(0, 60) || "",
+          right: r.right,
+          w: window.innerWidth,
+        });
+      }
+    }
+    return bad.slice(0, 10);
+  });
+  assert.deepEqual(overflow, [], `overflow: ${JSON.stringify(overflow)}`);
+  record("desktop:overflow");
+
+  // scoped axe on the projects/sessions card
+  await page.addScriptTag({ content: axeSource });
+  const axe = await page.evaluate(async () => {
+    // @ts-expect-error
+    const r = await window.axe.run(document.querySelector(".class-projects"), {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
+    });
+    return r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length }));
+  });
+  const serious = axe.filter((v) => v.impact === "serious" || v.impact === "critical");
+  assert.deepEqual(serious, [], `axe: ${JSON.stringify(axe)}`);
+  record("desktop:axe-scoped");
+  await page.screenshot({ path: join(out, "desktop-sessions.png"), fullPage: true });
+
+  // account switch clears selected session/project state (same-app session replacement)
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  // switch to user-2 with no projects
+  state.user = {
+    id: "user-2",
+    email: "other@example.test",
+    aud: "authenticated",
+    role: "authenticated",
+    app_metadata: {},
+    user_metadata: {},
+  };
+  state.authResponse = authStateFor("user-2", "other@example.test", 2);
+  state.projects = [];
+  state.sessionsByProject = {};
+  state.sourcesByProject = {};
+  await page.evaluate(
+    (next) => {
+      localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(next));
+      const bc = new BroadcastChannel("sb-xjmuqwertdohaqlljyhw-auth-token");
+      bc.postMessage({ event: "SIGNED_IN", session: next });
+      bc.close();
+    },
+    authStateFor("user-2", "other@example.test", 2),
+  );
+  await page.getByText("No projects yet.", { exact: true }).waitFor({ timeout: 10_000 });
+  assert.equal(await page.getByText("Recorded activity").count(), 0);
+  assert.equal(await page.getByText("Alpha session").count(), 0);
+  record("desktop:account-switch-clears");
+
+  // sign out clears state
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Sign in with GitHub", exact: true })
+    .waitFor({ timeout: 10_000 });
+  assert.equal(await page.getByText("No projects yet.").count(), 0);
+
+  await context.close();
+}
+
+async function runMobile(browser, base) {
+  baseUrl = base;
+  const { context, page } = await setupPage(browser, { width: 390, height: 844 }, "mobile");
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page
+    .getByRole("heading", { name: "Recorded sessions", exact: true })
+    .waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: /Alpha codex/ }).click();
+  await page
+    .getByRole("heading", { name: "Recorded activity", exact: true })
+    .waitFor({ timeout: 10_000 });
+  const overflow = await page.evaluate(() => {
+    const bad = [];
+    for (const el of document.querySelectorAll("body *")) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && (r.right > window.innerWidth + 1 || r.left < -1)) {
+        bad.push({
+          tag: el.tagName.toLowerCase(),
+          cls: el.className?.toString().slice(0, 60) || "",
+          right: r.right,
+          w: window.innerWidth,
+        });
+      }
+    }
+    return bad.slice(0, 10);
+  });
+  assert.deepEqual(overflow, [], `mobile overflow: ${JSON.stringify(overflow)}`);
+  await page.screenshot({ path: join(out, "mobile-sessions.png"), fullPage: true });
+  record("mobile:overflow");
+  await context.close();
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

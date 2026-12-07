@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ago } from "../format.ts";
+import { HostedSessions } from "./HostedSessions.tsx";
+import { withoutSessionParams } from "./hosted-sessions.ts";
 import {
   buildProjectInstruction,
   expiryLabel,
@@ -125,7 +127,7 @@ export function HostedProjects({ client, userId }: Props) {
     setStatusError(null);
     setActionError(null);
     setBusy(null);
-    const next = withProjectId(new URL(location.href), id);
+    const next = withoutSessionParams(withProjectId(new URL(location.href), id));
     const url = next.pathname + next.search + next.hash;
     if (mode === "replace") history.replaceState(null, "", url);
     else history.pushState(null, "", url);
@@ -660,6 +662,11 @@ export function HostedProjects({ client, userId }: Props) {
                   </ul>
                 )}
               </div>
+              <HostedSessions
+                key={`${userId}:${selected.project_id}`}
+                client={client}
+                projectId={selected.project_id}
+              />
             </>
           )}
         </div>
