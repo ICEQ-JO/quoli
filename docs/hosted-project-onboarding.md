@@ -64,6 +64,12 @@ Existing coverage remains green in the same run: StrictMode mount/create, create
 
 ## Remaining limits
 
+Coordinator verification on Node 24.16: the integrated account-scope fix passed
+the same browser harness (55 milestones / 45 functional assertions), the seven
+pure onboarding tests, typecheck, lint and build. The existing 361-test application
+baseline passed before this focused remount change. Browser artifacts:
+`/tmp/quoli-onboarding-account-primary`; the evidence remains synthetic.
+
 - No full real Claude/Supabase/runtime proof; routes and Supabase RPCs were synthetic/intercepted.
 - Connected source status is grant-only evidence; no hook capture, delivery, indexing, or ready proof.
 - The separate queue and SQL receiver components are reviewed (#152/#153), but this

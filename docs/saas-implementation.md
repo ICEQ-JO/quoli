@@ -12,7 +12,7 @@ it does not declare the proposed SaaS shipped.
 | [#136](https://github.com/ICEQ-JO/quoli/issues/136) | Connection client and contracts | PR #149; 337 tests and build checks passed |
 | [#137](https://github.com/ICEQ-JO/quoli/issues/137) | Deterministic project-only capture setup | Capture branch verified: 347 tests, CLI/package transport and scope smoke |
 | [#138](https://github.com/ICEQ-JO/quoli/issues/138) | Hosted projects and scoped grants | PR #151: 43 SQL assertions, 3 race checks and guarded disposable harness verified |
-| [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | Gated grant preview reviewed: 361 tests, synthetic browser flow, desktop/mobile and scoped axe passed; real readiness/account switching unverified |
+| [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | PR #157: gated grant preview reviewed; 361 tests and 45 synthetic browser checks, including account-state reset, keyboard and clipboard recovery; real service/runtime readiness unverified |
 | [#140](https://github.com/ICEQ-JO/quoli/issues/140) | Durable ingest and offline outbox | Depends on setup/grants |
 | [#152](https://github.com/ICEQ-JO/quoli/issues/152) | Local durable outbox (part of #140) | [Queue component](project-delivery.md): 354 tests and packaged synthetic flush passed; native activation separate |
 | [#153](https://github.com/ICEQ-JO/quoli/issues/153) | Scoped idempotent ingest (part of #140) | Reviewed receiver: 97 SQL checks, duplicate/conflict/revoke races and boundary probes passed locally |
