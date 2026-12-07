@@ -135,6 +135,10 @@ if (cmd === "project") {
     const { projectDeliveryCli } = await import("./project-outbox.ts");
     process.exit(await projectDeliveryCli(rest));
   }
+  if (rest[0] === "watch") {
+    const { projectWatchCli } = await import("./project-delivery-runner.ts");
+    process.exit(await projectWatchCli(rest));
+  }
   if (rest[0] === "link") {
     const { projectLinkCli } = await import("./project-link.ts");
     process.exit(await projectLinkCli(rest));
@@ -197,6 +201,7 @@ if (cmd === "project") {
   ${Q} project remove <repo>  remove only the project capture integration
   ${Q} project delivery <repo>  inspect the experimental durable queue
   ${Q} project flush <repo>  attempt one bounded delivery batch
+  ${Q} project watch <repo>  run foreground delivery retries for this checkout
   ${Q} setup         install the agents' hooks without an account
   ${Q} setup --remove   stop recording and take Quoli out of every agent
   ${Q} uninstall     remove Quoli completely, including everything it recorded
