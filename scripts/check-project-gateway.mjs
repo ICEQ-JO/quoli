@@ -47,6 +47,8 @@ const runId = `quoli-gwcheck-${Date.now().toString(36)}-${process.pid}-${randomB
 const net = `${runId}-net`;
 const pgName = `${runId}-pg`;
 const apiName = `${runId}-api`;
+const OWNED_LABEL = "quoli.gwcheck.run";
+const ownedNames = new Set([net, pgName, apiName]);
 const pgPassword = randomBytes(18).toString("hex");
 const jwtSecret = randomBytes(32).toString("hex"); // >=32 chars per PostgREST jwt-secret
 const anonKey = "synthetic-public-anon-key";
@@ -62,8 +64,12 @@ function die(msg) {
   console.error(`gateway-check: ${msg}`);
   process.exit(1);
 }
+const failAfter = process.env.QUOLI_GWCHECK_FAIL_AFTER || "";
 function mark(phase) {
   lastPhase = phase;
+}
+function maybeFailAfter(phase) {
+  if (failAfter && failAfter === phase) throw new Error(`deliberate fail-after:${phase}`);
 }
 function safe(s) {
   // Never print secrets/tokens/codes.
@@ -197,14 +203,37 @@ function ownerToken(owner = ownerA) {
 }
 
 async function waitForPg() {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const res = run(
+    const ready = run(
       "docker",
       ["exec", pgName, "pg_isready", "-U", "postgres", "-d", "quoli_test"],
-      { timeout: 5_000 },
+      {
+        timeout: 5_000,
+      },
     );
-    if (res.status === 0) return;
+    if (ready.status === 0) {
+      // pg_isready can succeed during initdb's temporary server; require a real query.
+      const probe = run(
+        "docker",
+        [
+          "exec",
+          pgName,
+          "psql",
+          "-U",
+          "postgres",
+          "-d",
+          "quoli_test",
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-At",
+          "-c",
+          "select 1",
+        ],
+        { timeout: 5_000 },
+      );
+      if (probe.status === 0 && String(probe.stdout).trim() === "1") return;
+    }
     await delay(300);
   }
   throw new Error("Postgres did not become ready");
@@ -234,64 +263,200 @@ async function waitForPostgrest(base) {
   throw new Error(`PostgREST did not become ready (${last})`);
 }
 
+function dockerMaybe(args, opts = {}) {
+  const res = spawnSync("docker", args, {
+    encoding: "utf8",
+    timeout: opts.timeout ?? 30_000,
+    maxBuffer: 1024 * 1024,
+  });
+  return res;
+}
+
+function listOwnedByLabel(kind) {
+  // kind: "container" or "network"
+  const args =
+    kind === "container"
+      ? ["ps", "-aq", "--filter", `label=${OWNED_LABEL}=${runId}`]
+      : ["network", "ls", "-q", "--filter", `label=${OWNED_LABEL}=${runId}`];
+  const res = dockerMaybe(args, { timeout: 15_000 });
+  if (res.error || res.status !== 0)
+    return { names: [], error: safe(res.stderr || res.error?.message || "label query failed") };
+  const names = String(res.stdout || "")
+    .split(/\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return { names, error: null };
+}
+
+function inspectExists(name) {
+  const res = dockerMaybe(["inspect", "--type=container", name], { timeout: 10_000 });
+  if (res.status === 0) return { exists: true, kind: "container" };
+  const netRes = dockerMaybe(["network", "inspect", name], { timeout: 10_000 });
+  if (netRes.status === 0) return { exists: true, kind: "network" };
+  return { exists: false, kind: null };
+}
+
 function cleanup() {
-  if (cleaned) return;
+  if (cleaned) return { ok: true, leftovers: [], errors: [] };
   cleaned = true;
+  const errors = [];
   if (proxyServer) {
     try {
       proxyServer.close();
-    } catch {}
+    } catch (err) {
+      errors.push(`proxy close: ${safe(err instanceof Error ? err.message : err)}`);
+    }
     proxyServer = null;
   }
-  const steps = [];
-  // only resources created by this invocation
-  if (created.api) steps.push(["rm", "-f", "-v", apiName]);
-  if (created.pg) steps.push(["rm", "-f", "-v", pgName]);
-  if (created.net) steps.push(["network", "rm", "-f", net]);
-  for (const args of steps) {
-    try {
-      spawnSync("docker", args, { stdio: "ignore", timeout: 30_000 });
-    } catch {
-      // best effort cleanup of owned resources only
+
+  // Reconcile owned resources by exact known names and by run label.
+  const candidates = new Set();
+  for (const name of ownedNames) candidates.add(name);
+  for (const kind of ["container", "network"]) {
+    const found = listOwnedByLabel(kind);
+    if (found.error) errors.push(`label lookup (${kind}): ${found.error}`);
+    for (const name of found.names) {
+      // label proves ownership; name may be ID
+      candidates.add(name);
     }
   }
+
+  // Remove containers first, then networks. Only exact known names or label-owned IDs.
+  const containerNames = [apiName, pgName].filter((n) => candidates.has(n));
+  // include any label-found container IDs/names not in the known set but owned by label
+  const labelContainers = listOwnedByLabel("container");
+  for (const n of labelContainers.names) if (!containerNames.includes(n)) containerNames.push(n);
+
+  for (const name of containerNames) {
+    // safety: only remove if it is an owned exact name or was returned by owned label query
+    const owned = ownedNames.has(name) || labelContainers.names.includes(name);
+    if (!owned) continue;
+    const res = dockerMaybe(["rm", "-f", "-v", name], { timeout: 30_000 });
+    if (res.status !== 0) {
+      const msg = `${res.stderr || ""} ${res.stdout || ""}`;
+      if (!/No such container|No such object|not found/i.test(msg)) {
+        errors.push(`docker rm ${name}: ${safe(msg.trim()).slice(0, 200)}`);
+      }
+    }
+  }
+
+  const networkNames = [net].filter((n) => candidates.has(n));
+  const labelNets = listOwnedByLabel("network");
+  for (const n of labelNets.names) if (!networkNames.includes(n)) networkNames.push(n);
+  for (const name of networkNames) {
+    const owned = ownedNames.has(name) || labelNets.names.includes(name);
+    if (!owned) continue;
+    const res = dockerMaybe(["network", "rm", name], { timeout: 30_000 });
+    if (res.status !== 0) {
+      const msg = `${res.stderr || ""} ${res.stdout || ""}`;
+      if (!/No such network|No such object|not found/i.test(msg)) {
+        errors.push(`docker network rm ${name}: ${safe(msg.trim()).slice(0, 200)}`);
+      }
+    }
+  }
+
+  // Verify removal of exact owned names.
+  const leftovers = [];
+  for (const name of [apiName, pgName, net]) {
+    const st = inspectExists(name);
+    if (st.exists) leftovers.push(`${st.kind}:${name}`);
+  }
+  // also verify no label-owned resources remain
+  for (const kind of ["container", "network"]) {
+    const found = listOwnedByLabel(kind);
+    if (found.error) errors.push(`post-cleanup label lookup (${kind}): ${found.error}`);
+    for (const name of found.names) leftovers.push(`label-${kind}:${name}`);
+  }
+
   try {
     rmSync(temp, { recursive: true, force: true });
-  } catch {
-    // best effort
+  } catch (err) {
+    errors.push(`temp cleanup: ${safe(err instanceof Error ? err.message : err)}`);
   }
+  if (existsSync(temp)) errors.push(`temp dir still exists: ${safe(temp)}`);
+
+  const ok = errors.length === 0 && leftovers.length === 0;
+  return { ok, leftovers, errors };
 }
 
 let stopping = false;
-async function shutdown(code) {
+function finalizeCleanup(contextCode) {
+  const result = cleanup();
+  if (!result.ok) {
+    console.error(`gateway-check: cleanup failed (${safe(lastPhase)})`);
+    for (const e of result.errors) console.error(`cleanup error: ${safe(e)}`);
+    for (const l of result.leftovers) console.error(`cleanup leftover: ${safe(l)}`);
+    return contextCode === 0 ? 1 : contextCode;
+  }
+  return contextCode;
+}
+function shutdown(code) {
   if (stopping) process.exit(code);
   stopping = true;
-  cleanup();
-  process.exit(code);
+  process.exit(finalizeCleanup(code));
 }
-process.on("exit", cleanup);
-process.on("SIGINT", () => void shutdown(130));
-process.on("SIGTERM", () => void shutdown(143));
+process.on("exit", () => {
+  if (!cleaned) finalizeCleanup(process.exitCode ?? 0);
+});
+process.on("SIGINT", () => shutdown(130));
+process.on("SIGTERM", () => shutdown(143));
 process.on("uncaughtException", (err) => {
   console.error(
     `gateway-check: uncaught (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
   );
-  cleanup();
-  process.exit(1);
+  shutdown(1);
 });
 process.on("unhandledRejection", (err) => {
   console.error(
     `gateway-check: unhandled (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
   );
-  cleanup();
-  process.exit(1);
+  shutdown(1);
 });
 
-function assertNoSecrets(text) {
+function assertNoSecrets(text, label = "output") {
   const s = String(text);
-  assert(!/\bqp_[0-9a-f]{64}\b/.test(s), "secret qp_ credential leaked");
-  assert(!/\bqc_[0-9a-f]{48}\b/.test(s), "secret qc_ code leaked");
-  assert(!/Bearer\s+eyJ[A-Za-z0-9._-]+/.test(s), "JWT leaked");
+  const qp = /\bqp_[0-9a-f]{64}\b/;
+  const qc = /\bqc_[0-9a-f]{48}\b/;
+  const jwt = /Bearer\s+eyJ[A-Za-z0-9._-]+/;
+  if (qp.test(s) || qc.test(s) || jwt.test(s)) {
+    // Never echo the matched value.
+    const kind = qp.test(s) ? "qp_credential" : qc.test(s) ? "qc_code" : "jwt";
+    throw new Error(`secret leak detected (${kind}) in ${label}`);
+  }
+}
+
+function selfTestSecretGuard() {
+  const canaries = [
+    ["qp_credential", `qp_${"a".repeat(64)}`],
+    ["qc_code", `qc_${"b".repeat(48)}`],
+    ["jwt", `Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig`],
+  ];
+  for (const [kind, canary] of canaries) {
+    let threw = false;
+    try {
+      assertNoSecrets(`before ${canary} after`, "canary");
+    } catch (err) {
+      threw = true;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes(canary)) throw new Error("assertNoSecrets leaked canary in error message");
+      if (!msg.includes(kind)) throw new Error(`assertNoSecrets wrong canary kind: ${msg}`);
+    }
+    if (!threw) throw new Error(`assertNoSecrets did not reject ${kind} canary`);
+  }
+}
+
+function selfTestUnsafeOverrideRejection() {
+  // Proves override refusal without touching docker resources.
+  const res = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: { ...process.env, QUOLI_PG_CONTAINER: "existing-db" },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (res.status === 0) throw new Error("unsafe override was not rejected");
+  const out = `${res.stdout || ""}${res.stderr || ""}`;
+  if (!out.includes("refusing unsafe override QUOLI_PG_CONTAINER")) {
+    throw new Error(`unsafe override rejection message missing: ${safe(out).slice(0, 200)}`);
+  }
 }
 function startRestProxy(targetPort) {
   return new Promise((resolve, reject) => {
@@ -335,6 +500,8 @@ function startRestProxy(targetPort) {
 
 async function main() {
   mark("preflight");
+  selfTestSecretGuard();
+  selfTestUnsafeOverrideRejection();
   for (const bin of ["docker", "git", "node"]) {
     const r = run("bash", ["-lc", `command -v ${bin}`], { timeout: 5_000 });
     if (r.status !== 0) die(`missing required command: ${bin}`);
@@ -378,8 +545,9 @@ async function main() {
 
   try {
     mark("create-network");
-    docker(["network", "create", net], { timeout: 30_000 });
+    docker(["network", "create", "--label", `${OWNED_LABEL}=${runId}`, net], { timeout: 30_000 });
     created.net = true;
+    maybeFailAfter("create-network");
 
     mark("start-postgres");
     docker(
@@ -388,6 +556,8 @@ async function main() {
         "-d",
         "--name",
         pgName,
+        "--label",
+        `${OWNED_LABEL}=${runId}`,
         "--network",
         net,
         "--network-alias",
@@ -403,6 +573,7 @@ async function main() {
       { timeout: 120_000 },
     );
     created.pg = true;
+    maybeFailAfter("start-postgres");
     await waitForPg();
 
     mark("bootstrap");
@@ -436,6 +607,8 @@ async function main() {
         "-d",
         "--name",
         apiName,
+        "--label",
+        `${OWNED_LABEL}=${runId}`,
         "--network",
         net,
         "-p",
@@ -455,6 +628,7 @@ async function main() {
       { timeout: 120_000 },
     );
     created.api = true;
+    maybeFailAfter("start-postgrest");
     const postgrestDirectPort = await postgrestPort();
     await waitForPostgrest(`http://127.0.0.1:${postgrestDirectPort}`);
     // Local loopback proxy exposes Supabase-style /rest/v1/* path expected by the client.
@@ -501,8 +675,14 @@ async function main() {
       body: { p_project_id: projectId, p_consent: "full-project-v1" },
     });
     assert.notEqual(foreignRes.status, 200, "foreign owner must not start setup");
-    assert(foreignRes.status >= 400, `unexpected foreign status ${foreignRes.status}`);
-    log(`foreign owner denied (${foreignRes.status})`);
+    assert.equal(foreignRes.status, 500, `unexpected foreign owner status ${foreignRes.status}`);
+    assert.equal(foreignRes.json?.code, "P0002", "foreign owner SQLSTATE");
+    assert.equal(foreignRes.json?.message, "project not found");
+    assertNoSecrets(
+      JSON.stringify(foreignRes.json ?? foreignRes.text),
+      "foreign owner denial response",
+    );
+    log(`foreign owner denied (${foreignRes.status} ${foreignRes.json?.code})`);
 
     mark("deny-anon-owner-rpc");
     const anonRes = await httpJson(`${base}/rpc/project_setup_start`, {
@@ -511,8 +691,10 @@ async function main() {
       body: { p_project_id: projectId, p_consent: "full-project-v1" },
     });
     assert.notEqual(anonRes.status, 200, "anon must not start setup");
-    assert(anonRes.status >= 400, `unexpected anon status ${anonRes.status}`);
-    log(`anon owner RPC denied (${anonRes.status})`);
+    assert.equal(anonRes.status, 401, `unexpected anon status ${anonRes.status}`);
+    assert.equal(anonRes.json?.code, "42501", "anon privilege SQLSTATE");
+    assertNoSecrets(JSON.stringify(anonRes.json ?? anonRes.text), "anon owner denial response");
+    log(`anon owner RPC denied (${anonRes.status} ${anonRes.json?.code})`);
 
     // --- real copied release project link (one-use exchange through gateway) ---
     mark("project-link");
@@ -533,13 +715,10 @@ async function main() {
         timeout: 60_000,
       },
     );
-    assert.equal(
-      linkRes.status,
-      0,
-      `project link failed: ${safe(linkRes.stderr || linkRes.stdout).slice(0, 400)}`,
-    );
-    const linkOut = safe((linkRes.stdout || "") + (linkRes.stderr || ""));
-    assertNoSecrets(linkOut);
+    const linkRaw = `${linkRes.stdout || ""}${linkRes.stderr || ""}`;
+    assertNoSecrets(linkRaw, "project link output");
+    const linkOut = safe(linkRaw);
+    assert.equal(linkRes.status, 0, `project link failed: ${linkOut.slice(0, 400)}`);
     assert.match(linkOut, /Project grant saved/);
     log("project link via copied release ok");
 
@@ -567,10 +746,11 @@ async function main() {
       body: { p_project_id: projectId, p_code: setupPayload.code, p_consent: "full-project-v1" },
     });
     assert.notEqual(replayRes.status, 200, "replayed code must be rejected");
-    assert(replayRes.status >= 400, `unexpected replay status ${replayRes.status}`);
-    const replayText = safe(JSON.stringify(replayRes.json ?? replayRes.text));
-    assertNoSecrets(replayText);
-    log(`replay rejected (${replayRes.status})`);
+    assert.equal(replayRes.status, 500, `unexpected replay status ${replayRes.status}`);
+    assert.equal(replayRes.json?.code, "P0002", "replay SQLSTATE");
+    const replayRaw = JSON.stringify(replayRes.json ?? replayRes.text);
+    assertNoSecrets(replayRaw, "replay response");
+    log(`replay rejected (${replayRes.status} ${replayRes.json?.code})`);
     // --- install delivery capture via actual copied CLI ---
     mark("project-setup-delivery");
     const setupRes = await runAsync(
@@ -582,13 +762,10 @@ async function main() {
         timeout: 60_000,
       },
     );
-    assert.equal(
-      setupRes.status,
-      0,
-      `project setup failed: ${safe(setupRes.stderr || setupRes.stdout).slice(0, 400)}`,
-    );
-    const setupOut = safe((setupRes.stdout || "") + (setupRes.stderr || ""));
-    assertNoSecrets(setupOut);
+    const setupRaw = `${setupRes.stdout || ""}${setupRes.stderr || ""}`;
+    assertNoSecrets(setupRaw, "project setup output");
+    const setupOut = safe(setupRaw);
+    assert.equal(setupRes.status, 0, `project setup failed: ${setupOut.slice(0, 400)}`);
     log("project setup --delivery ok");
 
     const settingsPath = join(root, ".claude", "settings.local.json");
@@ -600,7 +777,7 @@ async function main() {
     assert.equal(typeof hookEntry?.command, "string");
     const hookCommand = hookEntry.command;
     assert(hookCommand.includes("--quoli-project-capture-v1"), "hook command missing marker");
-    assertNoSecrets(hookCommand);
+    assertNoSecrets(hookCommand, "hook command");
     log("generated hook command found");
 
     // --- pause ONLY the gateway, then invoke the real generated hook offline ---
@@ -625,11 +802,9 @@ async function main() {
       input: hookPayload,
       timeout: 20_000,
     });
-    assert.equal(
-      hookRes.status,
-      0,
-      `hook failed: ${safe(hookRes.stderr || hookRes.stdout).slice(0, 400)}`,
-    );
+    const hookRaw = `${hookRes.stdout || ""}${hookRes.stderr || ""}`;
+    assertNoSecrets(hookRaw, "hook output");
+    assert.equal(hookRes.status, 0, `hook failed: ${safe(hookRaw).slice(0, 400)}`);
     assert.equal((hookRes.stdout || "").trim(), "");
     assert.equal((hookRes.stderr || "").trim(), "");
     log("offline hook invocation completed");
@@ -689,7 +864,7 @@ async function main() {
     assert.equal(String(event.agent), "claude-code");
     assert(!JSON.stringify(payload).includes(canarySecret), "canary secret was not redacted");
     assert(JSON.stringify(payload).includes("[redacted]"), "redaction marker missing");
-    assertNoSecrets(JSON.stringify(payload));
+    assertNoSecrets(JSON.stringify(payload), "queued payload");
     const stableEventId = String(event.event_id);
     const stableSequence = Number(event.sequence);
     log(`queued event verified (uuid=${stableEventId}, seq=${stableSequence})`);
@@ -705,8 +880,9 @@ async function main() {
       env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
       timeout: 60_000,
     });
-    const flushText = safe((flushRes.stdout || "") + (flushRes.stderr || ""));
-    assertNoSecrets(flushText);
+    const flushRaw = `${flushRes.stdout || ""}${flushRes.stderr || ""}`;
+    assertNoSecrets(flushRaw, "flush output");
+    const flushText = safe(flushRaw);
     assert.equal(flushRes.status, 0, `flush failed: ${flushText.slice(0, 500)}`);
     const flushStatus = JSON.parse(String(flushRes.stdout || "{}").trim() || "{}");
     assert.equal(flushStatus.pending, 0, "flush did not clear pending queue");
@@ -793,11 +969,9 @@ async function main() {
       input: hook2Payload,
       timeout: 20_000,
     });
-    assert.equal(
-      hook2.status,
-      0,
-      `post-revoke hook failed: ${safe(hook2.stderr || hook2.stdout).slice(0, 400)}`,
-    );
+    const hook2Raw = `${hook2.stdout || ""}${hook2.stderr || ""}`;
+    assertNoSecrets(hook2Raw, "post-revoke hook output");
+    assert.equal(hook2.status, 0, `post-revoke hook failed: ${safe(hook2Raw).slice(0, 400)}`);
 
     // wait for detached flush to settle as network error (paused)
     mark("wait-post-revoke-flush");
@@ -852,9 +1026,15 @@ async function main() {
       },
     });
     assert.notEqual(revokedIngest.status, 200, "revoked source must not append");
-    assert(revokedIngest.status >= 400, `unexpected revoked ingest status ${revokedIngest.status}`);
-    assertNoSecrets(safe(JSON.stringify(revokedIngest.json ?? "")));
-    log(`revoked direct ingest denied (${revokedIngest.status})`);
+    assert.equal(
+      revokedIngest.status,
+      403,
+      `unexpected revoked ingest status ${revokedIngest.status}`,
+    );
+    assert.equal(revokedIngest.json?.code, "28000", "revoked ingest SQLSTATE");
+    const revokedIngestRaw = JSON.stringify(revokedIngest.json ?? revokedIngest.text);
+    assertNoSecrets(revokedIngestRaw, "revoked ingest response");
+    log(`revoked direct ingest denied (${revokedIngest.status} ${revokedIngest.json?.code})`);
 
     // manual flush should fail with auth block and retain queue
     mark("flush-after-revoke");
@@ -863,9 +1043,10 @@ async function main() {
       env: { ...process.env, HOME: homeDir, QUOLI_HOME: quoliHome, QUOLI_NO_UPDATE_CHECK: "1" },
       timeout: 60_000,
     });
-    const flush2Text = safe((flush2.stdout || "") + (flush2.stderr || ""));
-    assertNoSecrets(flush2Text);
-    assert.notEqual(flush2.status, 0, "flush after revoke must fail");
+    const flush2Raw = `${flush2.stdout || ""}${flush2.stderr || ""}`;
+    assertNoSecrets(flush2Raw, "post-revoke flush output");
+    const flush2Text = safe(flush2Raw);
+    assert.notEqual(flush2.status, 0, `flush after revoke must fail: ${flush2Text.slice(0, 300)}`);
     const flush2Status = JSON.parse(String(flush2.stdout || "{}").trim() || "{}");
     assert.equal(flush2Status.pending, 1, "revoked queue should be retained");
     assert.equal(flush2Status.blocked, true, "revoked source should be blocked");
@@ -900,18 +1081,24 @@ async function main() {
       revokedFlushBlocked: true,
       revokedQueueRetained: true,
     };
-    assertNoSecrets(JSON.stringify(report));
+    assertNoSecrets(JSON.stringify(report), "final report");
     console.log(JSON.stringify(report, null, 2));
   } finally {
     mark("cleanup");
-    cleanup();
   }
 }
 
-main().catch((err) => {
-  console.error(
-    `gateway-check: failed (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
-  );
-  cleanup();
-  process.exit(1);
-});
+main()
+  .then(() => {
+    const code = finalizeCleanup(0);
+    if (code !== 0) process.exit(code);
+    // print cleanup confirmation to stderr so JSON report stays clean
+    console.error("gateway-check: cleanup verified (owned resources removed)");
+    process.exit(0);
+  })
+  .catch((err) => {
+    console.error(
+      `gateway-check: failed (${lastPhase}): ${safe(err instanceof Error ? err.message : err)}`,
+    );
+    process.exit(finalizeCleanup(1));
+  });

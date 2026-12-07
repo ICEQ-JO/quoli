@@ -50,8 +50,9 @@ node scripts/check-project-gateway.mjs
 Observed output (nonsecret fields):
 
 - gateway ready on loopback ephemeral port (local proxy exposes Supabase `/rest/v1/*` path to PostgREST)
+- unsafe-override refusal and raw-secret canary self-tests passed
 - project created / setup code minted via gateway (value not logged)
-- foreign owner denied (500, P0002 `project not found`), anon owner RPC denied (401, privilege denied)
+- foreign owner denied (500, P0002 `project not found`), anon owner RPC denied (401, 42501 privilege denied)
 - project link via copied release ok
 - replay rejected (500, P0002 already-used/invalid code)
 - project setup --delivery ok / generated hook command found
@@ -61,8 +62,9 @@ Observed output (nonsecret fields):
 - manual flush acked and cleared queue
 - SQL row present exactly once with stable UUID
 - identical replay acknowledged idempotently (no duplicate row)
-- source revoked via gateway; revoked direct ingest denied (403); flush after revoke blocked (authorization), queue retained
+- source revoked via gateway; revoked direct ingest denied (403, 28000); flush after revoke blocked (authorization), queue retained
 - final JSON report: `"ok": true`
+- cleanup verified (owned resources removed)
 
 Pinned images:
 
@@ -92,6 +94,6 @@ The real client calls Supabase-style `/rest/v1/rpc/*` paths. The harness keeps t
 ## Safety / diagnostics
 
 - Resource names are generated per run; the script refuses override env vars that could target existing resources.
-- Cleanup removes only resources created by this invocation (specific container/network names and temp dir). No pattern deletion, no `docker prune`.
-- Output/report must not contain `qp_`/`qc_` credentials/codes or bearer JWTs; the script redacts/suppresses those values.
+- Docker resources are labeled with the run id; cleanup reconciles exact owned names/labels, verifies removal, and exits nonzero on cleanup failure.
+- Output/report must not contain `qp_`/`qc_` credentials/codes or bearer JWTs; raw captured CLI/HTTP outputs are checked before safe diagnostic formatting.
 - Privileged DB access (`docker exec psql`) is harness-only local inspection, not a production/self-host deployment path.
