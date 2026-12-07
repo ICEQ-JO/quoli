@@ -65,12 +65,15 @@ Required identity/provenance fields:
 Rules:
 - A revision row is **inventory metadata only** until content objects are verified by
   a trusted runtime. It must not be named or treated as "ready for hosted lens parity".
-- Same `(project_id,source_id,revision_digest)` is an idempotent replay.
-- Same digest with different manifest bytes is impossible by definition; different
-  manifest bytes produce a different digest.
-- Latest selection is per source (`project_id`,`source_id`) by
-  `received_at desc, client_sequence desc, revision_id desc`; client clocks are not
-  authoritative ordering.
+- Replay identity is `(project_id,source_id,client_sequence)`. Repeating the same
+  normalized manifest and recorded time returns the original row; changing either
+  at that sequence fails with `PT409`. A new sequence creates a new capture even
+  when its content digest matches an older capture (for example a reverted tree).
+- Digest identifies canonical inventory content, not retry identity or authority.
+- Latest selection is per source by highest `client_sequence`; late admission of
+  an older capture cannot replace a newer one. Sequence is source-recorded order,
+  not proof of current disk state. A future capture client must durably allocate
+  this counter; a reset requires a new source binding.
 - Cross-source isolation: a revision/read pointer is valid only for its
   `(project_id,source_id)` pair. Project-level "latest" is ambiguous when multiple
   sources exist and must not be exposed without explicit `source_id`.
@@ -92,11 +95,11 @@ Table `public.project_context_revisions` (private, RLS enabled, no direct grants
 - `revision_id uuid not null default gen_random_uuid()`
 - `revision_digest text not null` check `^sha256:[0-9a-f]{64}$`
 - `root_kind text not null` check in (`git-checkout`)
-- `head_commit text null` check null or `^[0-9a-f]{7,40}$`
+- `head_commit text null` check null or full 40/64 lowercase hex characters
 - `worktree_state text not null` check in (`clean`,`dirty`,`unknown`)
 - `policy_version text not null` check = `project-context-manifest-v1`
 - `manifest jsonb not null`
-- `file_count integer not null` 0..5000
+- `file_count integer not null` 0..5000 (files plus omissions combined)
 - `admitted_count integer not null` 0..5000
 - `omission_count integer not null` 0..5000
 - `total_bytes bigint not null` 0..536870912 (512 MiB declared upper bound for inventory accounting)
@@ -104,17 +107,19 @@ Table `public.project_context_revisions` (private, RLS enabled, no direct grants
 - `client_sequence bigint not null` check 1..9007199254740991
 - `received_at timestamptz not null default now()`
 - primary key `(project_id, source_id, revision_id)`
-- unique `(project_id, source_id, revision_digest)`
+- unique `(project_id, source_id, client_sequence)`
 - foreign key `(project_id, source_id)` to `public.project_sources(project_id, id)` (or equivalent enforced pair)
-- index `(project_id, source_id, received_at desc, client_sequence desc, revision_id desc)`
+- latest lookup uses the unique source-sequence index in descending order
 
 No source credential hash/plaintext, no file content bytes, no public URLs.
 
 ### A.2 Canonical manifest JSON (exact, no ellipsis)
 
-Manifest is canonicalized as UTF-8 JSON with object keys in the fixed order shown by
-the encoder and array order as specified below. `revision_digest` is SHA-256 of those
-canonical bytes.
+The server computes `revision_digest` as `sha256:` plus lowercase hex SHA-256 of
+UTF-8 `p_manifest::jsonb::text` after validation. PostgreSQL JSONB normalization
+defines this v1 digest; input key order/whitespace do not matter. Array order is
+validated below. Clients use the returned digest, never reproduce a supposed
+cross-language canonical encoder. This metadata hash is not a source-byte hash.
 
 Top-level object (required keys only):
 ```json
@@ -122,8 +127,8 @@ Top-level object (required keys only):
   "schema_version": 1,
   "policy_version": "project-context-manifest-v1",
   "root_kind": "git-checkout",
-  "head_commit": "012abcd|null",
-  "worktree_state": "clean|dirty|unknown",
+  "head_commit": null,
+  "worktree_state": "unknown",
   "files": [],
   "omissions": []
 }
@@ -131,13 +136,18 @@ Top-level object (required keys only):
 
 `files[]` entries (sorted lexicographically by `path`, unique `path`), admitted inventory only:
 ```json
-{"path":"src/a.ts","kind":"tracked","blob_sha":"012abcd...|null","size_bytes":123,"text":true}
+{"path":"src/a.ts","kind":"tracked","blob_sha":null,"size_bytes":123,"text":true,"old_path":null}
 ```
-- `path`: repo-relative POSIX, 1..512 chars, no `\`, no `..`, no leading `/`, no NUL/control chars.
+- `path`: repo-relative POSIX, 1..512 Unicode code points, no backslash, leading
+  slash, control characters, colon or empty/`.`/`..` path segments. Whitespace
+  and apostrophes in ordinary names remain valid. Sort by PostgreSQL `COLLATE "C"`.
 - `kind`: `tracked|untracked|modified|added|deleted|renamed|conflicted|typechange`.
-- `blob_sha`: git blob sha hex 7..40 or null. Client provenance only.
+- `blob_sha`: full 40/64 lowercase hex Git object ID or null; client provenance only.
 - `size_bytes`: integer 0..524288 (512 KiB admitted-file bound for future content slices; inventory records observed size).
-- `text`: boolean; only `true` entries are eligible for future text-content admission.
+- `text`: true for admitted text inventory; deleted entries require false,
+  size_bytes=0 and blob_sha=null. Binary files are omissions in v1.
+- `old_path`: non-null safe non-sensitive path only for `renamed`; null otherwise.
+  Its meaning is client-recorded rename provenance, not verified Git history.
 
 `omissions[]` entries (sorted lexicographically by `path`, unique `path`):
 ```json
@@ -149,13 +159,22 @@ Top-level object (required keys only):
   cannot prove filesystem truth. The server must store these as client assertions.
 
 Bounds/counters:
-- `files.length` 0..5000; `omissions.length` 0..5000.
+- Combined files plus omissions <=5000; each path appears once across both arrays.
 - `file_count = files.length + omissions.length`; `admitted_count = files.length`; `omission_count = omissions.length`.
-- `total_bytes = sum(files.size_bytes) + sum(omission.size_bytes when present?)` — omission entries do not carry bytes; `total_bytes` is sum of admitted `files.size_bytes` only in Slice A and must equal submitted `total_bytes`.
-- Request JSON body <= 1 MiB (conservative; 5k small entries fit, larger manifests rejected with explicit error).
+- Server derives all counters; clients submit none. `total_bytes` is the sum of
+  admitted files.size_bytes only, <=536870912. Omissions have no byte counts.
+- `octet_length(p_manifest::text)` <=1 MiB. Count and byte bounds both apply;
+  5000 long paths may exceed the byte limit and are rejected, never truncated.
+- Initial hard capacity: 200 captures/source, 500 captures/project and 64 MiB total
+  normalized manifest bytes/project. Replays do not consume capacity; new captures
+  beyond any cap fail with `54000` before insertion. No automatic deletion or GC
+  is implied. The project lock serializes quota admission and revocation.
 
 Sensitive-path rule (client capture, before hashing/listing sensitive bytes):
-- Paths matching sensitive policy (`.env*`, key/cert/credential names, `.git/`, etc.)
+- V1 sensitive policy is case-insensitive: any `.git` segment; any basename
+  starting `.env`, `id_rsa` or `id_ed25519`; basename `credentials`,
+  `credentials.json`, `secrets` or `secrets.json`; suffix `.pem`, `.key`, `.p12`
+  or `.pfx`. Apply it to both path and rename old_path. Matching paths
   are recorded as omission `{path, reason:"sensitive_name"}` only.
 - Do not read, hash, upload, or persist raw bytes/blob hashes for sensitive-name
   omissions. (A raw Git blob hash can act as an oracle for excluded content.)
@@ -165,8 +184,8 @@ Sensitive-path rule (client capture, before hashing/listing sensitive bytes):
 ### A.3 RPC contracts (exact)
 
 Both follow existing conventions: SECURITY DEFINER, empty search_path, fully
-qualified names, revoked public/anon where appropriate, 40001/22023/28000/P0002
-style errors as already used.
+qualified names, explicit EXECUTE grants and no direct table grants. Business
+conflicts use PT409, never retryable database serialization code 40001 (#174).
 
 #### `project_context_publish_manifest(p_project_id uuid, p_source_id uuid, p_credential text, p_manifest jsonb, p_client_sequence bigint, p_client_recorded_at timestamptz) -> jsonb`
 
@@ -178,13 +197,16 @@ Validation:
 - `p_manifest` required object, exact allowed keys/shape.
 - canonical digest computed server-side from `p_manifest`; client does not supply digest.
 - bounds/counters/path uniqueness/sort order/enum checks.
-- `p_client_recorded_at` valid timestamptz; `p_client_sequence` safe positive int.
+- `p_client_recorded_at` finite timestamptz (not infinity); `p_client_sequence`
+  safe positive integer. Original timezone spelling is not retained by this typed RPC.
 
 Behavior:
 - lock source/project row in existing order before insert (serialize with revoke/publish).
 - insert revision with `received_at=now()`.
-- same digest replay => return duplicate without new row.
-- different digest is a new row (append-only).
+- same sequence + same manifest + same recorded instant => original row, duplicate.
+- same sequence with changed manifest or recorded instant => PT409, no mutation.
+- new sequence is a new row, including identical-content recaptures; older sequences
+  can arrive later but cannot move latest backward. Capacity checks precede insert.
 - no "latest pointer" table required in Slice A; latest is query by order.
 
 Success response:
@@ -193,7 +215,12 @@ Success response:
 ```
 Replay response: same shape with existing `revision_id` and `"duplicate":true`.
 
-Errors: invalid auth => 28000; malformed/bounds/sort/duplicate path/counter mismatch => 22023; missing project/source => P0002-equivalent generic not found.
+Errors: invalid/revoked/mismatched source auth => generic 28000; malformed shape,
+bounds, sort or duplicate paths =>22023; replay conflict =>PT409; capacity=>54000.
+Sensitive names cannot be admitted in files/old_path. Reuse
+`project_redact_text` to reject path strings that would be masked; do not mutate
+paths silently or persist secret-shaped path values. This remains best-effort
+masking, not a guarantee every possible secret filename is detected.
 
 #### `project_context_read_manifest(p_project_id uuid, p_source_id uuid, p_revision_id uuid default null) -> jsonb`
 
@@ -202,12 +229,12 @@ Auth: authenticated owner only (`auth.uid()` owns project). No source credential
 Behavior:
 - missing/foreign project => generic `project not found`.
 - source must belong to project; missing/foreign => generic `source not found`.
-- if `p_revision_id` null: select latest by `received_at desc, client_sequence desc, revision_id desc` for that project+source.
+- if `p_revision_id` null: select highest client_sequence for that project+source.
 - if provided: select exact `(project_id,source_id,revision_id)`.
 
 Success response:
 ```json
-{"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision":{ /* stored revision row fields */ },"manifest":{ /* stored manifest */ }}
+{"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision":{"revision_id":"<uuid>","revision_digest":"sha256:<64>","status":"inventory_ready","client_sequence":1,"client_recorded_at":"2026-12-07T00:00:00+00:00","received_at":"2026-12-07T00:00:01+00:00","file_count":0,"admitted_count":0,"omission_count":0,"total_bytes":0},"manifest":{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[],"omissions":[]}}
 ```
 No rows: `{"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision":null,"manifest":null}`.
 
@@ -234,7 +261,10 @@ service role endpoint) and a verification step.
 **Smallest compliant alternative (proposed):** trusted admission endpoint (Edge
 Function/service role) receives bounded already-redacted bytes over HTTPS, validates
 project/source credential, path policy, size, digest, and text/redaction policy,
-then writes to private bucket and inserts metadata in one transaction. No client
+then writes immutable objects to a private bucket and transactionally publishes
+verified metadata. Storage writes and Postgres commits are not one atomic
+transaction: readers must see only published metadata and failed admission needs
+owned orphan cleanup. No client
 signed upload. This keeps bytes out of arbitrary public storage before verification.
 
 **If private quarantine signed uploads are chosen later** (contradiction to strict
@@ -266,7 +296,7 @@ approved by this doc.
 | `shared/project-delivery.ts` + `server/project-outbox.ts` patterns | stable IDs, bounds, idempotent replay, root masking/redaction-before-persist pattern | existing delivery contract. |
 | `server/redact.ts` | best-effort secret masking | existing implementation. |
 | `server/codegraph/extract.ts`, `resolve.ts`, `schema.ts`, `sql.ts`, `stack.ts` | pure graph extraction/resolution from in-memory file text | codegraph modules. |
-| `server/infra.ts` `detectInfra({list,read})` | portable infra detection seam (caller supplies file list/read). | `detectInfra` exported at `server/infra.ts:340`. |
+| `server/infra.ts` `detectInfra({list,read})` | portable infra detection seam (caller supplies file list/read). | Existing exported `detectInfra` entry point. |
 | `server/codegraph/stack.ts` `detectStack(files, read)` | portable stack/manifest detection. | reader argument in API. |
 | `server/gitstate.ts` `describeRemote`, `reportedCommits`, `parseLimit` | pure parsing helpers. | exported functions. |
 | `server/code.ts` `resolveImports` | pure import resolution helper. | exported function. |
@@ -356,8 +386,9 @@ Owned files: `supabase/migrations/<ts>_project_context_manifest.sql`,
 Contract: A.3 RPCs exactly.
 Non-goals: bytes, storage objects, UI, graph, git context.
 Acceptance: pgTAP for auth isolation, revoke blocks publish, idempotent replay,
-counter/sort/path validation, sensitive omission has no hash/content, latest by
-received_at/client_sequence, explicit source required.
+counter/sort/path validation, sensitive omission has no hash/content, same-sequence
+conflict, identical-content recapture, late older sequence, hard quota races and
+explicit source scope. Latest uses source sequence, not network arrival time.
 
 ### Slice B — Trusted redacted text admission runtime
 User value: small admitted text files for a manifest revision can be stored and
