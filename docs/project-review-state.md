@@ -105,20 +105,29 @@ state version for an existing row; missing row => `review state not found`.
   sequences for finish are `>= 1`).
 - No direct table grants; RLS enabled on `project_session_reviews`.
 - Revoked source retained history remains reviewable by the owner.
-- `project_events_session_review_revision` indexes the revision lookup narrowly
-  by `(project_id, source_id, agent, (payload ->> 'session_id'), source_sequence)`.
+- `project_events_session_read_page` (same name/definition as #164) indexes the
+  session lookup narrowly by `(project_id, source_id, agent, (payload ->> 'session_id'),
+  source_sequence, event_id)`; this migration uses `IF NOT EXISTS` so standalone
+  review tests work and ordered combined migrations keep one index.
 
 ## Validation
 
 `scripts/test-project-review-state.sh` creates a fresh disposable local Postgres
 DB in the configured container (default `quoli-saas-review-db`), applies grant +
-ingest + read + review migrations, runs pgTAP, runs canary failure checks, and
-exercises real bounded two-session races (ingest-before-finish stale rejection,
-finish-before-ingest invalidation on next read, concurrent finish/undo same
-expected version). It validates `QUOLI_TEST_DB` (`quoli_project_test_[a-z0-9_]+`,
-<= 63 chars) before any Docker/SQL mutation, uses process/statement/lock
-timeouts on every psql call, fails on any pgTAP/SQL/harness mismatch, and drops
-only the disposable DB it created.
+ingest + read + review migrations, runs pgTAP, runs canary failure checks
+(missing-finish, SQL error, and no-ERROR nonzero child failure), and exercises
+real bounded two-session races with project-row lock/transaction barriers
+(ingest tx holds project row lock + advisory barrier, finish started after
+barrier proves blocked then returns stale-evidence revision after commit;
+finish tx holds project row lock + advisory barrier, ingest started after
+barrier proves blocked then commit invalidates read on next get) plus
+concurrent finish/undo same expected version (one winner, one stale-review-state
+error). Every child process exit is asserted; expected SQL-error sessions use
+`ON_ERROR_STOP=0` and must exit 0 with the exact expected error. It validates
+`QUOLI_TEST_DB` (`quoli_project_test_[a-z0-9_]+`, <= 63 chars) before any
+Docker/SQL mutation, uses process/statement/lock timeouts on every psql call,
+fails on any pgTAP/SQL/harness mismatch, and drops only the disposable DB it
+created.
 
 ## Not claimed / not included
 
@@ -127,4 +136,6 @@ only the disposable DB it created.
 - No deployment, real Supabase/PostgREST verification, or real private session
   data.
 - No live-refresh protocol beyond the documented statement-consistent read.
-- Session index #164 is parallel and not required by this slice.
+- Session index #164 is parallel and not required by this slice; this migration
+  reuses #164's session-read index name/definition with `IF NOT EXISTS` to avoid
+  duplicate-prefix indexes when migrations are combined later.

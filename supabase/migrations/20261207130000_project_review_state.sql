@@ -51,8 +51,9 @@ create table public.project_session_reviews (
 );
 
 -- Narrow index for session revision lookup (count + max source_sequence).
-create index project_events_session_review_revision
-  on public.project_events (project_id, source_id, agent, ((payload ->> 'session_id')), source_sequence);
+-- Same name/definition as #164 session index so combined migrations keep one index.
+create index if not exists project_events_session_read_page
+  on public.project_events (project_id, source_id, agent, ((payload ->> 'session_id')), source_sequence, event_id);
 
 alter table public.project_session_reviews enable row level security;
 revoke all on public.project_session_reviews from anon, authenticated;

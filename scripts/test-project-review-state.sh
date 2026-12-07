@@ -145,6 +145,14 @@ CANARY2_FAILS=$( (grep -E "^ERROR:" "$CANARY2_OUT" || true) | wc -l | tr -d ' ' 
 rm -f "$CANARY2_OUT"
 [ "$CANARY2_STATUS" -ne 0 ] || [ "$CANARY2_FAILS" -gt 0 ] || { echo "harness self-check failed to detect SQL error case" >&2; exit 1; }
 echo "canary_sql_error=detected"
+CANARY3_OUT="$(mktemp)"
+CANARY3_STATUS=0
+timeout 1 docker exec -e "PGOPTIONS=-c statement_timeout=30000ms -c lock_timeout=5000ms" -i "$CONTAINER"   psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A -c "select pg_sleep(10);" > "$CANARY3_OUT" 2>&1 || CANARY3_STATUS=$?
+CANARY3_ERR=$( (grep -c '^ERROR:' "$CANARY3_OUT" || true) )
+rm -f "$CANARY3_OUT"
+[ "$CANARY3_STATUS" -ne 0 ] || { echo "harness self-check failed to detect no-ERROR nonzero child failure" >&2; exit 1; }
+[ "$CANARY3_ERR" -eq 0 ] || { echo "no-ERROR nonzero canary unexpectedly had SQL ERROR" >&2; exit 1; }
+echo "canary_no_error_nonzero=detected"
 
 assert_eq() {
   local label="$1" got="$2" want="$3"
@@ -191,42 +199,54 @@ assert o['current_max_source_sequence']==1
 print('replay_ok')
 PY
 
-echo "== race: ingest-before-finish (stale snapshot rejection) =="
-# Gate: holds advisory lock so finish waits; ingest runs immediately.
-cat > "$TMP_DIR/gate.sql" <<'SQL'
-SELECT pg_advisory_lock(99101);
-SELECT pg_sleep(0.5);
-SELECT pg_advisory_unlock(99101);
-SQL
-cat > "$TMP_DIR/ingest_race.sql" <<SQL
-SET search_path=public,extensions;
+wait_for_advisory_lock() {
+  local key1="$1" key2="$2" i locked
+  for i in $(seq 1 50); do
+    locked=$(run_sql "select count(*) from pg_locks l join pg_stat_activity a on a.pid=l.pid where a.datname='$DB' and l.locktype='advisory' and l.granted and l.classid=${key1} and l.objid=${key2};" 2>/dev/null | tail -n 1 || true)
+    if [ "${locked:-0}" -ge 1 ] 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "timed out waiting for advisory lock: ${key1},${key2}" >&2
+  return 1
+}
+
+echo "== race: ingest-before-finish (finish blocks on in-flight ingest project lock, stale snapshot rejection) =="
+cat > "$TMP_DIR/ingest_hold.sql" <<SQL
+BEGIN;
+SELECT id FROM public.projects WHERE id='$PROJECT'::uuid FOR UPDATE;
+SELECT pg_advisory_xact_lock(16601, 1);
+SELECT pg_sleep(0.4);
+SET LOCAL search_path=public,extensions;
 SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
-SET ROLE anon;
+SET LOCAL ROLE anon;
 SELECT public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT2}'::jsonb)::text;
+COMMIT;
 SQL
 cat > "$TMP_DIR/finish_stale.sql" <<SQL
 SET search_path=public,extensions;
-SELECT pg_advisory_lock(99101);
-SELECT pg_advisory_unlock(99101);
 SELECT set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
 SET ROLE authenticated;
 SELECT public.project_session_review_finish('$PROJECT'::uuid,'$SOURCE'::uuid,'codex','s1',1,1,1)::text;
 SQL
-psql_db_no_stop < "$TMP_DIR/gate.sql" > "$TMP_DIR/gate.out" 2>&1 & P_GATE=$!; CHILD_PIDS+=("$P_GATE")
-sleep 0.1
+psql_db_no_stop < "$TMP_DIR/ingest_hold.sql" > "$TMP_DIR/ingest_hold.out" 2>&1 & P_ING=$!; CHILD_PIDS+=("$P_ING")
+wait_for_advisory_lock 16601 1
 psql_db_no_stop < "$TMP_DIR/finish_stale.sql" > "$TMP_DIR/finish_stale.out" 2>&1 & P_FIN=$!; CHILD_PIDS+=("$P_FIN")
-psql_db_no_stop < "$TMP_DIR/ingest_race.sql" > "$TMP_DIR/ingest.out" 2>&1 & P_ING=$!; CHILD_PIDS+=("$P_ING")
-GATE_S=0; FIN_S=0; ING_S=0
-wait "$P_GATE" || GATE_S=$?
-wait "$P_FIN" || FIN_S=$?
+ING_S=0; FIN_S=0
 wait "$P_ING" || ING_S=$?
+wait "$P_FIN" || FIN_S=$?
 CHILD_PIDS=()
-ING_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/ingest.out" || true) )
-FIN_ERR=$( (grep -c 'stale evidence revision' "$TMP_DIR/finish_stale.out" || true) )
-assert_eq "gate exit" "$GATE_S" "0"
-assert_eq "ingest exit (before finish race)" "$ING_S" "0"
-assert_eq "ingest no errors (before finish race)" "$ING_ERR" "0"
-[ "$FIN_ERR" -ge 1 ] || { echo "expected finish to fail stale evidence revision" >&2; tail -20 "$TMP_DIR/finish_stale.out" >&2; exit 1; }
+ING_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/ingest_hold.out" || true) )
+ING_ACK=$( (grep -c '20000000-0000-4000-8000-000000000002' "$TMP_DIR/ingest_hold.out" || true) )
+FIN_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/finish_stale.out" || true) )
+FIN_STALE=$( (grep -c 'stale evidence revision' "$TMP_DIR/finish_stale.out" || true) )
+assert_eq "ingest-hold exit (before finish race)" "$ING_S" "0"
+assert_eq "ingest-hold no errors" "$ING_ERR" "0"
+assert_eq "ingest-hold acknowledged event2" "$ING_ACK" "1"
+assert_eq "finish exit (stale race, ON_ERROR_STOP=0 expected error)" "$FIN_S" "0"
+assert_eq "finish has exactly one SQL error" "$FIN_ERR" "1"
+assert_eq "finish stale evidence revision error" "$FIN_STALE" "1"
 STATE=$(get_state)
 python3 - "$STATE" <<'PY'
 import json,sys
@@ -238,48 +258,45 @@ assert o['state_version']==1
 print('ingest_before_finish_ok')
 PY
 
-echo "== race: finish-before-ingest (saved decision invalidated on next read) =="
-# Setup session s2 with one event (seq 10).
+echo "== race: finish-before-ingest (ingest blocks on successful finish project lock, append invalidates read) =="
 EVENT_S2_10='{"schema_version":1,"events":[{"event_id":"20000000-0000-4000-8000-000000000010","source_sequence":10,"recorded_at":"2026-12-07T00:00:10Z","agent":"codex","payload":{"session_id":"s2","hook_event_name":"SessionStart","cwd":"."}}]}'
 EVENT_S2_3='{"schema_version":1,"events":[{"event_id":"20000000-0000-4000-8000-000000000003","source_sequence":3,"recorded_at":"2026-12-07T00:00:03Z","agent":"codex","payload":{"session_id":"s2","hook_event_name":"LateLower","cwd":"."}}]}'
 run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"role\":\"anon\"}',false); set role anon; select public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT_S2_10}'::jsonb)::text;" >/dev/null
 
-# Gate holds; ingest waits, finish runs immediately.
-cat > "$TMP_DIR/gate2.sql" <<'SQL'
-SELECT pg_advisory_lock(99102);
-SELECT pg_sleep(0.5);
-SELECT pg_advisory_unlock(99102);
-SQL
-cat > "$TMP_DIR/finish_first.sql" <<SQL
-SET search_path=public,extensions;
+cat > "$TMP_DIR/finish_hold.sql" <<SQL
+BEGIN;
+SELECT id FROM public.projects WHERE id='$PROJECT'::uuid FOR UPDATE;
+SELECT pg_advisory_xact_lock(16602, 1);
+SELECT pg_sleep(0.4);
+SET LOCAL search_path=public,extensions;
 SELECT set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
-SET ROLE authenticated;
+SET LOCAL ROLE authenticated;
 SELECT public.project_session_review_finish('$PROJECT'::uuid,'$SOURCE'::uuid,'codex','s2',0,1,10)::text;
+COMMIT;
 SQL
 cat > "$TMP_DIR/ingest_delayed.sql" <<SQL
 SET search_path=public,extensions;
-SELECT pg_advisory_lock(99102);
-SELECT pg_advisory_unlock(99102);
 SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
 SET ROLE anon;
 SELECT public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT_S2_3}'::jsonb)::text;
 SQL
-psql_db_no_stop < "$TMP_DIR/gate2.sql" > "$TMP_DIR/gate2.out" 2>&1 & P_GATE2=$!; CHILD_PIDS+=("$P_GATE2")
-sleep 0.1
+psql_db_no_stop < "$TMP_DIR/finish_hold.sql" > "$TMP_DIR/finish_hold.out" 2>&1 & P_FINH=$!; CHILD_PIDS+=("$P_FINH")
+wait_for_advisory_lock 16602 1
 psql_db_no_stop < "$TMP_DIR/ingest_delayed.sql" > "$TMP_DIR/ingest_delayed.out" 2>&1 & P_ING2=$!; CHILD_PIDS+=("$P_ING2")
-psql_db_no_stop < "$TMP_DIR/finish_first.sql" > "$TMP_DIR/finish_first.out" 2>&1 & P_FIN2=$!; CHILD_PIDS+=("$P_FIN2")
-GATE2_S=0; ING2_S=0; FIN2_S=0
-wait "$P_GATE2" || GATE2_S=$?
-wait "$P_FIN2" || FIN2_S=$?
+FINH_S=0; ING2_S=0
+wait "$P_FINH" || FINH_S=$?
 wait "$P_ING2" || ING2_S=$?
 CHILD_PIDS=()
-FIN2_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/finish_first.out" || true) )
+FINH_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/finish_hold.out" || true) )
+FINH_ACK=$( (grep -c '"is_reviewed":[[:space:]]*true' "$TMP_DIR/finish_hold.out" || true) )
 ING2_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/ingest_delayed.out" || true) )
-assert_eq "gate2 exit" "$GATE2_S" "0"
-assert_eq "finish exit (finish-before-ingest)" "$FIN2_S" "0"
-assert_eq "finish no errors (finish-before-ingest)" "$FIN2_ERR" "0"
-assert_eq "ingest exit (delayed)" "$ING2_S" "0"
-assert_eq "ingest no errors (delayed)" "$ING2_ERR" "0"
+ING2_ACK=$( (grep -c '20000000-0000-4000-8000-000000000003' "$TMP_DIR/ingest_delayed.out" || true) )
+assert_eq "finish-hold exit" "$FINH_S" "0"
+assert_eq "finish-hold no errors" "$FINH_ERR" "0"
+assert_eq "finish-hold returned reviewed" "$FINH_ACK" "1"
+assert_eq "ingest-delayed exit" "$ING2_S" "0"
+assert_eq "ingest-delayed no errors" "$ING2_ERR" "0"
+assert_eq "ingest-delayed acknowledged lower-seq event" "$ING2_ACK" "1"
 STATE=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select public.project_session_review_get('$PROJECT'::uuid,'$SOURCE'::uuid,'codex','s2')::text;" | tail -n 1)
 python3 - "$STATE" <<'PY'
 import json,sys
@@ -292,7 +309,6 @@ print('finish_before_ingest_ok')
 PY
 
 echo "== race: concurrent finish/undo same expected version => at most one mutation =="
-# Setup session s3 reviewed at version 1.
 EVENT_S3_1='{"schema_version":1,"events":[{"event_id":"20000000-0000-4000-8000-000000000020","source_sequence":20,"recorded_at":"2026-12-07T00:00:20Z","agent":"codex","payload":{"session_id":"s3","hook_event_name":"SessionStart","cwd":"."}}]}'
 run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"role\":\"anon\"}',false); set role anon; select public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT_S3_1}'::jsonb)::text;" >/dev/null
 run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select public.project_session_review_finish('$PROJECT'::uuid,'$SOURCE'::uuid,'codex','s3',0,1,20)::text;" >/dev/null
@@ -319,13 +335,21 @@ F_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/finish_v1.out" || true) )
 U_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/undo_v1.out" || true) )
 F_STALE=$( (grep -c 'stale review state' "$TMP_DIR/finish_v1.out" || true) )
 U_STALE=$( (grep -c 'stale review state' "$TMP_DIR/undo_v1.out" || true) )
+assert_eq "finish-v1 exit (ON_ERROR_STOP=0)" "$F_S" "0"
+assert_eq "undo-v1 exit (ON_ERROR_STOP=0)" "$U_S" "0"
 # Exactly one succeeds (no errors). The other fails with stale review state.
 OKS=0
 [ "$F_ERR" -eq 0 ] && OKS=$((OKS+1))
 [ "$U_ERR" -eq 0 ] && OKS=$((OKS+1))
 assert_eq "exactly one concurrent mutation succeeds" "$OKS" "1"
-if [ "$F_ERR" -ne 0 ]; then assert_eq "finish stale error present" "$F_STALE" "1"; fi
-if [ "$U_ERR" -ne 0 ]; then assert_eq "undo stale error present" "$U_STALE" "1"; fi
+if [ "$F_ERR" -ne 0 ]; then
+  assert_eq "finish stale error count" "$F_ERR" "1"
+  assert_eq "finish stale error present" "$F_STALE" "1"
+fi
+if [ "$U_ERR" -ne 0 ]; then
+  assert_eq "undo stale error count" "$U_ERR" "1"
+  assert_eq "undo stale error present" "$U_STALE" "1"
+fi
 STATE=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select public.project_session_review_get('$PROJECT'::uuid,'$SOURCE'::uuid,'codex','s3')::text;" | tail -n 1)
 python3 - "$STATE" "$F_ERR" "$U_ERR" <<'PY'
 import json,sys
