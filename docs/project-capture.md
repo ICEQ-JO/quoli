@@ -7,9 +7,10 @@ It is not a claim that hosted capture, cloud delivery, or real-user capture work
 ## What exists
 
 - `server/project-setup.ts` exports `installProjectCapture`, `removeProjectCapture`,
-  `doctorProjectCapture`, `loadProjectPolicy`, `projectPolicyFile`, and a proposed
-  `projectSetupCli(args)` (CLI wiring is owned by the coordinator; `server/cli.ts` is
-  not edited here).
+  `doctorProjectCapture`, `loadProjectPolicy`, `projectPolicyFile`, and
+  `projectSetupCli(args)`. The CLI routes `project setup <repo>`, `project doctor
+  <repo>` and `project remove <repo>` to this module. Grant exchange remains the
+  separate `project link` command.
 - `server/project-hook.mjs` is a standalone Claude Code hook script. It reads a
   per-project policy file, fails closed, then forwards a redacted + sealed event to the
   local Quoli ingest endpoint (`/ingest?agent=claude-code`). It redacts common secret
@@ -76,9 +77,9 @@ paths, hook command, configuration errors, and `eventEvidence`. Evidence is expl
 
 ## Known gaps / not verified
 
-- Not wired into `server/cli.ts` (coordinator-owned). Proposed entry: `projectSetupCli`.
-- `scripts/pack.mjs` does not copy `server/project-hook.mjs` into release; packaging
-  needs a one-line addition outside this worker's ownership before release bundling.
+- The release packer includes and checks `server/project-hook.mjs`; setup/doctor/remove
+  can be exercised from the built package. Source CLI routing has a separate synthetic
+  integration regression in `tests/project-cli.test.ts`.
 - No real Claude Code runtime was exercised; contract was checked against official docs
   (hooks) but live Claude hook delivery is unverified here.
 - No cloud delivery, no grant exchange, no ingest persistence beyond the local sealed

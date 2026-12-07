@@ -25,6 +25,15 @@ import {
 } from "../server/project-setup.ts";
 import { unseal } from "../server/token.ts";
 
+interface TestHook {
+  type?: string;
+  command?: string;
+}
+interface TestHookGroup {
+  matcher?: string;
+  hooks: TestHook[];
+}
+
 function mk(prefix: string) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
@@ -324,47 +333,49 @@ test("install/remove preserves mixed groups and rejects marker-like unrelated co
     writeFileSync(join(root, ".claude", "settings.local.json"), JSON.stringify(settings, null, 2));
     installProjectCapture(root);
     const after = JSON.parse(readFileSync(join(root, ".claude", "settings.local.json"), "utf8"));
-    const stop = after.hooks.Stop as any[];
-    const mixed = stop.find((g: any) => g.matcher === "keep-group");
+    const stop = after.hooks.Stop as TestHookGroup[];
+    const mixed = stop.find((g: TestHookGroup) => g.matcher === "keep-group");
+    assert.ok(mixed);
     assert.equal(mixed.matcher, "keep-group");
-    assert.ok(mixed.hooks.some((h: any) => h.command === "echo keep-me"));
-    assert.ok(mixed.hooks.some((h: any) => h.command === "echo project-hook.mjs"));
-    assert.ok(mixed.hooks.some((h: any) => h.type === "http"));
+    assert.ok(mixed.hooks.some((h: TestHook) => h.command === "echo keep-me"));
+    assert.ok(mixed.hooks.some((h: TestHook) => h.command === "echo project-hook.mjs"));
+    assert.ok(mixed.hooks.some((h: TestHook) => h.type === "http"));
     // owned hook added (separate group) and not confused with substring match
     assert.ok(
-      stop.some((g: any) =>
+      stop.some((g: TestHookGroup) =>
         g.hooks?.some(
-          (h: any) => typeof h.command === "string" && h.command.includes(PROJECT_HOOK_MARK),
+          (h: TestHook) => typeof h.command === "string" && h.command.includes(PROJECT_HOOK_MARK),
         ),
       ),
     );
 
     // unrelated event hook without marker survives
-    const pre = after.hooks.PreToolUse as any[];
+    const pre = after.hooks.PreToolUse as TestHookGroup[];
     assert.ok(
-      pre.some((g: any) =>
-        g.hooks.some((h: any) => h.command === "echo unrelated-marker-like project-hook.mjs"),
+      pre.some((g: TestHookGroup) =>
+        g.hooks.some((h: TestHook) => h.command === "echo unrelated-marker-like project-hook.mjs"),
       ),
     );
 
     removeProjectCapture(root);
     const removed = JSON.parse(readFileSync(join(root, ".claude", "settings.local.json"), "utf8"));
-    const stop2 = removed.hooks.Stop as any[];
-    const mixed2 = stop2.find((g: any) => g.matcher === "keep-group");
-    assert.ok(mixed2.hooks.some((h: any) => h.command === "echo keep-me"));
-    assert.ok(mixed2.hooks.some((h: any) => h.command === "echo project-hook.mjs"));
-    assert.ok(mixed2.hooks.some((h: any) => h.type === "http"));
+    const stop2 = removed.hooks.Stop as TestHookGroup[];
+    const mixed2 = stop2.find((g: TestHookGroup) => g.matcher === "keep-group");
+    assert.ok(mixed2);
+    assert.ok(mixed2.hooks.some((h: TestHook) => h.command === "echo keep-me"));
+    assert.ok(mixed2.hooks.some((h: TestHook) => h.command === "echo project-hook.mjs"));
+    assert.ok(mixed2.hooks.some((h: TestHook) => h.type === "http"));
     assert.ok(
-      !stop2.some((g: any) =>
+      !stop2.some((g: TestHookGroup) =>
         g.hooks?.some(
-          (h: any) => typeof h.command === "string" && h.command.includes(PROJECT_HOOK_MARK),
+          (h: TestHook) => typeof h.command === "string" && h.command.includes(PROJECT_HOOK_MARK),
         ),
       ),
     );
-    const pre2 = removed.hooks.PreToolUse as any[];
+    const pre2 = removed.hooks.PreToolUse as TestHookGroup[];
     assert.ok(
-      pre2.some((g: any) =>
-        g.hooks.some((h: any) => h.command === "echo unrelated-marker-like project-hook.mjs"),
+      pre2.some((g: TestHookGroup) =>
+        g.hooks.some((h: TestHook) => h.command === "echo unrelated-marker-like project-hook.mjs"),
       ),
     );
   } finally {
@@ -590,16 +601,18 @@ test("doctor checks per-event coverage and CLI rejects bad args / non-healthy do
     // duplicate Stop's owned hook into Stop and remove PreToolUse owned hook
     settings.hooks.Stop = [
       ...stopHooks,
-      ...stopHooks.filter((g: any) =>
-        g.hooks?.some((h: any) => String(h.command).includes(PROJECT_HOOK_MARK)),
+      ...stopHooks.filter((g: TestHookGroup) =>
+        g.hooks?.some((h: TestHook) => String(h.command).includes(PROJECT_HOOK_MARK)),
       ),
     ];
-    settings.hooks.PreToolUse = (preHooks as any[])
-      .map((g: any) => ({
+    settings.hooks.PreToolUse = (preHooks as TestHookGroup[])
+      .map((g: TestHookGroup) => ({
         ...g,
-        hooks: (g.hooks ?? []).filter((h: any) => !String(h.command).includes(PROJECT_HOOK_MARK)),
+        hooks: (g.hooks ?? []).filter(
+          (h: TestHook) => !String(h.command).includes(PROJECT_HOOK_MARK),
+        ),
       }))
-      .filter((g: any) => g.hooks.length > 0);
+      .filter((g: TestHookGroup) => g.hooks.length > 0);
     writeFileSync(sFile, JSON.stringify(settings, null, 2));
     const doc = doctorProjectCapture(root);
     assert.ok(doc.errors.some((e) => e.includes("hook coverage is wrong for Stop")));

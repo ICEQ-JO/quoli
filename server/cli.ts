@@ -126,8 +126,12 @@ async function open() {
 }
 
 if (cmd === "project") {
-  const { projectLinkCli } = await import("./project-link.ts");
-  process.exit(await projectLinkCli(rest));
+  if (rest[0] === "link") {
+    const { projectLinkCli } = await import("./project-link.ts");
+    process.exit(await projectLinkCli(rest));
+  }
+  const { projectSetupCli } = await import("./project-setup.ts");
+  process.exit(await projectSetupCli(rest));
 } else if (cmd === "connect") {
   const { connectCli } = await import("./link.ts");
   const next = await connectCli(rest);
@@ -179,6 +183,9 @@ if (cmd === "project") {
   ${Q} stop          stop the background Quoli until the next login
   ${Q} connect       link this computer to your Quoli account (again, with --again)
   ${Q} project link  experimental hosted project grant setup (no capture/upload yet)
+  ${Q} project setup <repo>   install project-only Claude hooks (local preview)
+  ${Q} project doctor <repo>  inspect project hook configuration
+  ${Q} project remove <repo>  remove only the project capture integration
   ${Q} setup         install the agents' hooks without an account
   ${Q} setup --remove   stop recording and take Quoli out of every agent
   ${Q} uninstall     remove Quoli completely, including everything it recorded

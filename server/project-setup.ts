@@ -441,7 +441,7 @@ export async function projectSetupCli(args: string[]): Promise<number> {
     console.log(`Policy: ${out.policyFile}`);
     console.log(`Hook: ${out.settingsFile}`);
     console.log(
-      "Capture is scoped to this checkout only. Start Quoli, then start a new Claude Code session in this repo.",
+      "Hooks are scoped to this checkout only and need an existing local Quoli receiver. Offline buffering and hosted delivery are not enabled yet.",
     );
     return 0;
   } catch (error) {
