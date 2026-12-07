@@ -213,15 +213,39 @@ wait_for_advisory_lock() {
 }
 
 echo "== race: ingest-before-finish (finish blocks on in-flight ingest project lock, stale snapshot rejection) =="
+WAITER_APP="quoli_rvw_finish_waiter_$$"
 cat > "$TMP_DIR/ingest_hold.sql" <<SQL
 BEGIN;
 SELECT id FROM public.projects WHERE id='$PROJECT'::uuid FOR UPDATE;
-SELECT pg_advisory_xact_lock(16601, 1);
-SELECT pg_sleep(0.4);
 SET LOCAL search_path=public,extensions;
 SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
 SET LOCAL ROLE anon;
 SELECT public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT2}'::jsonb)::text;
+RESET ROLE;
+SELECT pg_advisory_xact_lock(16601, 1);
+DO \$\$
+DECLARE
+  v_waiter_pid int;
+  v_self int := pg_backend_pid();
+  v_ok boolean := false;
+  i int;
+BEGIN
+  FOR i IN 1..100 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT pid INTO v_waiter_pid
+    FROM pg_stat_activity
+    WHERE application_name = '$WAITER_APP' AND datname = current_database() AND pid <> v_self
+    LIMIT 1;
+    IF v_waiter_pid IS NOT NULL AND pg_blocking_pids(v_waiter_pid) @> ARRAY[v_self] THEN
+      v_ok := true;
+      EXIT;
+    END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'waiter did not block on holder (waiter_pid=% self=%)', v_waiter_pid, v_self;
+  END IF;
+END \$\$;
 COMMIT;
 SQL
 cat > "$TMP_DIR/finish_stale.sql" <<SQL
@@ -232,7 +256,8 @@ SELECT public.project_session_review_finish('$PROJECT'::uuid,'$SOURCE'::uuid,'co
 SQL
 psql_db_no_stop < "$TMP_DIR/ingest_hold.sql" > "$TMP_DIR/ingest_hold.out" 2>&1 & P_ING=$!; CHILD_PIDS+=("$P_ING")
 wait_for_advisory_lock 16601 1
-psql_db_no_stop < "$TMP_DIR/finish_stale.sql" > "$TMP_DIR/finish_stale.out" 2>&1 & P_FIN=$!; CHILD_PIDS+=("$P_FIN")
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -e "PGAPPNAME=$WAITER_APP" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$TMP_DIR/finish_stale.sql" > "$TMP_DIR/finish_stale.out" 2>&1 & P_FIN=$!; CHILD_PIDS+=("$P_FIN")
 ING_S=0; FIN_S=0
 wait "$P_ING" || ING_S=$?
 wait "$P_FIN" || FIN_S=$?
@@ -263,15 +288,39 @@ EVENT_S2_10='{"schema_version":1,"events":[{"event_id":"20000000-0000-4000-8000-
 EVENT_S2_3='{"schema_version":1,"events":[{"event_id":"20000000-0000-4000-8000-000000000003","source_sequence":3,"recorded_at":"2026-12-07T00:00:03Z","agent":"codex","payload":{"session_id":"s2","hook_event_name":"LateLower","cwd":"."}}]}'
 run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"role\":\"anon\"}',false); set role anon; select public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT_S2_10}'::jsonb)::text;" >/dev/null
 
+WAITER_APP2="quoli_rvw_ingest_waiter_$$"
 cat > "$TMP_DIR/finish_hold.sql" <<SQL
 BEGIN;
 SELECT id FROM public.projects WHERE id='$PROJECT'::uuid FOR UPDATE;
-SELECT pg_advisory_xact_lock(16602, 1);
-SELECT pg_sleep(0.4);
 SET LOCAL search_path=public,extensions;
 SELECT set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
 SET LOCAL ROLE authenticated;
 SELECT public.project_session_review_finish('$PROJECT'::uuid,'$SOURCE'::uuid,'codex','s2',0,1,10)::text;
+RESET ROLE;
+SELECT pg_advisory_xact_lock(16602, 1);
+DO \$\$
+DECLARE
+  v_waiter_pid int;
+  v_self int := pg_backend_pid();
+  v_ok boolean := false;
+  i int;
+BEGIN
+  FOR i IN 1..100 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT pid INTO v_waiter_pid
+    FROM pg_stat_activity
+    WHERE application_name = '$WAITER_APP2' AND datname = current_database() AND pid <> v_self
+    LIMIT 1;
+    IF v_waiter_pid IS NOT NULL AND pg_blocking_pids(v_waiter_pid) @> ARRAY[v_self] THEN
+      v_ok := true;
+      EXIT;
+    END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'waiter did not block on holder (waiter_pid=% self=%)', v_waiter_pid, v_self;
+  END IF;
+END \$\$;
 COMMIT;
 SQL
 cat > "$TMP_DIR/ingest_delayed.sql" <<SQL
@@ -282,7 +331,8 @@ SELECT public.project_ingest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','${EVENT_S
 SQL
 psql_db_no_stop < "$TMP_DIR/finish_hold.sql" > "$TMP_DIR/finish_hold.out" 2>&1 & P_FINH=$!; CHILD_PIDS+=("$P_FINH")
 wait_for_advisory_lock 16602 1
-psql_db_no_stop < "$TMP_DIR/ingest_delayed.sql" > "$TMP_DIR/ingest_delayed.out" 2>&1 & P_ING2=$!; CHILD_PIDS+=("$P_ING2")
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -e "PGAPPNAME=$WAITER_APP2" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$TMP_DIR/ingest_delayed.sql" > "$TMP_DIR/ingest_delayed.out" 2>&1 & P_ING2=$!; CHILD_PIDS+=("$P_ING2")
 FINH_S=0; ING2_S=0
 wait "$P_FINH" || FINH_S=$?
 wait "$P_ING2" || ING2_S=$?
@@ -333,6 +383,9 @@ wait "$P_U" || U_S=$?
 CHILD_PIDS=()
 F_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/finish_v1.out" || true) )
 U_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/undo_v1.out" || true) )
+F_STALE=$( (grep -c 'stale review state' "$TMP_DIR/undo_v1.out" || true) )
+U_STALE=$( (grep -c 'stale review state' "$TMP_DIR/undo_v1.out" || true) )
+# note F_STALE/U_STALE used below carefully
 F_STALE=$( (grep -c 'stale review state' "$TMP_DIR/finish_v1.out" || true) )
 U_STALE=$( (grep -c 'stale review state' "$TMP_DIR/undo_v1.out" || true) )
 assert_eq "finish-v1 exit (ON_ERROR_STOP=0)" "$F_S" "0"
@@ -355,7 +408,6 @@ python3 - "$STATE" "$F_ERR" "$U_ERR" <<'PY'
 import json,sys
 o=json.loads(sys.argv[1]); f_err=int(sys.argv[2]); u_err=int(sys.argv[3])
 assert o['state_version']==2, o
-# if finish won (no error), still reviewed; if undo won, not reviewed
 if f_err==0:
     assert o['is_reviewed'] is True
 else:

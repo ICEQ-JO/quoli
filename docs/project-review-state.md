@@ -116,14 +116,15 @@ state version for an existing row; missing row => `review state not found`.
 DB in the configured container (default `quoli-saas-review-db`), applies grant +
 ingest + read + review migrations, runs pgTAP, runs canary failure checks
 (missing-finish, SQL error, and no-ERROR nonzero child failure), and exercises
-real bounded two-session races with project-row lock/transaction barriers
-(ingest tx holds project row lock + advisory barrier, finish started after
-barrier proves blocked then returns stale-evidence revision after commit;
-finish tx holds project row lock + advisory barrier, ingest started after
-barrier proves blocked then commit invalidates read on next get) plus
-concurrent finish/undo same expected version (one winner, one stale-review-state
-error). Every child process exit is asserted; expected SQL-error sessions use
-`ON_ERROR_STOP=0` and must exit 0 with the exact expected error. It validates
+real bounded two-session races with project-row lock/transaction barriers:
+the holder tx takes the project row lock, executes ingest/finish, exposes an
+advisory ready marker, then waits (bounded DO loop, pg_stat_clear_snapshot)
+until `pg_blocking_pids(waiter_pid)` contains the holder backend pid for the
+named waiter application; the shell starts the waiter only after the ready
+marker, and the holder commits only after observing that block (missing
+lock/blocking times out and fails). Every child process exit is asserted;
+expected SQL-error sessions use `ON_ERROR_STOP=0` and must exit 0 with the
+exact expected error. It validates
 `QUOLI_TEST_DB` (`quoli_project_test_[a-z0-9_]+`, <= 63 chars) before any
 Docker/SQL mutation, uses process/statement/lock timeouts on every psql call,
 fails on any pgTAP/SQL/harness mismatch, and drops only the disposable DB it
