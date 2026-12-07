@@ -1,5 +1,16 @@
 # Architecture
 
+## Proposed project-first onboarding and hosted service (#134)
+
+The owner requested research into project-only agent-assisted activation and an
+open-source plus SaaS model. The [proposal](project-first-saas-plan.md) and
+[primary-source research](research/project-first-saas.md) compare local, native
+telemetry and outbound hosted ingestion paths. They describe future choices, not
+delivered capabilities or permission to upload existing evidence. Owner clarification
+sets the target as a complete cloud project record and all Quoli functionality,
+with project-scoped collection and a self-hostable open-source service. Current startup,
+capture, local pairing and opt-in summary sync below remain the shipped behavior.
+
 ## Production V2 workflow (#119–#122)
 
 V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.
