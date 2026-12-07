@@ -1,6 +1,6 @@
-# Project gateway check (Phase 1.5/3/5, #160, #170)
+# Project gateway check (Phase 1.5/3/5 + Phase 2/5 manifest publish, #160, #170, #182)
 
-Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, and owner session-read/review-state RPCs, through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
+Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, owner session-read/review-state RPCs, and packaged `project context publish` manifest metadata flow through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
 
 ## What it covers
 
@@ -14,17 +14,23 @@ Reproducible disposable-local check that exercises the packaged project connecti
   - `supabase/migrations/20261207110000_project_evidence_read.sql`
   - `supabase/migrations/20261207120000_project_sessions.sql` (inside `psql --single-transaction`; the migration's first `LOCK TABLE public.project_events IN SHARE ROW EXCLUSIVE MODE` fails outside an explicit transaction by design)
   - `supabase/migrations/20261207130000_project_review_state.sql`
+  - `supabase/migrations/20261207140000_project_context_manifest.sql`
 - through real gateway HTTP (PostgREST RPC): owner `project_create` + `project_setup_start` succeed; foreign owner and anon owner-RPC calls are denied;
 - runs the actual copied release `project link` CLI against the loopback gateway with an explicit `QUOLI_PROJECT_SERVICE_URL` and synthetic public `apikey`; replay of the one-use setup code is rejected by the gateway;
 - installs `project setup --delivery` with the actual copied CLI in an isolated synthetic Git checkout/HOME/QUOLI_HOME;
 - pauses only the owned gateway container, invokes the real generated hook command with a synthetic Claude hook payload, verifies a queued stable UUID and redacted payload with fixed `claude-code` source;
 - brings the owned gateway back online, runs actual `project flush`, verifies the acknowledged batch clears the queue and the corresponding SQL row exists exactly once with the same stable UUID;
 - replays the identical batch through HTTP and verifies idempotent acknowledgement with no duplicate row;
+- runs packaged `project context publish <repo>` through the real gateway against a synthetic dirty/untracked checkout: `.env.local` and `id_rsa` are present locally but omitted by sensitive-name handling before manifest persistence/upload; first publish commits at the gateway but the proxy drops the downstream HTTP response, so the packaged CLI reports pending/failure; SQL shows one committed `inventory_ready` revision; the retained pending row keeps the same sequence/time/manifest; after the persisted backoff window a public packaged retry acknowledges the same sequence/digest and no second revision is created;
+- verifies owner HTTP `project_context_read_manifest` returns expected source/revision/inventory_ready status and server digest; denies foreign owner (500/P0002), anon read RPC (401/42501), and anon/authenticated direct `project_context_revisions` table reads (401/403 + 42501/PGRST301);
 - revokes the source as owner via gateway HTTP, verifies a new local admission is retained and direct ingest/flush fail with authorization block (no leaked credentials);
+- attempts packaged `project context publish` after revoke and asserts nonzero/auth failure with pending retained and no new context revision;
 - verifies owner HTTP reads after packaged admission/flush: `project_read_events`, `project_list_sessions`, and `project_read_session_events` return exact namespaced identity and recorded/received/stored-redacted evidence for the revoked source's session (revoked history stays readable);
 - denies foreign owner and anonymous callers for read/review RPCs and direct table access with asserted HTTP status + SQLSTATE (`project not found`/`P0002` for foreign owner, `401`/`42501` for anon RPCs, `401`/`42501` for anon direct table reads, `403`/`42501` for authenticated direct table reads);
-- exercises a real HTTP review-state roundtrip (`get` -> `finish` -> `get` -> stale `finish` -> `undo` -> `finish`) and asserts version/revision contracts, stale-state rejection (`40001`), new accepted evidence invalidation, and idempotent replay not dirtying review;
+- exercises a real HTTP review-state roundtrip (`get` -> `finish` -> `get` -> stale `finish` -> `undo` -> `finish`) and asserts version/revision contracts, stale-state rejection (409/PT409), new accepted evidence invalidation, and idempotent replay not dirtying review;
 - exercises bounded cursor traversal with synthetic HTTP fixtures: session list (`p_limit=1`, two sessions, two pages + terminal null cursor) and session events (`p_limit=2`, three events, two pages + terminal null cursor), asserting exact IDs/counts/cursors.
+
+All checks use synthetic files/IDs only. The harness asserts no `qp_`/`qc_`/JWT values in outputs and avoids comparing/printing whole credential-bearing bodies in assertion failures.
 
 The script refuses unsafe resource-name overrides, never touches existing DB/container state, never reads existing user data or real captured history, executes only synthetic canaries, and cleans up only resources it created (on success/failure/signals). No `docker prune`.
 
@@ -44,29 +50,36 @@ node scripts/check-project-gateway.mjs
 
 Exit code is nonzero on missing prerequisites, unexpected HTTP/SQL/ack/persistence results, or cleanup/resource failures.
 
-## Exact results (this run)
+## Exact results (local synthetic run)
 
 Run: 2026-12-08 (Linux, Node v24.16.0, Docker 29.9.2). Commands run with `/home/iceq/.nvm/versions/node/v24.16.0/bin/node` on `PATH`.
 
-Dependency: cherry-picked `0ad1b2f` (`fix: return PT409 for deterministic review conflicts (#174)`) from `origin/ICEQ-JO/saas-review-conflicts` (review SQL/test/doc contract only; not edited by this worker).
+This #182 verification run is on branch `ICEQ-JO/saas-context-gateway` (from `origin/ICEQ-JO/saas-context-client-reviewed`). Earlier dependency-cherry-pick history noted in prior logs (`0ad1b2f` from `origin/ICEQ-JO/saas-review-conflicts`, review SQL/test/doc contract only) is not a change made by this run.
 
 Commands:
 
 ```sh
 pnpm pack:release
-node scripts/check-project-gateway.mjs
-QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs
+/home/iceq/.nvm/versions/node/v24.16.0/bin/node --check scripts/check-project-gateway.mjs
+npx biome check scripts/check-project-gateway.mjs docs/project-gateway-check.md
+/home/iceq/.nvm/versions/node/v24.16.0/bin/node scripts/check-project-gateway.mjs
+QUOLI_GWCHECK_FAIL_AFTER=start-postgres /home/iceq/.nvm/versions/node/v24.16.0/bin/node scripts/check-project-gateway.mjs
 ```
 
-Observed (nonsecret):
+Observed (nonsecret, this run):
 
+- `node --check scripts/check-project-gateway.mjs` exited 0.
+- `npx biome check scripts/check-project-gateway.mjs docs/project-gateway-check.md` exited 0.
 - `pnpm pack:release` exited 0 (release built).
-- Full harness exited 0 and printed cleanup verified.
-- `QUOLI_GWCHECK_FAIL_AFTER=start-postgres node scripts/check-project-gateway.mjs` exited nonzero (`deliberate fail-after:start-postgres`), no cleanup error/leftover lines, and no `quoli.gwcheck.run` Docker resources remained.
+- Full harness exited 0 and printed cleanup verified (`gateway-check: cleanup verified (owned resources removed)`).
+- Coordinator rerun initially hit a transient SQLite lock while inspecting the detached offline flush. The read-only inspection now uses a 500ms busy timeout and retries only SQLITE_BUSY/SQLITE_LOCKED within the existing 25s deadline, always closing its connection. The coordinator rerun passed the entire gateway matrix and cleanup. Error diagnostics retain the original failing phase.
+- `QUOLI_GWCHECK_FAIL_AFTER=start-postgres ... node scripts/check-project-gateway.mjs` exited 1 with `deliberate fail-after:start-postgres`; no `quoli.gwcheck.run` Docker containers/networks remained after the run.
 - Gateway ready on loopback proxy; unsafe-override/canary self-tests passed.
 - Owner create/start over HTTP; foreign/anon owner RPC denials (500/P0002, 401/42501); copied-release `project link`; replay rejected (500/P0002); copied-release `project setup --delivery`.
 - Paused-gateway hook capture; queued redacted event (stable UUID, seq 1, `claude-code`); manual flush ack/clear; SQL row present once; idempotent HTTP replay.
-- Revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1.
+- Packaged `project context publish` (synthetic dirty/untracked checkout, `.env.local`/`id_rsa` present locally): first publish committed manifest at gateway but lost downstream HTTP response; CLI reported pending/failure; SQL showed one committed `inventory_ready` revision; pending row retained same sequence/time/manifest; retry waited for persisted `retry_at` (finite, within bounded cap) and observed one upstream HTTP ACK with `duplicate=true`, same revision/digest/sequence; no second SQL revision.
+- Owner `project_context_read_manifest` returned expected source/revision/inventory_ready status and server digest. Manifest denials asserted: foreign 500/P0002, anon RPC 401/42501, anon direct table 401/42501, authenticated direct table 403/42501.
+- Revoke + retained queue; revoked direct ingest denied (403/28000) and flush blocked (authorization) with row count still 1. Packaged context publish after revoke failed nonzero/auth-blocked with pending retained and no new context revision.
 - Owner `project_read_events`/`project_list_sessions`/`project_read_session_events` returned exact namespaced identity and recorded/received/stored-redacted evidence after packaged admission/flush, including revoked-source history.
 - Foreign/anon read+review RPCs denied with exact status/SQLSTATE (500/P0002, 401/42501). Direct table reads denied (anon 401/42501, authenticated 403/42501).
 - Session-list cursor traversal (limit 1, 2 sessions) and session-event cursor traversal (limit 2, 3 events) passed with exact IDs/counts/cursors and terminal null cursors.

@@ -522,6 +522,12 @@ the additional two-process lease test, 33 targeted tests (capture/delivery rerun
 after final edits), typecheck, build,
 and a copied-package lost-response/retry smoke. This is inventory_ready metadata
 only: source-byte admission and hosted Code/Routes/Database parity remain open.
+Phase 2/5 [#182](https://github.com/ICEQ-JO/quoli/issues/182) additionally verifies
+the copied-release inventory publisher through local PostgREST and the actual
+manifest SQL migration: lost-response retry returns a duplicate acknowledgement,
+owner reads and permission denials match the contract, and revoked publication
+retains pending metadata without creating a revision. This uses disposable
+synthetic auth and data; managed Supabase Auth/deployment remain unverified.
 
 ## Public domain migration — Phase 1.5 #132
 
