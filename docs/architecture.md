@@ -1,5 +1,16 @@
 # Architecture
 
+## Hosted project foundation (#136)
+
+The owner approved the complete project SaaS implementation on 2026-12-07.
+[Implementation tracking and connection contract](saas-implementation.md) separate
+shipped increments from remaining scope. The experimental `quoli project link`
+command validates a project-bound setup exchange and privately saves a new source
+credential. It neither changes legacy local/summary behavior nor enables capture
+or upload. Production requires the separate hosted grant migration (#138),
+onboarding (#139) and durable ingest (#140). No private history is read/backfilled.
+Full hosted lens parity remains a release gate; this is not a finished SaaS.
+
 ## Production V2 workflow (#119–#122)
 
 V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.

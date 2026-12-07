@@ -79,6 +79,13 @@ agents, and students and instructors are an intended audience alongside professi
 
 ## Principles
 
+Owner direction, 2026-12-07: build the complete hosted project service with one
+agent-led project connection flow, plus the same complete self-hostable OSS
+service. Cloud connections explicitly authorize full supported project storage;
+legacy local histories and summary grants are not silently migrated. The local
+defaults below describe the existing product during transition. Implementation
+and parity gates are tracked in [the SaaS implementation plan](saas-implementation.md).
+
 - **Glanceable first, exact on demand.** The map tells the story in two seconds; the inspector shows the exact diff, input and output.
 - **Local by default.** Evidence never leaves the machine unless the user explicitly turns on sync.
 - **Honest.** Recorded vs inferred is always visible. Gaps are shown, not hidden.

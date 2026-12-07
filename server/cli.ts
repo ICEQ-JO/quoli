@@ -6,6 +6,7 @@
  *   quoli stop          stop the background Quoli until the next login
  *   quoli demo          start with the synthetic demo project, in this terminal
  *   quoli connect       choose what to record + link this computer to a Quoli account + start
+ *   quoli project link  experimental project grant exchange; no capture/upload yet
  *   quoli setup [...]   install the agents' hooks without an account (see setup.ts)
  *   quoli --version
  * Keep this file free of static imports: it must run on old Node to say that Node is too old.
@@ -124,7 +125,10 @@ async function open() {
   await import("./main.ts");
 }
 
-if (cmd === "connect") {
+if (cmd === "project") {
+  const { projectLinkCli } = await import("./project-link.ts");
+  process.exit(await projectLinkCli(rest));
+} else if (cmd === "connect") {
   const { connectCli } = await import("./link.ts");
   const next = await connectCli(rest);
   if (next !== "start") process.exit(next);
@@ -174,6 +178,7 @@ if (cmd === "connect") {
   ${Q} open          open the app in your browser, connected to this computer's Quoli
   ${Q} stop          stop the background Quoli until the next login
   ${Q} connect       link this computer to your Quoli account (again, with --again)
+  ${Q} project link  experimental hosted project grant setup (no capture/upload yet)
   ${Q} setup         install the agents' hooks without an account
   ${Q} setup --remove   stop recording and take Quoli out of every agent
   ${Q} uninstall     remove Quoli completely, including everything it recorded

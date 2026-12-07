@@ -1,0 +1,76 @@
+# Full hosted Quoli implementation
+
+Owner approved implementation on 2026-12-07, including agent-led project setup
+inspired by Cortad. Research: [#134](https://github.com/ICEQ-JO/quoli/issues/134)
+and [PR #135](https://github.com/ICEQ-JO/quoli/pull/135). The full supported project
+record, all lenses, analytics and user state belong in the service. The same
+complete service remains MIT and self-hostable. This page tracks implementation;
+it does not declare the proposed SaaS shipped.
+
+| Issue | Increment | State |
+| --- | --- | --- |
+| [#136](https://github.com/ICEQ-JO/quoli/issues/136) | Connection client and contracts | In progress |
+| [#137](https://github.com/ICEQ-JO/quoli/issues/137) | Deterministic project-only capture setup | Assigned next |
+| [#138](https://github.com/ICEQ-JO/quoli/issues/138) | Hosted projects and scoped grants | Assigned next |
+| [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | Depends on setup/grants |
+| [#140](https://github.com/ICEQ-JO/quoli/issues/140) | Durable ingest and offline outbox | Depends on setup/grants |
+| [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
+| [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
+| [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
+| [#144](https://github.com/ICEQ-JO/quoli/issues/144) | Analytics and durable user state | Depends on review/lenses |
+| [#145](https://github.com/ICEQ-JO/quoli/issues/145) | Agent profiles and source lifecycle | Depends on capture/ingest/context |
+| [#146](https://github.com/ICEQ-JO/quoli/issues/146) | Explicit legacy migration | Depends on parity/lifecycle |
+| [#147](https://github.com/ICEQ-JO/quoli/issues/147) | Complete self-host deployment/restore | Depends on parity/migration |
+| [#148](https://github.com/ICEQ-JO/quoli/issues/148) | Human pilot and measured costs | Depends on complete service |
+
+Split an increment further if implementation exceeds M. #137 also records the
+bounded capture feasibility findings from plan A. Full product rollout requires
+all-lens offline-source acceptance; a first hosted timeline is a preview. Human
+pilot recruitment, infrastructure credentials and deployment configuration remain
+external gates. No merge or production migration is authorized by implementation.
+
+## Connection contract v1 (#136 / #138)
+
+The experimental CLI entry is `quoli project link <project-id> <setup-code>
+--accept-project-storage`, run at the selected repository's top level. The flag
+authorizes ongoing storage of the project's supported evidence/context; this
+initial command exchanges and saves a grant only. It does not install capture,
+send historical evidence, start a service or turn on legacy summary sync.
+
+Destination is `QUOLI_PROJECT_SERVICE_URL` plus `QUOLI_PROJECT_PUBLISHABLE_KEY`,
+defaulting to the existing public Supabase configuration. The server RPC migration
+is separate; the production service is not assumed to support it yet. HTTPS is
+required except explicit loopback HTTP development. No cross-origin redirect is
+followed with the setup code. Self-host endpoints use the same RPC contract.
+
+`POST /rest/v1/rpc/project_exchange` accepts:
+
+```json
+{ "p_project_id": "<uuid>", "p_code": "qc_<48 lowercase hex>", "p_consent": "full-project-v1" }
+```
+
+It returns one JSON object:
+
+```json
+{ "project_id": "<uuid>", "source_id": "<uuid>", "project_name": "<1–120 characters>", "credential": "qp_<64 lowercase hex>" }
+```
+
+The service must atomically consume an unexpired code bound to the requested
+project and issue a source-scoped write credential, persisting only hashes of
+codes/credentials. Replay, expired/revoked code, wrong project and missing consent
+fail. A lost successful response requires a fresh code and owner revocation of the
+orphan grant; do not silently retry a one-time exchange. Local storage failure can
+also orphan a grant and must be reported as a failed setup.
+
+Bindings are versioned files in `QUOLI_HOME/project-connections`, named by SHA-256
+of the validated canonical repository root, with owner-only file permissions.
+They contain the credential; neither credentials nor setup codes go in stdout,
+Git config or product analytics. Setup codes are not retained. Hard-link admission
+prevents concurrent setup from overwriting a binding. Missing/malformed bindings
+return no authorization; they cannot fall back to old team-sync credentials.
+Windows file modes depend on OS ACLs; validate platform permissions before rollout.
+
+The local CLI is intended to be invoked by a future hosted project instruction;
+setup codes are bearer secrets and shell/session history may retain CLI arguments.
+The onboarding work must disclose this and avoid logging connection prompts. No
+capture or project-ready claim follows from a successful exchange.
