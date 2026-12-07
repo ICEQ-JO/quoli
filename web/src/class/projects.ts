@@ -29,6 +29,7 @@ export type ProjectStatus = {
 };
 
 export type SetupCode = { code: string; expires_at: string };
+export type CreatedProject = { project_id: string; name: string; created_at: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CODE = /^qc_[0-9a-f]{48}$/;
@@ -53,6 +54,13 @@ function isName(value: unknown): value is string {
 
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+export function parseCreatedProject(value: unknown): CreatedProject | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (!isUuid(v.project_id) || !isName(v.name) || !isIsoDate(v.created_at)) return null;
+  return { project_id: v.project_id, name: v.name, created_at: v.created_at };
 }
 
 export function parseProjectRow(value: unknown): ProjectRow | null {

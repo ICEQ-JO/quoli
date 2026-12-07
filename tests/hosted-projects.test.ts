@@ -5,6 +5,7 @@ import {
   expiryLabel,
   isExpired,
   packageUrlProblem,
+  parseCreatedProject,
   parseProjectRows,
   parseProjectStatus,
   parseSetupCode,
@@ -112,6 +113,22 @@ test("setup code parsing and expiry are strict", () => {
   assert.equal(isExpired(new Date(Date.now() + 120_000).toISOString(), Date.now()), false);
   assert.match(expiryLabel(new Date(Date.now() + 120_000).toISOString(), Date.now()), /Expires in/);
   assert.equal(expiryLabel(new Date(Date.now() - 1000).toISOString(), Date.now()), "Expired");
+});
+
+test("project create parsing accepts the real RPC shape without inventing counts", () => {
+  const created = {
+    project_id: projectId,
+    name: "demo",
+    consent: "full-project-v1",
+    created_at: "2026-01-01T00:00:00Z",
+  };
+  assert.deepEqual(parseCreatedProject(created), {
+    project_id: projectId,
+    name: "demo",
+    created_at: "2026-01-01T00:00:00Z",
+  });
+  assert.equal(parseCreatedProject({ ...created, project_id: "bad" }), null);
+  assert.equal(parseCreatedProject({ project_id: projectId, name: "demo" }), null);
 });
 
 test("project and source status parsing ignore malformed rows and keep truthful states", () => {

@@ -10,7 +10,7 @@ import {
   type ProjectRow,
   type ProjectStatus,
   packageUrlProblem,
-  parseProjectRow,
+  parseCreatedProject,
   parseProjectRows,
   parseProjectStatus,
   parseSetupCode,
@@ -81,18 +81,30 @@ export function HostedProjects({ client }: Props) {
   const [status, setStatus] = useState<ProjectStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const req = useRef(0);
+  const statusReq = useRef(0);
+  const selEpoch = useRef(0);
+  const mounted = useRef(true);
   const selectedRef = useRef<string | null>(selectedId);
   selectedRef.current = selectedId;
+
+  useEffect(() => {
+    return () => {
+      mounted.current = false;
+      selEpoch.current += 1;
+    };
+  }, []);
 
   const packageProblem = packageUrlProblem(PACKAGE_URL);
   const serviceProblem = serviceUrlProblem(SERVICE_URL) ?? publishableKeyProblem(SERVICE_KEY);
 
   const select = useCallback((id: string | null, mode: "push" | "replace" = "push") => {
+    selEpoch.current += 1;
     setSelectedId(id);
     setCode(null);
     setStatus(null);
     setStatusError(null);
     setActionError(null);
+    setBusy(null);
     const next = withProjectId(new URL(location.href), id);
     const url = next.pathname + next.search + next.hash;
     if (mode === "replace") history.replaceState(null, "", url);
@@ -101,11 +113,13 @@ export function HostedProjects({ client }: Props) {
 
   useEffect(() => {
     const onPop = () => {
+      selEpoch.current += 1;
       setSelectedId(readProjectId(location.search));
       setCode(null);
       setStatus(null);
       setStatusError(null);
       setActionError(null);
+      setBusy(null);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -116,14 +130,12 @@ export function HostedProjects({ client }: Props) {
     setLoading(true);
     setListError(null);
     const { data, error } = await client.rpc("project_list");
-    if (id !== req.current) return;
+    if (!mounted.current || id !== req.current) return;
     if (error) {
       setListError(formatError(error));
       setProjects(null);
     } else {
-      const rows = parseProjectRows(data);
-      setProjects(rows);
-      // if URL points to unknown project, keep selection but show not-found state
+      setProjects(parseProjectRows(data));
     }
     setLoading(false);
   }, [client]);
@@ -142,14 +154,28 @@ export function HostedProjects({ client }: Props) {
 
   const loadStatus = useCallback(
     async (projectId: string) => {
+      const id = ++statusReq.current;
+      const epoch = selEpoch.current;
       const { data, error } = await client.rpc("project_status", { p_project_id: projectId });
-      if (selectedRef.current !== projectId) return;
+      if (
+        !mounted.current ||
+        id !== statusReq.current ||
+        epoch !== selEpoch.current ||
+        selectedRef.current !== projectId
+      )
+        return;
       if (error) {
         setStatusError(formatError(error));
         return;
       }
       const parsed = parseProjectStatus(data);
-      if (selectedRef.current !== projectId) return;
+      if (
+        !mounted.current ||
+        id !== statusReq.current ||
+        epoch !== selEpoch.current ||
+        selectedRef.current !== projectId
+      )
+        return;
       if (!parsed || parsed.project_id !== projectId) {
         setStatusError("The project service returned an unexpected response.");
         return;
@@ -198,23 +224,25 @@ export function HostedProjects({ client }: Props) {
 
   const createProject = async () => {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || busy) return;
     if (!accepted) {
       setActionError("Confirm the storage disclosure before creating a project.");
       return;
     }
+    const epoch = selEpoch.current;
     setBusy("create");
     setActionError(null);
     const { data, error } = await client.rpc("project_create", {
       p_name: trimmed,
       p_consent: PROJECT_CONSENT,
     });
+    if (!mounted.current || epoch !== selEpoch.current) return;
     if (error) {
       setActionError(formatError(error));
       setBusy(null);
       return;
     }
-    const row = parseProjectRow(Array.isArray(data) ? data[0] : data);
+    const row = parseCreatedProject(Array.isArray(data) ? data[0] : data);
     if (!row) {
       setActionError("The project service returned an unexpected response.");
       setBusy(null);
@@ -222,12 +250,13 @@ export function HostedProjects({ client }: Props) {
     }
     setName("");
     await loadProjects();
+    if (!mounted.current || epoch !== selEpoch.current) return;
     select(row.project_id);
-    setBusy(null);
   };
 
   const mintCode = async () => {
-    if (!selectedId) return;
+    const projectId = selectedRef.current;
+    if (!projectId || busy) return;
     if (!accepted) {
       setActionError("Confirm the storage disclosure before minting a setup code.");
       return;
@@ -240,12 +269,14 @@ export function HostedProjects({ client }: Props) {
       setActionError(serviceProblem);
       return;
     }
+    const epoch = selEpoch.current;
     setBusy("mint");
     setActionError(null);
     const { data, error } = await client.rpc("project_setup_start", {
-      p_project_id: selectedId,
+      p_project_id: projectId,
       p_consent: PROJECT_CONSENT,
     });
+    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
     if (error) {
       setActionError(formatError(error));
       setBusy(null);
@@ -263,10 +294,13 @@ export function HostedProjects({ client }: Props) {
   };
 
   const cancelCodes = async () => {
-    if (!selectedId) return;
+    const projectId = selectedRef.current;
+    if (!projectId || busy) return;
+    const epoch = selEpoch.current;
     setBusy("cancel");
     setActionError(null);
-    const { error } = await client.rpc("project_setup_cancel", { p_project_id: selectedId });
+    const { error } = await client.rpc("project_setup_cancel", { p_project_id: projectId });
+    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
     if (error) {
       setActionError(formatError(error));
       setBusy(null);
@@ -277,13 +311,16 @@ export function HostedProjects({ client }: Props) {
   };
 
   const revoke = async (sourceId: string) => {
-    if (!selectedId) return;
+    const projectId = selectedRef.current;
+    if (!projectId || busy) return;
+    const epoch = selEpoch.current;
     setBusy(`revoke:${sourceId}`);
     setActionError(null);
     const { data, error } = await client.rpc("project_source_revoke", {
-      p_project_id: selectedId,
+      p_project_id: projectId,
       p_source_id: sourceId,
     });
+    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
     if (error) {
       setActionError(formatError(error));
       setBusy(null);
@@ -294,9 +331,11 @@ export function HostedProjects({ client }: Props) {
       setBusy(null);
       return;
     }
-    setCode(null); // a revoked source may be the one that used a code; clear stale prompt
-    await loadStatus(selectedId);
+    setCode(null); // a revoked source may have used a visible code; clear stale prompt
+    await loadStatus(projectId);
+    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
     await loadProjects();
+    if (!mounted.current || epoch !== selEpoch.current || selectedRef.current !== projectId) return;
     setBusy(null);
   };
 
@@ -306,7 +345,7 @@ export function HostedProjects({ client }: Props) {
         <div>
           <h2 id="projects-h">Projects</h2>
           <p className="faint">
-            Connect a Git checkout to a hosted Quoli project. Preview: this saves a project grant
+            Connect a Git checkout to a hosted Quoli project. This preview saves a project grant
             only.
           </p>
         </div>
@@ -533,7 +572,7 @@ export function HostedProjects({ client }: Props) {
                           </p>
                           <p className="faint">
                             {s.state === "connected"
-                              ? "A project grant was exchanged. Capture and delivery are not confirmed by this status."
+                              ? "A project grant was exchanged. Capture and evidence delivery are not confirmed by this status."
                               : `Revoked ${s.revoked_at ? ago(s.revoked_at) : ""}.`}
                             {s.last_seen_at
                               ? ` Last seen ${ago(s.last_seen_at)}.`
@@ -544,7 +583,7 @@ export function HostedProjects({ client }: Props) {
                           <button
                             type="button"
                             className="btn"
-                            disabled={busy === `revoke:${s.source_id}`}
+                            disabled={!!busy}
                             onClick={() => void revoke(s.source_id)}
                           >
                             {busy === `revoke:${s.source_id}` ? "Revoking…" : "Revoke"}
