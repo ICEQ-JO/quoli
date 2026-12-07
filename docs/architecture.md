@@ -503,8 +503,6 @@ serialize on the project row in ingest's lock order. Coordinator validation pass
 This records a human review decision, never feature correctness. Browser wiring,
 per-file marks and Supabase gateway validation remain open.
 
-## Public domain migration — Phase 1.5 #132
-
 Phase 2/5 [#177](https://github.com/ICEQ-JO/quoli/issues/177) adds private
 [project inventory metadata](project-context-contract.md), scoped to a source and
 captured revision. Publication uses the existing revocable source credential;
@@ -515,6 +513,8 @@ move latest backward. Coordinator validation passed 75 SQL assertions and four
 observed-blocking duplicate/conflict/revoke/quota races with prior project
 migrations installed. This is inventory_ready metadata only: capture client,
 source-byte admission and hosted Code/Routes/Database parity remain open.
+
+## Public domain migration — Phase 1.5 #132
 
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads
 and `/app/` accounts); `app.quoli.cc` hosts the isolated local-connected app.
