@@ -416,3 +416,73 @@ test("stage/flush reject manifests with extra fields or secret-shaped metadata",
     f.cleanup();
   }
 });
+
+test("public publish accepts sensitive-name omissions but never persists bytes", async () => {
+  const f = await fixture();
+  try {
+    writeFileSync(join(f.root, ".env.local"), "SECRET_TOKEN=abc123\n");
+    writeFileSync(join(f.root, "id_rsa"), "PRIVATE KEY\n");
+    const calls: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ schema_version: 1, project_id: PROJECT, source_id: SOURCE, revision_id: "30000000-0000-4000-8000-000000000001", revision_digest: `sha256:${"c".repeat(64)}`, status: "inventory_ready", duplicate: false });
+    };
+    const r = await publishProjectContext(f.root, { fetchImpl, now: () => 1000 });
+    assert.equal(r.pendingForSource, 0);
+    assert.equal(calls.length, 1);
+    const manifest = calls[0].p_manifest as { omissions?: Array<{ path: string; reason: string }>; files?: Array<{ path: string }> };
+    assert.equal(manifest.omissions?.some((o) => o.path === ".env.local" && o.reason === "sensitive_name"), true);
+    assert.equal(manifest.omissions?.some((o) => o.path === "id_rsa" && o.reason === "sensitive_name"), true);
+    assert.equal(manifest.files?.some((f2) => f2.path === ".env.local" || f2.path === "id_rsa"), false);
+    const sentManifest = JSON.stringify(manifest);
+    assert.equal(sentManifest.includes("SECRET_TOKEN"), false);
+    assert.equal(sentManifest.includes("PRIVATE KEY"), false);
+    // durable state must not persist secret bytes or credential
+    const outbox = new ProjectContextOutbox(f.root);
+    try {
+      const raw = outbox.db.prepare("SELECT manifest FROM pending").all();
+      const all = JSON.stringify(raw);
+      assert.equal(all.includes("SECRET_TOKEN"), false);
+      assert.equal(all.includes("PRIVATE KEY"), false);
+      assert.equal(all.includes(CREDENTIAL), false);
+    } finally {
+      outbox.close();
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("redaction-unstable path is rejected before stage and on corrupt persisted-row flush", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextOutbox(f.root);
+    try {
+      const bad = {
+        schema_version: 1,
+        policy_version: "project-context-manifest-v1",
+        root_kind: "git-checkout",
+        head_commit: null,
+        worktree_state: "clean",
+        files: [],
+        omissions: [{ path: "leak qp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt", reason: "binary" }],
+      } as unknown as import("../shared/project-context.ts").ProjectContextManifest;
+      assert.throws(() => outbox.stageCaptured(bad, new Date().toISOString()), /Manifest is invalid/);
+      assert.equal(outbox.pendingForCurrentBinding(), null);
+
+      // simulate corrupt persisted row already on disk: flush must not transmit
+      outbox.db.prepare("INSERT OR IGNORE INTO source_state(project_id,source_id,next_sequence) VALUES(?,?,1)").run(PROJECT, SOURCE);
+      outbox.db.prepare("INSERT OR IGNORE INTO delivery(project_id,source_id,binding_key) VALUES(?,?,?)").run(PROJECT, SOURCE, (outbox as unknown as { key: string }).key);
+      outbox.db.prepare("INSERT INTO pending(sequence,project_id,source_id,recorded_at,manifest,bytes,created_at,binding_key) VALUES(?,?,?,?,?,?,?,?)")
+        .run(1, PROJECT, SOURCE, new Date().toISOString(), JSON.stringify(bad), 10, new Date().toISOString(), (outbox as unknown as { key: string }).key);
+      let called = 0;
+      const status = await outbox.flush({ fetchImpl: (async () => { called++; return Response.json({}); }) as typeof fetch, now: Date.now() + 60_000 });
+      assert.equal(called, 0);
+      assert.equal(status.pendingForSource, 1);
+    } finally {
+      outbox.close();
+    }
+  } finally {
+    f.cleanup();
+  }
+});

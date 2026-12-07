@@ -10,6 +10,7 @@ import {
 import { validateRepo } from "./connect.ts";
 import { nativePath } from "./paths.ts";
 import { captureProjectContext } from "./project-context-capture.ts";
+import { redact } from "./redact.ts";
 import {
   loadProjectLink,
   type ProjectLink,
@@ -74,43 +75,21 @@ function isReply(value: unknown, link: ProjectLink): value is ProjectContextPubl
   if (v.schema_version !== 1) return false;
   if (v.project_id !== link.projectId || v.source_id !== link.sourceId) return false;
   if (typeof v.revision_id !== "string" || !UUID.test(v.revision_id)) return false;
-  if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest))
-    return false;
+  if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest)) return false;
   if (v.status !== PROJECT_CONTEXT_STATUS) return false;
   if (typeof v.duplicate !== "boolean") return false;
   const keys = Object.keys(v).sort();
-  const expected = [
-    "duplicate",
-    "project_id",
-    "revision_digest",
-    "revision_id",
-    "schema_version",
-    "source_id",
-    "status",
-  ];
-  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
+  const expected = ["duplicate","project_id","revision_digest","revision_id","schema_version","source_id","status"];
+  if (keys.length !== expected.length || keys.some((k,i)=>k!==expected[i])) return false;
   return true;
 }
-const FILE_KIND = new Set([
-  "tracked",
-  "untracked",
-  "modified",
-  "added",
-  "deleted",
-  "renamed",
-  "conflicted",
-  "typechange",
-]);
-const OMISSION_REASON = new Set([
-  "sensitive_name",
-  "outside_root",
-  "symlink",
-  "binary",
-  "oversized",
-  "unreadable",
-  "git_metadata",
-  "excluded_policy",
-]);
+const FILE_KIND = new Set(["tracked","untracked","modified","added","deleted","renamed","conflicted","typechange"]);
+const OMISSION_REASON = new Set(["sensitive_name","outside_root","symlink","binary","oversized","unreadable","git_metadata","excluded_policy"]);
+
+function redactionStable(path: string): boolean {
+  // Use existing redact helper; reject secret-shaped values that redact would mask.
+  return redact(path) === path;
+}
 function sensitiveManifestPath(path: string): boolean {
   const parts = path.split("/");
   for (const p of parts) if (p.toLowerCase() === ".git") return true;
@@ -122,15 +101,23 @@ function sensitiveManifestPath(path: string): boolean {
   if (/\.(pem|key|p12|pfx)$/.test(base)) return true;
   return false;
 }
-function safeManifestPath(path: unknown): path is string {
+function representablePath(path: unknown): path is string {
   if (typeof path !== "string" || !path || [...path].length > 512) return false;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in paths
   if (/[\x00-\x1f\x7f\\:]/.test(path) || path.startsWith("/")) return false;
   const parts = path.split("/");
   if (parts.some((p) => !p || p === "." || p === "..")) return false;
-  if (sensitiveManifestPath(path)) return false;
+  if (!redactionStable(path)) return false;
   return true;
 }
+function safeAdmittedPath(path: unknown): path is string {
+  return representablePath(path) && !sensitiveManifestPath(path);
+}
+function safeOmissionPath(path: unknown): path is string {
+  // Sensitive-name omissions are allowed; secret-shaped/redacted-unstable names are not.
+  return representablePath(path);
+}
+
 function isManifest(value: unknown): value is ProjectContextManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
@@ -165,7 +152,7 @@ function isManifest(value: unknown): value is ProjectContextManifest {
     const fk = Object.keys(r).sort();
     const fe = ["blob_sha", "kind", "old_path", "path", "size_bytes", "text"];
     if (fk.length !== fe.length || fk.some((k, i) => k !== fe[i])) return false;
-    if (!safeManifestPath(r.path) || !FILE_KIND.has(String(r.kind))) return false;
+    if (!safeAdmittedPath(r.path) || !FILE_KIND.has(String(r.kind))) return false;
     if (
       prev !== null &&
       !(Buffer.from(prev, "utf8").compare(Buffer.from(r.path as string, "utf8")) < 0)
@@ -188,7 +175,7 @@ function isManifest(value: unknown): value is ProjectContextManifest {
       return false;
     if (typeof r.text !== "boolean") return false;
     if (r.kind === "renamed") {
-      if (!safeManifestPath(r.old_path)) return false;
+      if (!safeAdmittedPath(r.old_path)) return false;
     } else {
       if (r.old_path !== null) return false;
     }
@@ -207,7 +194,7 @@ function isManifest(value: unknown): value is ProjectContextManifest {
     const ok = Object.keys(r).sort();
     const oe = ["path", "reason"];
     if (ok.length !== oe.length || ok.some((k, i) => k !== oe[i])) return false;
-    if (!safeManifestPath(r.path) || !OMISSION_REASON.has(String(r.reason))) return false;
+    if (!safeOmissionPath(r.path) || !OMISSION_REASON.has(String(r.reason))) return false;
     if (
       prev !== null &&
       !(Buffer.from(prev, "utf8").compare(Buffer.from(r.path as string, "utf8")) < 0)
