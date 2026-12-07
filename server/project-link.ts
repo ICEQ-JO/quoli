@@ -92,7 +92,7 @@ export function loadProjectLink(root: string): ProjectLink | null {
   }
 }
 
-async function responseBody(response: Response): Promise<unknown> {
+export async function readProjectReply(response: Response): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Project service returned an empty response");
   const chunks: Uint8Array[] = [];
@@ -149,7 +149,7 @@ export async function linkProject(
     );
   let body: Record<string, unknown>;
   try {
-    body = (await responseBody(response)) as Record<string, unknown>;
+    body = (await readProjectReply(response)) as Record<string, unknown>;
   } catch {
     throw new Error("Invalid project service response; no local connection was saved");
   }

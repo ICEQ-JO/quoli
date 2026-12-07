@@ -24,6 +24,7 @@ const SPOOL_MAX = 50 * 1024 * 1024;
 // Redacted before the queue touches the disk; keep equal to SECRETS in server/redact.ts
 // (tests/local-files.test.ts checks).
 const SECRETS = [
+  /qk_[0-9a-f]{48}|qp_[0-9a-f]{64}|qc_[0-9a-f]{48}/g,
   /sk-[A-Za-z0-9_-]{20,}/g,
   /(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/g,
   /AKIA[0-9A-Z]{16}/g,

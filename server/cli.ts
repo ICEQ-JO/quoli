@@ -126,6 +126,10 @@ async function open() {
 }
 
 if (cmd === "project") {
+  if (rest[0] === "delivery" || rest[0] === "flush") {
+    const { projectDeliveryCli } = await import("./project-outbox.ts");
+    process.exit(await projectDeliveryCli(rest));
+  }
   if (rest[0] === "link") {
     const { projectLinkCli } = await import("./project-link.ts");
     process.exit(await projectLinkCli(rest));
@@ -186,6 +190,8 @@ if (cmd === "project") {
   ${Q} project setup <repo>   install project-only Claude hooks (local preview)
   ${Q} project doctor <repo>  inspect project hook configuration
   ${Q} project remove <repo>  remove only the project capture integration
+  ${Q} project delivery <repo>  inspect the experimental durable queue
+  ${Q} project flush <repo>  attempt one bounded delivery batch
   ${Q} setup         install the agents' hooks without an account
   ${Q} setup --remove   stop recording and take Quoli out of every agent
   ${Q} uninstall     remove Quoli completely, including everything it recorded

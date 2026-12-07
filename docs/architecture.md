@@ -381,6 +381,18 @@ Release 0.3.10 (#101) packages the reviewed graph reliability, note redaction/te
 Phase 2 #97–#100 extends current-source exploration: `editsOf` returns per-file evidence from successful admitted replacement inputs and bounded Codex patch hunks; only unique update-text matches seed symbols. Next app-router pages carry `surface: page`, inferred file-convention provenance and Page labels; resolvable defaults link through route-handler edges. Direct Drizzle read/write queries require a proven top-level client or direct exported client import and a uniquely bound declared table; shadowed/unknown bindings stay unresolved. Facts cache version 5 invalidates older extraction results; cold/rebuild/warm regressions cover both new fact types. Review/Map coverage distinguishes file-level changes, no added text, unavailable source, read cap and unmatched text, with per-file Map links and source retries. No runtime dispatch, effective schema, execution, test success or exclusive authorship is inferred.
 
 
+## Project delivery component — Phase 3 / Phase 5 #152
+
+The experimental project outbox stores only new explicitly admitted checkout
+events, redacted before persistence, with stable UUIDs/sequences, bounded admission,
+source-bound leases and strict whole-batch acknowledgements. The `project delivery`
+and `project flush` CLI commands expose status and one bounded attempt. See
+[project-delivery.md](project-delivery.md) for storage limits and the receiver
+contract. Synthetic tests cover restart, response loss, malformed replies,
+revocation, source changes and concurrent consumers; a packaged CLI smoke drains
+one synthetic event. Capture does not feed this queue automatically yet. Receiver
+idempotency, native activation and hosted evidence readiness remain #140/#153 gates.
+
 ## Public domain migration — Phase 1.5 #132
 
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads
