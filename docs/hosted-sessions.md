@@ -54,14 +54,20 @@ preview, not full hosted Quoli parity.
 
 ## Verification
 
-Local validation (Node 24.16.0 for tests/harness/build; `pnpm typecheck` run via pnpm with engine warning on Node 22 host) covered the #171 review-actions pass on top of the reviewed #164/#166 contracts.
-`node --import tsx --test tests/hosted-review.test.ts tests/hosted-sessions.test.ts tests/hosted-projects.test.ts` passed.
-`pnpm typecheck` exited 0. Touched-file Biome check exited 0 (warnings only). `pnpm build` passed.
+Coordinator validation on Node 24.16 passed all 24 pure session/review/onboarding
+tests, typecheck, touched-file Biome (three test warnings, no errors) and build.
 
-The updated synthetic browser harness (`scripts/check-hosted-sessions.mjs`) passed 32 milestones (26 required), including existing paging/selection/history/recovery cases plus review finish/reload/undo, fresh-evidence and late-lower-sequence reopen, replay-stable refresh, stale 40001 no-auto-retry, malformed review recovery, stale delayed mutation across session switch, and keyboard review controls.
-Existing onboarding harness (`scripts/check-hosted-projects.mjs`) passed 55 results / 45 asserted checks.
+The coordinator reran `scripts/check-hosted-sessions.mjs`: 37 milestones (31
+required) passed, including paging/history/recovery, review finish/reload/undo,
+fresh and late evidence reopening, replay stability, stale 40001 no-auto-retry,
+malformed review recovery and keyboard controls. Delayed finish/undo/preflight
+A → B → A, no write after stale preflight, refresh exclusion during mutation and
+sign-out safety passed. The worker's onboarding harness also passed 55 milestones
+/ 45 asserted checks.
 
-Desktop/mobile screenshots were captured once (review status/actions visible with selected activity): `/tmp/opencode/quoli-hosted-sessions-screens5/desktop-sessions.png` and `/tmp/opencode/quoli-hosted-sessions-screens5/mobile-sessions.png`.
+Coordinator inspection of the worker's batched desktop/mobile screenshots
+confirmed review status/actions with selected activity and expanded recorded
+details. No unrelated visual redesign was made.
 
 ## Remaining limits
 

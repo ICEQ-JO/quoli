@@ -455,8 +455,17 @@ complete expandable details. Cursor validation preserves microseconds; refresh
 restarts traversal. Coordinator checks passed 21 pure tests, typecheck, touched
 lint, build and synthetic desktop/mobile browser acceptance, including keyboard,
 accessibility and forward/back paging. This is recorded activity, with no live or
-completeness claim. Full Overview/Changes/lens parity and durable review actions
-remain separate increments.
+completeness claim. Full Overview/Changes/lens parity remains separate.
+
+Phase 1.5/5 [#171](https://github.com/ICEQ-JO/quoli/issues/171) wires explicit
+owner Mark reviewed / Undo into this selected-session view. It refreshes before
+a write, requires a new deliberate action after evidence/state changes and never
+retries a stale mutation automatically. Selection epochs and mutation IDs discard
+delayed responses across A → B → A, account changes and sign-out. Coordinator
+validation passed 24 pure tests and 37 synthetic browser milestones, plus
+typecheck, touched lint and build. This records a personal decision at stored
+evidence, never correctness or proof all pages were viewed; real service
+authentication remains unverified.
 
 Phase 3/5 [#160](https://github.com/ICEQ-JO/quoli/issues/160) adds the
 [disposable gateway check](project-gateway-check.md). Coordinator validation on
