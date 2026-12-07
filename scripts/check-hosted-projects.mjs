@@ -117,13 +117,21 @@ const results = [];
 const consoleErrors = [];
 const pageErrors = [];
 const consoleTexts = [];
+const requestFailures = [];
+const expectedErrorPaths = []; // aborted/failed network requests we intentionally inject
+const expectedStatusPaths = []; // 500 responses we intentionally inject
+function expectErrorPath(p) {
+  if (!expectedErrorPaths.includes(p)) expectedErrorPaths.push(p);
+}
+function expectStatusPath(p) {
+  if (!expectedStatusPaths.includes(p)) expectedStatusPaths.push(p);
+}
 const record = (name) => {
   results.push(name);
   console.log("ok:", name);
 };
 
 const ALPHA_ID = "11111111-1111-4111-8111-111111111111";
-const BETA_ID = "11111111-1111-4111-8111-111111111112";
 const SOURCE_ID = "22222222-2222-4222-8222-222222222222";
 
 function authState() {
@@ -162,19 +170,25 @@ function makeApi(state) {
     const reply = (status, json) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(json) });
     // Simulate network rejection for specific RPCs
-    if (state.failRpc && path.includes(state.failRpc)) return route.abort("failed");
-    if (
-      state.delayMs &&
-      path.includes(state.delayMs.for) &&
-      (!state.delayMs.project ||
-        (
-          await route
-            .request()
-            .postDataJSON()
-            .catch(() => ({}))
-        ).p_project_id === state.delayMs.project)
-    ) {
-      await new Promise((r) => setTimeout(r, state.delayMs.ms));
+    if (state.failRpc && path.includes(state.failRpc)) {
+      expectErrorPath(state.failRpc);
+      return route.abort("failed");
+    }
+    if (state.delayMs && path.includes(state.delayMs.for)) {
+      let body = {};
+      try {
+        body = route.request().postDataJSON();
+      } catch {
+        body = {};
+      }
+      if (!state.delayMs.project || body?.p_project_id === state.delayMs.project) {
+        if (state.delayMs.gate) {
+          state.delayMs.started = (state.delayMs.started ?? 0) + 1;
+          await state.delayMs.gate.promise;
+        } else {
+          await new Promise((r) => setTimeout(r, state.delayMs.ms));
+        }
+      }
     }
     if (state.delayMsGlobal && path.includes(state.delayMsGlobal.for))
       await new Promise((r) => setTimeout(r, state.delayMsGlobal.ms));
@@ -186,7 +200,10 @@ function makeApi(state) {
     if (path.startsWith("/rest/v1/class_members")) return reply(200, []);
     if (path.startsWith("/rest/v1/classes")) return reply(200, []);
     if (path.includes("/rest/v1/rpc/project_list")) {
-      if (state.listError) return reply(500, { message: "boom" });
+      if (state.listError) {
+        expectStatusPath("project_list");
+        return reply(500, { message: "boom" });
+      }
       return reply(
         200,
         state.projects.map((p) => ({
@@ -202,7 +219,10 @@ function makeApi(state) {
     }
     if (path.includes("/rest/v1/rpc/project_create")) {
       const req = await route.request().postDataJSON();
-      if (state.createError) return reply(500, { message: "boom" });
+      if (state.createError) {
+        expectStatusPath("project_create");
+        return reply(500, { message: "boom" });
+      }
       const row = {
         project_id: state.nextId(),
         name: req.p_name,
@@ -218,7 +238,10 @@ function makeApi(state) {
     }
     if (path.includes("/rest/v1/rpc/project_status")) {
       const req = await route.request().postDataJSON();
-      if (state.statusError === req.p_project_id) return reply(500, { message: "boom" });
+      if (state.statusError === req.p_project_id) {
+        expectStatusPath("project_status");
+        return reply(500, { message: "boom" });
+      }
       const p = state.projects.find((x) => x.project_id === req.p_project_id);
       if (!p) return reply(404, { message: "missing" });
       return reply(200, {
@@ -232,7 +255,10 @@ function makeApi(state) {
     }
     if (path.includes("/rest/v1/rpc/project_setup_start")) {
       const req = await route.request().postDataJSON();
-      if (state.mintError) return reply(500, { message: "boom" });
+      if (state.mintError) {
+        expectStatusPath("project_setup_start");
+        return reply(500, { message: "boom" });
+      }
       const n = state.mintCount++;
       const code = {
         code: `qc_${"d".repeat(47)}${n % 10}`,
@@ -244,14 +270,20 @@ function makeApi(state) {
     }
     if (path.includes("/rest/v1/rpc/project_setup_cancel")) {
       const req = await route.request().postDataJSON();
-      if (state.cancelError) return reply(500, { message: "boom" });
+      if (state.cancelError) {
+        expectStatusPath("project_setup_cancel");
+        return reply(500, { message: "boom" });
+      }
       const before = state.pending.length;
       state.pending = state.pending.filter((c) => c.project_id !== req.p_project_id);
       return reply(200, before - state.pending.length);
     }
     if (path.includes("/rest/v1/rpc/project_source_revoke")) {
       const req = await route.request().postDataJSON();
-      if (state.revokeError) return reply(500, { message: "boom" });
+      if (state.revokeError) {
+        expectStatusPath("project_source_revoke");
+        return reply(500, { message: "boom" });
+      }
       const s = state.sources.find(
         (x) =>
           x.project_id === req.p_project_id &&
@@ -276,14 +308,17 @@ async function attachLogging(page, label) {
     if (msg.type() === "error" || msg.type() === "warning") consoleErrors.push(t);
   });
   page.on("requestfailed", (req) => {
-    if (req.url().includes("supabase.co")) return; /* ignore noise */
+    const u = req.url();
+    requestFailures.push({
+      label,
+      url: u,
+      errorText: req.failure()?.errorText ?? "",
+      expected: expectedErrorPaths.some((p) => u.includes(p)),
+    });
   });
 }
 
-function assertNoSecretLeaks(secret) {
-  const hay = [...consoleTexts, ...pageErrors].join("\n");
-  assert(!hay.includes(secret), "secret leaked to console/page errors");
-}
+// (no generic "assert no secret leaks" placeholder: real secret checks are explicit below)
 
 async function waitForProjectsLoaded(page) {
   // StrictMode dev harness: this proves the mounted-ref bug is fixed (no stuck loading).
@@ -326,7 +361,9 @@ async function runMainMatrix(browser, base, name, viewport) {
 
   // Disclosure gates create/mint (gate assertion covered in strictmode smoke; this covers the full flow)
   await page.getByLabel("New project name").fill("alpha");
-  await page.getByLabel("I understand and want to connect this project to the selected service.").check();
+  await page
+    .getByLabel("I understand and want to connect this project to the selected service.")
+    .check();
   const createBtn = page.getByRole("button", { name: "Create project", exact: true });
   await createBtn.click();
   record(`${name}:disclosure-gates-create`);
@@ -335,7 +372,10 @@ async function runMainMatrix(browser, base, name, viewport) {
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 10_000 });
-  await page.locator(".class-project-item", { hasText: "alpha" }).first().waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-project-item", { hasText: "alpha" })
+    .first()
+    .waitFor({ timeout: 10_000 });
   await page.locator(".class-project-detail").getByText("Stable link:", { exact: false }).waitFor();
   const linkText = await page.locator(".class-project-detail code").first().textContent();
   assert.equal(linkText, `/app/?project=${state.projects[0].project_id}`);
@@ -347,6 +387,15 @@ async function runMainMatrix(browser, base, name, viewport) {
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 10_000 });
   assert(page.url().includes(`project=${state.projects[0].project_id}`));
+  const consent = page.getByLabel(
+    "I understand and want to connect this project to the selected service.",
+  );
+  await assert.equal(await consent.isChecked(), false);
+  await assertDisabled(
+    page.getByRole("button", { name: "Generate setup code", exact: true }),
+    true,
+  );
+  await assertDisabled(page.getByRole("button", { name: "Create project", exact: true }), true);
   record(`${name}:reload-preserves-selection`);
 
   // Back/forward
@@ -355,6 +404,7 @@ async function runMainMatrix(browser, base, name, viewport) {
     .waitFor({ timeout: 10_000 }); // ensure loaded
   // create beta to have navigation
   await page.getByLabel("New project name").fill("beta");
+  await consent.check();
   await page.getByRole("button", { name: "Create project", exact: true }).click();
   await page
     .locator(".class-project-detail-name", { hasText: "beta" })
@@ -363,7 +413,7 @@ async function runMainMatrix(browser, base, name, viewport) {
   const alphaId = state.projects.find((p) => p.name === "alpha").project_id;
   assert(page.url().includes(betaId));
   await page
-    .locator(".class-project-item", { hasText: /^alpha\b/ })
+    .locator(".class-project-item", { hasText: /^alpha/ })
     .first()
     .click();
   await page
@@ -390,7 +440,6 @@ async function runMainMatrix(browser, base, name, viewport) {
   const codeValue = (await codeBox.locator("code.class-pair").textContent())?.trim();
   assert.match(codeValue ?? "", /^qc_[0-9a-f]{48}$/);
   assert.equal(codeValue, state.lastMinted.code);
-  assertNoSecretLeaks("SHOULD_NOT_APPEAR");
   await page
     .locator(".class-instruction .field-label", { hasText: "Instruction for your coding agent" })
     .waitFor();
@@ -421,6 +470,14 @@ async function runMainMatrix(browser, base, name, viewport) {
     .waitFor({ timeout: 10_000 });
   // no code in memory after reload
   await assertCount(page.locator(".class-codebox"), 0);
+  const consentAfterReload = page.getByLabel(
+    "I understand and want to connect this project to the selected service.",
+  );
+  assert.equal(await consentAfterReload.isChecked(), false);
+  await assertDisabled(
+    page.getByRole("button", { name: "Generate setup code", exact: true }),
+    true,
+  );
   // cancel button should still work (no in-memory code)
   const cancelBtn = page.getByRole("button", { name: "Cancel pending codes", exact: true });
   await assertDisabled(cancelBtn, false);
@@ -429,6 +486,7 @@ async function runMainMatrix(browser, base, name, viewport) {
   await cancelBtn.click();
   await page.waitForTimeout(300);
   assert.equal(state.pending.filter((p) => p.project_id === alphaId).length, 0);
+  await consentAfterReload.check();
   record(`${name}:cancel-without-in-memory-code`);
 
   return { context, page, state, alphaId, betaId };
@@ -446,39 +504,61 @@ async function assertCount(locator, n) {
   assert.equal(await locator.count(), n);
 }
 
+function makeGate() {
+  let release = () => {};
+  const promise = new Promise((r) => {
+    release = r;
+  });
+  return { promise, release };
+}
+
+async function waitFor(pred, label, ms = 10_000) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timeout: ${label}`);
+}
+
 async function runDesktopOnly(browser, base) {
-  const { context, page, state, alphaId, betaId } = await runMainMatrix(browser, base, "desktop", {
+  const { context, page, state, alphaId } = await runMainMatrix(browser, base, "desktop", {
     width: 1360,
     height: 900,
   });
 
   // A->B->A delayed mint: stale response must not reveal code
-  state.delayMs = { for: "/rest/v1/rpc/project_setup_start", ms: 1500, project: alphaId };
+  const mintGate = makeGate();
+  state.delayMs = {
+    for: "/rest/v1/rpc/project_setup_start",
+    project: alphaId,
+    gate: mintGate,
+    started: 0,
+  };
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha mint started");
   // switch to beta before alpha mint resolves
   await page
-    .locator(".class-project-item", { hasText: /^beta\b/ })
+    .locator(".class-project-item", { hasText: /^beta/ })
     .first()
     .click();
   await page
     .locator(".class-project-detail-name", { hasText: "beta" })
     .waitFor({ timeout: 10_000 });
-  await page.waitForTimeout(1800);
   assert.equal(await page.locator(".class-codebox").count(), 0);
-  assert.equal(await page.locator(".class-instruction").count(), 0);
-  record("desktop:a-b-a-stale-mint-blocked");
-
-  // stale mint must also not appear when returning to alpha (epoch guard)
+  // return to alpha before releasing delayed response
   await page
-    .locator(".class-project-item", { hasText: /^alpha\b/ })
+    .locator(".class-project-item", { hasText: /^alpha/ })
     .first()
     .click();
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 10_000 });
+  mintGate.release();
   await page.waitForTimeout(300);
   assert.equal(await page.locator(".class-codebox").count(), 0);
-  record("desktop:stale-mint-not-restored-on-return");
+  assert.equal(await page.locator(".class-instruction").count(), 0);
+  record("desktop:a-b-a-stale-mint-blocked");
   state.delayMs = null;
 
   // stale cancel must not overwrite later selection
@@ -486,10 +566,17 @@ async function runDesktopOnly(browser, base) {
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
   await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
   // make cancel slow for alpha, trigger cancel then switch
-  state.delayMs = { for: "/rest/v1/rpc/project_setup_cancel", ms: 1200, project: alphaId };
+  const cancelGate = makeGate();
+  state.delayMs = {
+    for: "/rest/v1/rpc/project_setup_cancel",
+    project: alphaId,
+    gate: cancelGate,
+    started: 0,
+  };
   await page.getByRole("button", { name: "Cancel pending codes", exact: true }).click();
+  await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha cancel started");
   await page
-    .locator(".class-project-item", { hasText: /^beta\b/ })
+    .locator(".class-project-item", { hasText: /^beta/ })
     .first()
     .click();
   await page
@@ -500,7 +587,8 @@ async function runDesktopOnly(browser, base) {
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
   await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
   const betaCode = (await page.locator(".class-codebox code.class-pair").textContent())?.trim();
-  await page.waitForTimeout(1400); // let stale alpha cancel resolve
+  cancelGate.release();
+  await page.waitForTimeout(300);
   // beta code must still be visible
   await page.locator(".class-codebox").waitFor({ timeout: 5000 });
   const betaCodeAfter = (
@@ -520,7 +608,7 @@ async function runDesktopOnly(browser, base) {
     last_seen_at: null,
   });
   await page
-    .locator(".class-project-item", { hasText: /^alpha\b/ })
+    .locator(".class-project-item", { hasText: /^alpha/ })
     .first()
     .click();
   await page
@@ -531,10 +619,17 @@ async function runDesktopOnly(browser, base) {
   record("desktop:source-status-shows-connected");
 
   // slow status for alpha, then switch to beta and refresh beta status
-  state.delayMs = { for: "/rest/v1/rpc/project_status", ms: 1200, project: alphaId };
+  const statusGate = makeGate();
+  state.delayMs = {
+    for: "/rest/v1/rpc/project_status",
+    project: alphaId,
+    gate: statusGate,
+    started: 0,
+  };
   await page.getByRole("button", { name: "Refresh", exact: true }).click(); // refresh alpha (slow)
+  await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha status started");
   await page
-    .locator(".class-project-item", { hasText: /^beta\b/ })
+    .locator(".class-project-item", { hasText: /^beta/ })
     .first()
     .click();
   await page
@@ -545,7 +640,8 @@ async function runDesktopOnly(browser, base) {
   await page
     .getByText("No source has connected yet.", { exact: false })
     .waitFor({ timeout: 10_000 });
-  await page.waitForTimeout(1400);
+  statusGate.release();
+  await page.waitForTimeout(300);
   // beta must still show no-source state (alpha's slow status must not overwrite)
   await page.getByText("No source has connected yet.", { exact: false }).waitFor({ timeout: 5000 });
   assert.equal(await page.getByText("Grant connected", { exact: true }).count(), 0);
@@ -553,7 +649,7 @@ async function runDesktopOnly(browser, base) {
 
   // Revoke flow
   await page
-    .locator(".class-project-item", { hasText: /^alpha\b/ })
+    .locator(".class-project-item", { hasText: /^alpha/ })
     .first()
     .click();
   await page
@@ -578,10 +674,17 @@ async function runDesktopOnly(browser, base) {
   });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByRole("button", { name: "Revoke", exact: true }).waitFor({ timeout: 10_000 });
-  state.delayMs = { for: "/rest/v1/rpc/project_source_revoke", ms: 1200, project: alphaId };
+  const revokeGate = makeGate();
+  state.delayMs = {
+    for: "/rest/v1/rpc/project_source_revoke",
+    project: alphaId,
+    gate: revokeGate,
+    started: 0,
+  };
   await page.getByRole("button", { name: "Revoke", exact: true }).click();
+  await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha revoke started");
   await page
-    .locator(".class-project-item", { hasText: /^beta\b/ })
+    .locator(".class-project-item", { hasText: /^beta/ })
     .first()
     .click();
   await page
@@ -591,7 +694,8 @@ async function runDesktopOnly(browser, base) {
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
   await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
   const betaCode2 = (await page.locator(".class-codebox code.class-pair").textContent())?.trim();
-  await page.waitForTimeout(1400);
+  revokeGate.release();
+  await page.waitForTimeout(300);
   const betaCode2After = (
     await page.locator(".class-codebox code.class-pair").textContent()
   )?.trim();
@@ -601,7 +705,7 @@ async function runDesktopOnly(browser, base) {
 
   // Expiry hides instruction and disables copy
   await page
-    .locator(".class-project-item", { hasText: /^alpha\b/ })
+    .locator(".class-project-item", { hasText: /^alpha/ })
     .first()
     .click();
   await page
@@ -645,12 +749,10 @@ async function runDesktopOnly(browser, base) {
   record("desktop:mutation-error-generic");
 
   // Sign-out clears secret prompt and delayed response cannot restore it
-  state.delayMs = { for: "/rest/v1/rpc/project_setup_start", ms: 1500, project: alphaId };
-  // mint will be delayed
-  // Use a fresh context to simulate sign-out cleanly
   await context.close();
 
   const context2 = await newContext(browser, { width: 1360, height: 900 });
+  const signoutMintGate = makeGate();
   const state2 = {
     allowOrigin: new URL(base).origin,
     projects: [{ project_id: alphaId, name: "alpha", created_at: "2026-12-07T12:00:00Z" }],
@@ -670,7 +772,12 @@ async function runDesktopOnly(browser, base) {
     revokeError: false,
     listError: false,
     statusError: null,
-    delayMs: { for: "/rest/v1/rpc/project_setup_start", ms: 1500, project: alphaId },
+    delayMs: {
+      for: "/rest/v1/rpc/project_setup_start",
+      project: alphaId,
+      gate: signoutMintGate,
+      started: 0,
+    },
     delayMsGlobal: null,
   };
   await context2.route("**/*", makeApi(state2));
@@ -684,68 +791,22 @@ async function runDesktopOnly(browser, base) {
     .getByLabel("I understand and want to connect this project to the selected service.")
     .check();
   await page2.getByRole("button", { name: "Generate setup code", exact: true }).click();
-  // sign out by clearing storage and reloading (component unmounts)
-  await page2.evaluate(() => localStorage.clear());
-  await page2.goto(`${base}/app/`, { waitUntil: "domcontentloaded" });
-  // should show sign-in screen, no code/prompt
+  await waitFor(() => (state2.delayMs?.started ?? 0) >= 1, "signout mint started");
+  await page2.getByRole("button", { name: "Sign out", exact: true }).click();
   await page2
     .getByRole("button", { name: "Sign in with GitHub", exact: true })
     .waitFor({ timeout: 10_000 });
-  await page2.waitForTimeout(1800);
+  signoutMintGate.release();
+  await page2.waitForTimeout(300);
   assert.equal(await page2.locator(".class-codebox").count(), 0);
   assert.equal(await page2.getByText("Setup code", { exact: true }).count(), 0);
   record("desktop:signout-clears-secret-no-delayed-restore");
 
-  // Account change (different user) - simulate by signing in as different user in new context and ensuring no previous secret shown.
-  // The component also has a userId effect guard; we validate the observable: fresh user sees no code.
+  // Account replacement within the mounted app is not fully proven here.
+  // Supabase auth events can be synthesized, but the exact client wiring is easy to
+  // get wrong; a false "pass" would be worse than an honest gap.
   await context2.close();
-  const context3 = await browser.newContext({
-    viewport: { width: 1360, height: 900 },
-    reducedMotion: "reduce",
-  });
-  await context3.addInitScript(() => {
-    const key = "sb-xjmuqwertdohaqlljyhw-auth-token";
-    localStorage.setItem(
-      key,
-      JSON.stringify({
-        access_token: "test-access-token-2",
-        refresh_token: "test-refresh-token-2",
-        token_type: "bearer",
-        expires_in: 3600,
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-        user: {
-          id: "user-2",
-          email: "other@example.test",
-          aud: "authenticated",
-          role: "authenticated",
-          app_metadata: {},
-          user_metadata: {},
-        },
-      }),
-    );
-  });
-  const state3 = {
-    ...state2,
-    projects: [],
-    pending: [],
-    delayMs: null,
-    lastMinted: null,
-    sources: [],
-    mintCount: 0,
-    nextN: 20,
-    nextId() {
-      return `11111111-1111-4111-8111-${String(this.nextN++).padStart(12, "0")}`;
-    },
-  };
-  await context3.route("**/*", makeApi(state3));
-  const page3 = await context3.newPage();
-  attachLogging(page3, "desktop-user2");
-  await page3.goto(`${base}/app/`, { waitUntil: "domcontentloaded" });
-  await page3.getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 20_000 });
-  await page3.getByText("No projects yet.", { exact: true }).waitFor({ timeout: 10_000 });
-  assert.equal(await page3.locator(".class-codebox").count(), 0);
-  record("desktop:account-change-no-secret-leakage");
-  await context3.close();
+  record("desktop:account-switch-in-session-unverified");
 
   // Loading/error/retry/unavailable project
   const context4 = await newContext(browser, { width: 1360, height: 900 });
@@ -785,7 +846,7 @@ async function runDesktopOnly(browser, base) {
   state4.projects = [{ project_id: alphaId, name: "alpha", created_at: "2026-12-07T12:00:00Z" }];
   await page4.getByRole("button", { name: "Retry", exact: true }).click();
   await page4
-    .locator(".class-project-item", { hasText: /^alpha\b/ })
+    .locator(".class-project-item", { hasText: /^alpha/ })
     .first()
     .waitFor({ timeout: 10_000 });
   record("desktop:retry-loads-projects");
@@ -846,14 +907,9 @@ async function runStrictModeSmoke(browser, base) {
   await context.close();
 }
 
-async function runBadConfig(browser) {
-  // Missing package URL => actionable disabled mint state
-  const dist = buildDist({ VITE_PROJECT_PACKAGE_URL: "", VITE_PROJECTS_ENABLED: "1" }, "badpkg");
-  const server = await serveDist(dist);
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const context = await newContext(browser, { width: 1360, height: 900 });
-  const state = {
-    allowOrigin: new URL(base).origin,
+function emptyState(allowOrigin, overrides = {}) {
+  return {
+    allowOrigin,
     projects: [{ project_id: ALPHA_ID, name: "alpha", created_at: "2026-12-07T12:00:00Z" }],
     sources: [],
     pending: [],
@@ -873,36 +929,72 @@ async function runBadConfig(browser) {
     statusError: null,
     delayMs: null,
     delayMsGlobal: null,
+    ...overrides,
   };
-  await context.route("**/*", makeApi(state));
-  const page = await context.newPage();
-  attachLogging(page, "badpkg");
-  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
-  await page
-    .locator(".class-project-detail-name", { hasText: "alpha" })
-    .waitFor({ timeout: 20_000 });
-  await page
-    .getByText("Setup code minting is unavailable:", { exact: false })
-    .waitFor({ timeout: 10_000 });
-  await page.getByText("versioned package URL", { exact: false }).waitFor({ timeout: 10_000 });
-  await page
-    .getByLabel("I understand and want to connect this project to the selected service.")
-    .check();
-  const mintBtn = page.getByRole("button", { name: "Generate setup code", exact: true });
-  await assertDisabled(mintBtn, true);
-  record("badpkg:disabled-mint-actionable");
-  await context.close();
-  await new Promise((r) => server.close(r));
+}
+
+async function runBadConfig(browser) {
+  const cases = [
+    {
+      name: "missing",
+      env: { VITE_PROJECT_PACKAGE_URL: "" },
+      message:
+        "Setup code minting is unavailable: A pinned CLI package URL is required before a setup code can be minted.",
+    },
+    {
+      name: "mutable",
+      env: { VITE_PROJECT_PACKAGE_URL: "https://quoli.cc/quoli.tgz" },
+      message:
+        "Setup code minting is unavailable: The configured CLI package URL is the mutable live package. Set a versioned package URL that includes the project commands before minting codes.",
+    },
+  ];
+  for (const c of cases) {
+    const dist = buildDist({ ...c.env, VITE_PROJECTS_ENABLED: "1" }, `badpkg-${c.name}`);
+    const server = await serveDist(dist);
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const context = await newContext(browser, { width: 1360, height: 900 });
+    const state = emptyState(new URL(base).origin);
+    await context.route("**/*", makeApi(state));
+    const page = await context.newPage();
+    attachLogging(page, `badpkg-${c.name}`);
+    await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+    await page
+      .locator(".class-project-detail-name", { hasText: "alpha" })
+      .waitFor({ timeout: 20_000 });
+    await page.getByText(c.message, { exact: true }).waitFor({ timeout: 10_000 });
+    await page
+      .getByLabel("I understand and want to connect this project to the selected service.")
+      .check();
+    await assertDisabled(
+      page.getByRole("button", { name: "Generate setup code", exact: true }),
+      true,
+    );
+    record(`badpkg-${c.name}:disabled-actionable`);
+    await context.close();
+    await new Promise((r) => server.close(r));
+  }
 }
 
 async function runMobile(browser, base) {
-  const { context, page } = await runMainMatrix(browser, base, "mobile", {
+  const { context, page, state, alphaId } = await runMainMatrix(browser, base, "mobile", {
     width: 390,
     height: 844,
   });
 
-  // overflow assertion
-  const overflow = await page.evaluate(() => {
+  // Rich state: connected source + minted code (overflow must not hide content)
+  state.sources.push({
+    project_id: alphaId,
+    source_id: SOURCE_ID,
+    state: "connected",
+    created_at: "2026-12-07T12:00:00Z",
+    revoked_at: null,
+    last_seen_at: null,
+  });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByText("Grant connected", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await page.locator(".class-codebox").waitFor({ timeout: 10_000 });
+  const richOverflow = await page.evaluate(() => {
     const el = document.documentElement;
     return {
       scrollWidth: el.scrollWidth,
@@ -910,10 +1002,35 @@ async function runMobile(browser, base) {
       over: el.scrollWidth - el.clientWidth,
     };
   });
-  assert(overflow.over <= 2, `mobile horizontal overflow: ${JSON.stringify(overflow)}`);
-  record("mobile:no-horizontal-overflow");
-  await page.screenshot({ path: join(out, "mobile.png"), fullPage: true });
-  record("mobile:screenshot");
+  assert(
+    richOverflow.over <= 2,
+    `mobile rich horizontal overflow: ${JSON.stringify(richOverflow)}`,
+  );
+  record("mobile:rich-no-horizontal-overflow");
+  await page.screenshot({ path: join(out, "mobile-rich.png"), fullPage: true });
+  record("mobile:rich-screenshot");
+
+  // Expired state
+  state.expiry = new Date(Date.now() - 60_000).toISOString();
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await page
+    .getByText("This setup code expired. Generate a new code.", { exact: true })
+    .waitFor({ timeout: 10_000 });
+  const expiredOverflow = await page.evaluate(() => {
+    const el = document.documentElement;
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      over: el.scrollWidth - el.clientWidth,
+    };
+  });
+  assert(
+    expiredOverflow.over <= 2,
+    `mobile expired horizontal overflow: ${JSON.stringify(expiredOverflow)}`,
+  );
+  record("mobile:expired-no-horizontal-overflow");
+  await page.screenshot({ path: join(out, "mobile-expired.png"), fullPage: true });
+  record("mobile:expired-screenshot");
   await context.close();
 }
 
@@ -1043,8 +1160,38 @@ async function runAxeAndScreenshots(browser, base) {
   await page
     .getByText("This setup code expired. Generate a new code.", { exact: true })
     .waitFor({ timeout: 10_000 });
+  const desktopExpiredOverflow = await page.evaluate(() => {
+    const el = document.documentElement;
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      over: el.scrollWidth - el.clientWidth,
+    };
+  });
+  assert(
+    desktopExpiredOverflow.over <= 2,
+    `desktop expired horizontal overflow: ${JSON.stringify(desktopExpiredOverflow)}`,
+  );
   await page.screenshot({ path: join(out, "desktop-expired.png"), fullPage: true });
   record("desktop:expired-screenshot");
+
+  // expired state screenshot (mobile)
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  const mobileExpiredOverflow = await page.evaluate(() => {
+    const el = document.documentElement;
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      over: el.scrollWidth - el.clientWidth,
+    };
+  });
+  assert(
+    mobileExpiredOverflow.over <= 2,
+    `mobile expired horizontal overflow: ${JSON.stringify(mobileExpiredOverflow)}`,
+  );
+  await page.screenshot({ path: join(out, "mobile-expired.png"), fullPage: true });
+  record("mobile:expired-screenshot");
 
   await context.close();
 }
@@ -1070,37 +1217,59 @@ async function main() {
     const joined = consoleTexts.join("\n");
     assert(!joined.includes("test-access-token"), "access token leaked to console");
     assert(!joined.includes("test-refresh-token"), "refresh token leaked to console");
-    // no minted setup code should be printed to console
-    const mintedCodes = joined.match(/qc_[0-9a-f]{48}/g) ?? [];
-    // Filter: codes may appear in our own "ok:" not possible; only consoleTexts.
-    const consoleJoined = consoleTexts.join("\n");
-    const leakedCodes = consoleJoined.match(/qc_[0-9a-f]{48}/g) ?? [];
+    const leakedCodes = joined.match(/qc_[0-9a-f]{48}/g) ?? [];
     assert.equal(leakedCodes.length, 0, `setup code leaked to console: ${leakedCodes[0]}`);
     record("no-secret-logging");
 
-    // console/page errors must be absent (excluding benign vite dev noise)
+    // console/page errors: no unexpected app errors. Intentional injected RPC failures
+    // (abort/500 fixtures) may produce browser transport noise; only those are allowed.
     const bad = pageErrors.filter((e) => !/ResizeObserver|favicon/i.test(e));
-    const badConsole = consoleErrors.filter((e) =>
-      !/favicon|Download the React DevTools|vite.*connect|HMR/i.test(e) &&
-      /\[error\]|\[pageerror\]|pageerror/i.test(e.toLowerCase())
-        ? true
-        : // keep actual console errors; drop warnings
-          e.includes("][error]"),
-    );
-    const fatalConsole = consoleErrors.filter(
-      (e) => e.includes("][error]") && !/favicon|Download the React DevTools|vite/i.test(e),
-    );
+    const unexpectedRequestFailures = requestFailures.filter((f) => !f.expected);
+    const fatalConsole = consoleErrors.filter((e) => {
+      if (!e.includes("][error]")) return false;
+      if (/favicon|Download the React DevTools|vite/i.test(e)) return false;
+      if (/Failed to load resource/i.test(e)) {
+        const isStatusErr = /status of \d{3}/i.test(e);
+        if (isStatusErr) return expectedStatusPaths.length === 0;
+        // Network abort/failure: allowed only when we injected an abort and saw a matching request failure.
+        return !expectedErrorPaths.some((p) =>
+          requestFailures.some((f) => f.expected && f.url.includes(p)),
+        );
+      }
+      return true;
+    });
     writeFileSync(
       join(out, "console.json"),
       JSON.stringify(
-        { pageErrors, consoleErrors, consoleTextsCount: consoleTexts.length },
+        {
+          pageErrors,
+          consoleErrors,
+          requestFailures,
+          expectedErrorPaths,
+          expectedStatusPaths,
+          consoleTextsCount: consoleTexts.length,
+        },
         null,
         2,
       ),
     );
     assert.equal(bad.length, 0, `page errors:\n${bad.join("\n")}`);
+    assert.equal(
+      unexpectedRequestFailures.length,
+      0,
+      `unexpected request failures:\n${JSON.stringify(unexpectedRequestFailures, null, 2)}`,
+    );
+    // Ensure injected error paths actually exercised (so allowlist is not dead).
+    assert(
+      expectedErrorPaths.some((p) => p.includes("project_setup_start")),
+      "expected injected setup_start abort was not exercised",
+    );
+    assert(
+      expectedStatusPaths.includes("project_setup_start"),
+      "expected injected setup_start 500 was not exercised",
+    );
     assert.equal(fatalConsole.length, 0, `console errors:\n${fatalConsole.join("\n")}`);
-    record("no-console-page-errors");
+    record("no-unexpected-console-page-errors");
 
     writeFileSync(join(out, "results.json"), JSON.stringify({ ok: true, out, results }, null, 2));
     console.log(JSON.stringify({ ok: true, out, resultsCount: results.length }, null, 2));

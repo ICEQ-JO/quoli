@@ -523,15 +523,25 @@ function GettingStarted({
         <p>
           This page shows summaries: time, cost, models, failures. For the full map of a session
           (prompts, files, diffs, Git), run the same command again; it opens on your computer at{" "}
-          <code>127.0.0.1:4400</code>. Your prompts and code never leave it.
+          <code>127.0.0.1:4400</code>.{" "}
+          {projectsEnabled()
+            ? "This local connection keeps prompts and code on your computer. The Projects preview above is separate and only stores project evidence you explicitly authorize there."
+            : "Your prompts and code never leave it."}
         </p>
       ),
     },
   ];
   const current = steps.findIndex((s) => !s.done);
+  const previewOn = projectsEnabled();
   return (
     <section className="card class-start" aria-labelledby="start-h">
-      <h2 id="start-h">Getting started</h2>
+      <h2 id="start-h">{previewOn ? "Getting started (local connection)" : "Getting started"}</h2>
+      {previewOn && (
+        <p className="faint">
+          These steps connect this computer for local session summaries. They do not connect a cloud
+          project.
+        </p>
+      )}
       <ol className="steps">
         {steps.map((s, i) => (
           <li

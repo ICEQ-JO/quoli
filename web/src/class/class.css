@@ -12,6 +12,7 @@ body {
   gap: 12px;
   padding: 14px 24px;
   border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
 }
 .class-brand {
   display: inline-flex;
@@ -30,6 +31,12 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.class-user .faint {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 .class-page {
   max-width: 1180px;
@@ -255,6 +262,8 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .class-command code {
   flex: 1;
@@ -266,6 +275,12 @@ body {
   border-radius: var(--radius);
   background: var(--panel-2, var(--bg));
   font-size: var(--fs-sm);
+}
+.class-command-block code {
+  white-space: pre-wrap;
+  overflow-x: visible;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .class-more summary {
   cursor: pointer;
@@ -452,6 +467,10 @@ body {
 .class-projects {
   display: grid;
   gap: 16px;
+  min-width: 0;
+}
+.class-projects code {
+  overflow-wrap: anywhere;
 }
 .class-disclosure {
   border: 1px solid var(--line);
@@ -535,6 +554,10 @@ body {
   justify-content: space-between;
   gap: 12px;
   align-items: start;
+  min-width: 0;
+}
+.class-project-detail-head > * {
+  min-width: 0;
 }
 .class-project-detail-name {
   margin: 0;
@@ -560,14 +583,25 @@ body {
   align-items: start;
   flex-wrap: wrap;
 }
+.class-codebox-row > * {
+  min-width: 0;
+}
 .class-codebox-meta {
   display: flex;
   gap: 10px;
   align-items: center;
+  flex-wrap: wrap;
+}
+.class-pair {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .class-command-block {
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 .class-instruction {
@@ -593,6 +627,10 @@ body {
   align-items: start;
   padding: 10px 0;
   border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.class-source-row > * {
+  min-width: 0;
 }
 .class-source-state {
   margin: 0 0 4px;

@@ -1,15 +1,17 @@
 # Hosted project onboarding preview (#139)
 
-Phase 1.5/5. This adds a gated account-page surface for creating/selecting a hosted
-project and minting a one-time setup code. It is a preview of connection onboarding,
-not a claim that project capture, delivery, or hosted review is ready.
+Phase 1.5/5. The signed-in account page can create/select a hosted project and mint a
+one-time setup code. This is connection onboarding preview, not proof of capture,
+delivery, indexing, or hosted review.
 
 ## What exists
 
 - `web/src/class/HostedProjects.tsx` + `web/src/class/projects.ts`: project list/create,
   stable `/app/?project=<uuid>` links (reload/back/forward), source status, revocation,
   and one self-contained agent instruction.
-- Pure tests in `tests/hosted-projects.test.ts`.
+- `tests/hosted-projects.test.ts`: pure parser/command/expiry checks.
+- `scripts/check-hosted-projects.mjs`: synthetic browser harness (loopback Vite dev,
+  intercepted Supabase routes, no real auth/mutation).
 
 ## Enablement
 
@@ -18,45 +20,42 @@ The surface is off by default.
 - `VITE_PROJECTS_ENABLED=1` shows the Projects preview in the signed-in account page.
 - `VITE_PROJECT_PACKAGE_URL` must be a plain https, version-pinned `.tgz` URL for a
   Quoli package that contains the project commands. The mutable live `quoli.tgz` is not
-  accepted because it does not include this flow.
+  accepted.
 - Project service destination comes from the existing app Supabase config
-  (`VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY`). Self-host destinations are
+  (`VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY`). Non-default destinations are
   included in the generated instruction as quoted env values.
 
-The preview can build without these env vars; when the package URL is missing/mutable,
-code minting and the instruction are unavailable with an explicit message.
+When the package URL is missing/mutable, code minting and the instruction are unavailable
+with an explicit message.
 
 ## Truthful boundaries
 
 - The instruction runs `project link ... --accept-project-storage`, then
   `project setup .` and `project doctor .` in the selected Git checkout.
 - It does not run legacy `quoli connect` and does not start a receiver.
-- A "connected" source means a grant was exchanged. It does not prove native hooks,
-  a real event, indexing, or ready state.
-- No disk spool/offline project delivery exists yet (#140). Existing local history is not
-  automatically imported.
+- A "connected" source means a project grant was exchanged. It does not prove native hook
+  installation, real capture, indexing, or ready state.
+- Queue/receiver components exist in the codebase, but default onboarding does not enable
+  delivery and real capture/readiness is not established by this preview.
+- No project delivery/offline outbox is provided by this onboarding flow (#140). Existing
+  local history is not automatically imported.
 - Setup codes are short-lived secrets kept in React memory only (not URL/storage/logs).
-  "Cancel pending codes" cancels all pending codes for the project.
+  "Cancel pending codes" cancels pending codes for the project.
 - The instruction is POSIX sh/bash/zsh oriented; shell quoting is applied to values.
 
-## Verification (this increment)
+## Verification
 
-Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture` (branch
-`ICEQ-JO/saas-hosted-onboarding`):
+Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture`:
 
-- `node --import tsx --test tests/hosted-projects.test.ts` pass (7/7).
 - `pnpm typecheck` pass.
-- `pnpm exec biome check web/src/class/HostedProjects.tsx web/src/class/projects.ts tests/hosted-projects.test.ts scripts/check-hosted-projects.mjs` pass (0 errors; warnings only).
-- Browser harness executed with the installed Playwright module:
-  `QUOLI_PLAYWRIGHT_MODULE=/home/iceq/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright-core/index.mjs QUOLI_SCREENSHOT_DIR=/tmp/quoli-hosted-projects-shots-final node scripts/check-hosted-projects.mjs`.
-  The dev-server StrictMode smoke passed (`strictmode:mounted-loads`, `strictmode:create-selected`), proving the mounted-ref replay fix under real dev StrictMode.
-  The full static/dev matrix run in this environment hit a Playwright click flake on the create button after disclosure check (button reported disabled at click time) before completing the remaining cases; the same create/select flow passed in isolated scripted runs and in the smoke.
-- Manual synthetic browser capture (same Playwright module, loopback static build, intercepted Supabase only, fresh contexts) produced desktop/mobile/expired screenshots with no page errors: `/tmp/quoli-hosted-projects-shots-final/desktop.png`, `/tmp/quoli-hosted-projects-shots-final/mobile.png`, `/tmp/quoli-hosted-projects-shots-final/desktop-expired.png`, `/tmp/quoli-hosted-projects-shots-final/manual-shots.json`.
-- No real auth login, real project service mutation, private session, or deployment was used.
+- `node --import tsx --test tests/hosted-projects.test.ts` pass (7/7).
+- `pnpm exec biome check web/src/class/HostedProjects.tsx web/src/class/ClassApp.tsx web/src/class/class.css tests/hosted-projects.test.ts scripts/check-hosted-projects.mjs` pass (0 errors).
+- `QUOLI_PLAYWRIGHT_MODULE=/home/iceq/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright-core/index.mjs QUOLI_SCREENSHOT_DIR=/tmp/quoli-hosted-projects-shots-final node scripts/check-hosted-projects.mjs` pass (46 checks). Synthetic loopback Vite dev server, intercepted Supabase only, no real auth/mutation/private browser profile. Covered: StrictMode mount/create, create/select/reload/back-forward, mint/copy/cancel, cancel-after-reload without in-memory code (consent reset asserted), delayed stale mint/cancel/revoke/status epoch guards with request/release barriers, rejected RPC + 500 mutation errors with no stuck busy state, actual sign-out UI with delayed mint released after sign-out (no prompt restored), missing/mutable package config actionable disabled states, expiry, scoped axe, desktop/mobile rich+expired overflow screenshots.
+- Confirmation screenshots (same harness run, `/tmp/quoli-hosted-projects-shots-final`): `desktop.png`, `desktop-expired.png`, `mobile-rich.png`, `mobile-expired.png`; axe `axe-scoped.json` = `[]`.
 
 ## Remaining limits
 
-- No full real Claude/Supabase/runtime proof; routes were synthetic and Supabase RPCs were intercepted.
-- The automated full-matrix harness is not green in this environment because of the Playwright click flake noted above; the smoke and manual scripted evidence cover the mounted/StrictMode and key UI states, but the full requested matrix still needs a stable harness pass.
-- Connected source status is still grant-only evidence; no hook capture, delivery, indexing, or ready proof.
+- No full real Claude/Supabase/runtime proof; routes and Supabase RPCs were synthetic/intercepted.
+- Connected source status is grant-only evidence; no hook capture, delivery, indexing, or ready proof.
 - No project delivery/offline outbox yet (#140).
+- In-session account switching is not browser-proven (sign-out delayed-response case is covered; account-switch case is marked unverified in harness).

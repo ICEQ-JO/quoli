@@ -577,8 +577,8 @@ export function HostedProjects({ client, userId }: Props) {
                   <p className="faint">
                     Give this to the agent in the Git checkout you want to connect. Supported shell:
                     POSIX sh/bash/zsh. It saves a project grant and installs project-only local
-                    capture setup, but it does not start a receiver and does not upload evidence
-                    yet. Automatic project delivery/offline outbox comes in #140.
+                    capture setup. It does not start a receiver, upload evidence, or provide offline
+                    delivery in this preview.
                   </p>
                   <pre className="class-command class-command-block">
                     <code>{instruction}</code>
