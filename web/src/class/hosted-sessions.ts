@@ -95,9 +95,14 @@ function isIsoTimestamp(value: unknown): value is string {
 function isOpaqueTimestamp(value: unknown): value is string {
   return isIsoTimestamp(value);
 }
+function normTs(value: string): string {
+  const m = ISO_TZ.exec(value);
+  const tz = m?.[8] ?? "";
+  return /^[+-]\d{2}$/.test(tz) ? `${value}:00` : value;
+}
 function tsMicros(value: string): { ms: number; frac: number } {
   const m = ISO_TZ.exec(value);
-  const ms = Date.parse(value);
+  const ms = Date.parse(normTs(value));
   const frac = Number((m?.[7] ?? "").padEnd(6, "0"));
   return { ms, frac };
 }
@@ -224,7 +229,8 @@ export function parseSessionListPage(
   const next = value.next_cursor === null ? null : parseSessionListCursor(value.next_cursor);
   if (value.next_cursor !== null && !next) return null;
   const last = sessions.at(-1) ?? null;
-  if (next && (!last || !sameSession(next, last))) return null; // cursor must be last row
+  if (next && (!last || !sameSession(next, last) || next.last_received_at !== last.last_received_at))
+    return null; // cursor must be last row (identity + timestamp)
   if (!sessionsOrdered(sessions)) return null;
   if (opts.after) {
     if (sessions.some((r) => sameSession(r, opts.after!))) return null;
@@ -416,15 +422,11 @@ function asText(value: unknown): string | null {
 function clip(text: string, max = 280): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
-function fullText(value: unknown, max = 12000): string | null {
-  if (typeof value === "string") {
-    const t = value;
-    return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
-  }
+function fullText(value: unknown): string | null {
+  if (typeof value === "string") return value;
   if (value == null) return null;
   try {
-    const s = JSON.stringify(value, null, 2);
-    return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
+    return JSON.stringify(value, null, 2);
   } catch {
     return null;
   }

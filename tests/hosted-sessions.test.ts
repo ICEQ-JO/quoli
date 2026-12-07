@@ -512,3 +512,57 @@ test("timestamp/session/event contract validation", () => {
     null,
   );
 });
+
+test("parseSessionListPage accepts forward-back-forward pages when seen history is page-scoped (contract)", () => {
+  const a = sessionRow({ session_id: "a", last_received_at: "2026-12-07T03:00:00.000001Z" });
+  const b = sessionRow({ session_id: "b", last_received_at: "2026-12-07T02:00:00.000001Z" });
+  const c = sessionRow({ session_id: "c", last_received_at: "2026-12-07T01:00:00.000001Z" });
+  const cursorA = { last_received_at: a.last_received_at, source_id: a.source_id, agent: a.agent, session_id: a.session_id };
+  const cursorB = { last_received_at: b.last_received_at, source_id: b.source_id, agent: b.agent, session_id: b.session_id };
+  const page1 = parseSessionListPage({ schema_version: 1, project_id: PID, sessions: [a, b], next_cursor: cursorB }, PID, { after: null, seen: new Set() });
+  assert.ok(page1);
+  const seenBefore2 = new Set([sessionKey(a), sessionKey(b)]);
+  const page2 = parseSessionListPage({ schema_version: 1, project_id: PID, sessions: [c], next_cursor: null }, PID, { after: cursorB, seen: seenBefore2 });
+  assert.ok(page2);
+  // back to page 1 (no forward seen history), then forward to page 2 again
+  const page1Again = parseSessionListPage({ schema_version: 1, project_id: PID, sessions: [a, b], next_cursor: cursorB }, PID, { after: null, seen: new Set() });
+  assert.ok(page1Again);
+  const page2Again = parseSessionListPage({ schema_version: 1, project_id: PID, sessions: [c], next_cursor: null }, PID, { after: cursorB, seen: new Set([sessionKey(a), sessionKey(b)]) });
+  assert.ok(page2Again);
+});
+
+test("event cursor/history allows forward-back-forward when seen is page-scoped", () => {
+  const ctx = { project_id: PID, source_id: SID, agent: "codex" as const, session_id: "s1" };
+  const ev = (n: number) => ({ project_id: PID, source_id: SID, event_id: `33333333-3333-4333-8333-${String(n).padStart(12, "0")}`, source_sequence: n, recorded_at: "2026-12-07T00:00:00Z", received_at: "2026-12-07T00:00:01Z", agent: "codex", payload: { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: `p${n}` } });
+  const page1 = parseSessionEventsPage({ schema_version: 1, ...ctx, events: [ev(1)], next_cursor: { source_sequence: 1, event_id: ev(1).event_id } }, ctx, { after: null, seen: new Set() });
+  assert.ok(page1);
+  const seenBefore2 = new Set(["1:" + ev(1).event_id]);
+  const page2 = parseSessionEventsPage({ schema_version: 1, ...ctx, events: [ev(2)], next_cursor: null }, ctx, { after: { source_sequence: 1, event_id: ev(1).event_id }, seen: seenBefore2 });
+  assert.ok(page2);
+  const page1Again = parseSessionEventsPage({ schema_version: 1, ...ctx, events: [ev(1)], next_cursor: { source_sequence: 1, event_id: ev(1).event_id } }, ctx, { after: null, seen: new Set() });
+  assert.ok(page1Again);
+  const page2Again = parseSessionEventsPage({ schema_version: 1, ...ctx, events: [ev(2)], next_cursor: null }, ctx, { after: { source_sequence: 1, event_id: ev(1).event_id }, seen: new Set(["1:" + ev(1).event_id]) });
+  assert.ok(page2Again);
+});
+
+test("full details are not truncated at 12000 chars", () => {
+  const long = "A".repeat(12050) + "TAIL12000";
+  const ev = summarizeEvent({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_response: { stdout: long } });
+  assert.ok((ev.full ?? "").includes("TAIL12000"));
+});
+
+test("timestamp compare handles +00 and mixed offsets and microseconds", () => {
+  const a = sessionRow({ session_id: "a", last_received_at: "2026-12-07T03:00:00.000002+00:00" });
+  const b = sessionRow({ session_id: "b", last_received_at: "2026-12-07T03:00:00.000001+00" });
+  const c = sessionRow({ session_id: "c", last_received_at: "2026-12-07T02:59:59.999999Z" });
+  const page = parseSessionListPage({ schema_version: 1, project_id: PID, sessions: [a, b, c], next_cursor: null }, PID);
+  assert.ok(page);
+  assert.deepEqual(page.sessions.map((s) => s.session_id), ["a", "b", "c"]);
+});
+
+test("session cursor requires exact last-row timestamp identity", () => {
+  const a = sessionRow({ session_id: "a", last_received_at: "2026-12-07T03:00:00.000001Z" });
+  const b = sessionRow({ session_id: "b", last_received_at: "2026-12-07T02:00:00.000001Z" });
+  const wrongTs = { last_received_at: "2026-12-07T02:00:00.000002Z", source_id: b.source_id, agent: b.agent, session_id: b.session_id };
+  assert.equal(parseSessionListPage({ schema_version: 1, project_id: PID, sessions: [a, b], next_cursor: wrongTs as any }, PID), null);
+});
