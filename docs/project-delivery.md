@@ -81,3 +81,25 @@ consumers/producers and unrelated/nested checkout rejection. These fake-transpor
 tests do not establish receiver idempotency; #153 must verify it against Postgres.
 No real sessions are uploaded. Native capture activation, background draining,
 source recovery UI and full Supabase/runtime acceptance remain open.
+
+## #153 receiver (SQL, not wired to runtime)
+
+`supabase/migrations/20261207100000_project_ingest.sql` adds `public.project_ingest`
+for source-scoped batch append. It validates an active matching project/source/hashed
+`qp_` credential (28000 on auth failure), enforces schema/shape/bounds and rejects
+transcript pointer fields (22023). The server redacts common secret shapes in string
+values before persistence as defense in depth; masking is best-effort and cannot
+prove arbitrary secrets were removed.
+
+Accepted batches are atomic. Identical normalized replays (same IDs and same
+redacted content/timestamp/agent) are acknowledged without duplicate rows;
+conflicting event ID or source-sequence reuse is rejected. Client `recorded_at`
+and server `received_at` are stored separately. `last_seen_at` updates only after
+acceptance. No read API, no browser table grants, and no runtime activation.
+
+Server bounds are conservative canonical limits (1 MiB batch / 512 KiB payload in
+`jsonb::text`) because PostgreSQL JSON formatting can add whitespace over compact
+client JSON; valid compact max-size client batches must not be rejected by that
+formatting difference. `scripts/test-project-ingest.sh` verifies the migration on a
+disposable local Postgres/pgTAP container (including two-session races) but not the
+full hosted Supabase stack, PostgREST, or end-to-end runtime delivery.
