@@ -24,7 +24,6 @@ import {
   type ProjectContextWorktreeState,
 } from "../shared/project-context.ts";
 import { validateRepo } from "./connect.ts";
-import { git } from "./ingest.ts";
 import { nativePath } from "./paths.ts";
 import { redact } from "./redact.ts";
 
@@ -253,27 +252,22 @@ export interface CapturedContext {
   recordedAt: string;
 }
 
-function assertSafePathString(raw: Buffer): string {
-  const s = decodeUtf8Strict(raw);
-  if (s === null) fail("Checkout contains a path that cannot be represented safely");
-  if (!validPathShape(s) || redactionChanges(s))
-    fail("Checkout contains a path that cannot be represented safely");
-  return s;
-}
-
 function normalizeGitPath(s: string): { path: string; nestedRepo: boolean } {
   if (s.endsWith("/")) return { path: s.slice(0, -1), nestedRepo: true };
   return { path: s, nestedRepo: false };
 }
 
-function parentInsideRoot(root: string, abs: string): boolean {
-  // Walk parent segments and ensure no symlink escapes root.
+function parentInsideRoot(root: string, abs: string, nestedRepoDirs: Set<string>): boolean {
+  // Walk parent segments and ensure no symlink escapes root and no nested git boundary exists.
   const rel = relative(root, abs);
   if (!rel || rel === "." || isAbsolute(rel) || rel.split(/[\\/]/)[0] === "..") return false;
   const parts = rel.split(/[\\/]/);
   let cur = root;
   for (let i = 0; i < parts.length - 1; i++) {
-    cur = `${cur}/${parts[i]}`;
+    const seg = parts[i];
+    cur = `${cur}/${seg}`;
+    const relDir = parts.slice(0, i + 1).join("/");
+    if (nestedRepoDirs.has(relDir)) return false;
     let st: ReturnType<typeof lstatSync>;
     try {
       st = lstatSync(cur);
@@ -289,6 +283,16 @@ function parentInsideRoot(root: string, abs: string): boolean {
       return false;
     }
     if (!insideRoot(root, real)) return false;
+    // Independent nested git boundary (dir contains .git file/dir). Cache result.
+    try {
+      const gitEntry = lstatSync(`${cur}/.git`);
+      if (gitEntry.isDirectory() || gitEntry.isFile() || gitEntry.isSymbolicLink()) {
+        nestedRepoDirs.add(relDir);
+        return false;
+      }
+    } catch {
+      // no .git entry
+    }
   }
   return true;
 }
@@ -318,6 +322,7 @@ function readBoundedRegularFile(abs: string, size: number): Buffer | null {
     if (off !== st.size) return null;
     const st2 = fstatSync(fd);
     if (st2.size !== st.size || st2.mtimeMs !== st.mtimeMs) return null;
+    if (st2.dev !== st.dev || (st.ino !== 0 && st2.ino !== st.ino)) return null;
     return buf;
   } finally {
     closeSync(fd);
@@ -395,6 +400,7 @@ export function captureProjectContext(rootInput: string): CapturedContext {
   const files: ProjectContextFile[] = [];
   const omissions: ProjectContextOmission[] = [];
   const seen = new Set<string>();
+  const nestedRepoDirs = new Set<string>(nestedRepoCandidates);
   let totalBytes = 0;
 
   const addOmission = (path: string, reason: ProjectContextOmissionReason) => {
@@ -451,7 +457,7 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       addOmission(path, "outside_root");
       continue;
     }
-    if (!parentInsideRoot(root, abs)) {
+    if (!parentInsideRoot(root, abs, nestedRepoDirs)) {
       addOmission(path, "outside_root");
       continue;
     }
@@ -468,9 +474,19 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       continue;
     }
     if (lst.isDirectory()) {
+      try {
+        const gitEntry = lstatSync(`${abs}/.git`);
+        if (gitEntry.isDirectory() || gitEntry.isFile() || gitEntry.isSymbolicLink()) {
+          nestedRepoDirs.add(path);
+          addOmission(path, "outside_root");
+          continue;
+        }
+      } catch {}
       const nested = gitText(abs, ["rev-parse", "--is-inside-work-tree"]);
-      if (nested === "true") addOmission(path, "outside_root");
-      else addOmission(path, "unreadable");
+      if (nested === "true") {
+        nestedRepoDirs.add(path);
+        addOmission(path, "outside_root");
+      } else addOmission(path, "unreadable");
       continue;
     }
     if (!lst.isFile()) {

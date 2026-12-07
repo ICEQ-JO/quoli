@@ -112,3 +112,58 @@ test("capture reports clean tracked blob sha and omits binary", () => {
     f.cleanup();
   }
 });
+
+test("tracked nested-repo descendants are omitted before probing (review probe)", () => {
+  const temp = mkdtempSync(join(tmpdir(), "quoli-cap-probe-"));
+  const root = join(temp, "repo");
+  try {
+    execFileSync("git", ["init", "-q", root]);
+    git(root, ["config", "user.email", "t@example.test"]);
+    git(root, ["config", "user.name", "T"]);
+    mkdirSync(join(root, "nested"), { recursive: true });
+    writeFileSync(join(root, "nested", "file.txt"), "inner\n");
+    git(root, ["add", "."]);
+    git(root, ["commit", "-qm", "init"]);
+    // now make nested an independent repo after it was tracked
+    execFileSync("git", ["init", "-q", join(root, "nested")]);
+
+    const c = captureProjectContext(root);
+    assert.equal(
+      c.manifest.files.some((x) => x.path.startsWith("nested/")),
+      false,
+    );
+    assert.equal(
+      c.manifest.omissions.some((o) => o.path.startsWith("nested/") && o.reason === "outside_root"),
+      true,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("symlinked parent directory is not followed", () => {
+  const temp = mkdtempSync(join(tmpdir(), "quoli-cap-symp-"));
+  const root = join(temp, "repo");
+  const outside = join(temp, "outside");
+  try {
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "secret.txt"), "SECRET\n");
+    execFileSync("git", ["init", "-q", root]);
+    git(root, ["config", "user.email", "t@example.test"]);
+    git(root, ["config", "user.name", "T"]);
+    writeFileSync(join(root, "ok.txt"), "ok\n");
+    symlinkSync(outside, join(root, "linked"));
+    git(root, ["add", "ok.txt"]);
+    git(root, ["commit", "-qm", "init"]);
+    // linked/secret.txt would be visible via symlink; must not be admitted/read
+    const c = captureProjectContext(root);
+    const text = JSON.stringify(c.manifest);
+    assert.equal(text.includes("SECRET"), false);
+    assert.equal(
+      c.manifest.files.some((x) => x.path.includes("secret")),
+      false,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});

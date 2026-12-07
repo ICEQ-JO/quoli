@@ -58,9 +58,93 @@ function validSequence(value: unknown): value is number {
   );
 }
 
+function manifestWithinBudget(text: string, manifest: ProjectContextManifest): boolean {
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > 1024 * 1024) return false;
+  const entries = manifest.files.length + manifest.omissions.length;
+  // Conservative jsonb::text spacing overhead over compact JSON.
+  const overhead = entries * 20 + 64;
+  return bytes + overhead <= 1024 * 1024;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function isReply(value: unknown, link: ProjectLink): value is ProjectContextPublishReply {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.schema_version !== 1) return false;
+  if (v.project_id !== link.projectId || v.source_id !== link.sourceId) return false;
+  if (typeof v.revision_id !== "string" || !UUID.test(v.revision_id)) return false;
+  if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest))
+    return false;
+  if (v.status !== PROJECT_CONTEXT_STATUS) return false;
+  if (typeof v.duplicate !== "boolean") return false;
+  const keys = Object.keys(v).sort();
+  const expected = [
+    "duplicate",
+    "project_id",
+    "revision_digest",
+    "revision_id",
+    "schema_version",
+    "source_id",
+    "status",
+  ];
+  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
+  return true;
+}
+const FILE_KIND = new Set([
+  "tracked",
+  "untracked",
+  "modified",
+  "added",
+  "deleted",
+  "renamed",
+  "conflicted",
+  "typechange",
+]);
+const OMISSION_REASON = new Set([
+  "sensitive_name",
+  "outside_root",
+  "symlink",
+  "binary",
+  "oversized",
+  "unreadable",
+  "git_metadata",
+  "excluded_policy",
+]);
+function sensitiveManifestPath(path: string): boolean {
+  const parts = path.split("/");
+  for (const p of parts) if (p.toLowerCase() === ".git") return true;
+  const base = (parts[parts.length - 1] ?? "").toLowerCase();
+  if (base.startsWith(".env")) return true;
+  if (base.startsWith("id_rsa")) return true;
+  if (base.startsWith("id_ed25519")) return true;
+  if (["credentials", "credentials.json", "secrets", "secrets.json"].includes(base)) return true;
+  if (/\.(pem|key|p12|pfx)$/.test(base)) return true;
+  return false;
+}
+function safeManifestPath(path: unknown): path is string {
+  if (typeof path !== "string" || !path || [...path].length > 512) return false;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in paths
+  if (/[\x00-\x1f\x7f\\:]/.test(path) || path.startsWith("/")) return false;
+  const parts = path.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) return false;
+  if (sensitiveManifestPath(path)) return false;
+  return true;
+}
 function isManifest(value: unknown): value is ProjectContextManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
+  const keys = Object.keys(v).sort();
+  const expected = [
+    "files",
+    "head_commit",
+    "omissions",
+    "policy_version",
+    "root_kind",
+    "schema_version",
+    "worktree_state",
+  ];
+  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
   if (v.schema_version !== 1 || v.policy_version !== "project-context-manifest-v1") return false;
   if (v.root_kind !== "git-checkout") return false;
   if (
@@ -73,33 +157,66 @@ function isManifest(value: unknown): value is ProjectContextManifest {
   if (!["clean", "dirty", "unknown"].includes(String(v.worktree_state))) return false;
   if (!Array.isArray(v.files) || !Array.isArray(v.omissions)) return false;
   if (v.files.length + v.omissions.length > 5000) return false;
-  return true;
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function isReply(value: unknown, link: ProjectLink): value is ProjectContextPublishReply {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  if (v.schema_version !== 1) return false;
-  if (v.project_id !== link.projectId || v.source_id !== link.sourceId) return false;
-  if (typeof v.revision_id !== "string" || !UUID.test(v.revision_id)) return false;
-  if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest))
-    return false;
-  if (v.status !== PROJECT_CONTEXT_STATUS) return false;
-  if (typeof v.duplicate !== "boolean") return false;
-  // exact envelope
-  const keys = Object.keys(v).sort();
-  const expected = [
-    "duplicate",
-    "project_id",
-    "revision_digest",
-    "revision_id",
-    "schema_version",
-    "source_id",
-    "status",
-  ];
-  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
+  let total = 0;
+  let prev: string | null = null;
+  for (const f of v.files) {
+    if (!f || typeof f !== "object" || Array.isArray(f)) return false;
+    const r = f as Record<string, unknown>;
+    const fk = Object.keys(r).sort();
+    const fe = ["blob_sha", "kind", "old_path", "path", "size_bytes", "text"];
+    if (fk.length !== fe.length || fk.some((k, i) => k !== fe[i])) return false;
+    if (!safeManifestPath(r.path) || !FILE_KIND.has(String(r.kind))) return false;
+    if (
+      prev !== null &&
+      !(Buffer.from(prev, "utf8").compare(Buffer.from(r.path as string, "utf8")) < 0)
+    )
+      return false;
+    prev = r.path as string;
+    if (
+      !(
+        r.blob_sha === null ||
+        (typeof r.blob_sha === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(r.blob_sha))
+      )
+    )
+      return false;
+    if (
+      typeof r.size_bytes !== "number" ||
+      !Number.isInteger(r.size_bytes) ||
+      r.size_bytes < 0 ||
+      r.size_bytes > 512 * 1024
+    )
+      return false;
+    if (typeof r.text !== "boolean") return false;
+    if (r.kind === "renamed") {
+      if (!safeManifestPath(r.old_path)) return false;
+    } else {
+      if (r.old_path !== null) return false;
+    }
+    if (r.kind === "deleted") {
+      if (r.text !== false || r.size_bytes !== 0 || r.blob_sha !== null) return false;
+    } else {
+      if (r.text !== true) return false;
+    }
+    total += r.size_bytes;
+  }
+  if (total > 512 * 1024 * 1024) return false;
+  prev = null;
+  for (const o of v.omissions) {
+    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+    const r = o as Record<string, unknown>;
+    const ok = Object.keys(r).sort();
+    const oe = ["path", "reason"];
+    if (ok.length !== oe.length || ok.some((k, i) => k !== oe[i])) return false;
+    if (!safeManifestPath(r.path) || !OMISSION_REASON.has(String(r.reason))) return false;
+    if (
+      prev !== null &&
+      !(Buffer.from(prev, "utf8").compare(Buffer.from(r.path as string, "utf8")) < 0)
+    )
+      return false;
+    prev = r.path as string;
+  }
+  const fileSet = new Set((v.files as Array<{ path: string }>).map((x) => x.path));
+  for (const o of v.omissions as Array<{ path: string }>) if (fileSet.has(o.path)) return false;
   return true;
 }
 
@@ -286,7 +403,7 @@ export class ProjectContextOutbox {
     if (!validRecordedAt(recordedAt)) err("Manifest timestamp is invalid");
     const text = JSON.stringify(manifest);
     const bytes = Buffer.byteLength(text, "utf8");
-    if (bytes > 1024 * 1024) err("Manifest exceeds the supported limit");
+    if (!manifestWithinBudget(text, manifest)) err("Manifest exceeds the supported limit");
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const state = this.db
@@ -309,6 +426,11 @@ export class ProjectContextOutbox {
         this.db.exec("COMMIT");
         return { sequence: Number(existing.sequence), reused: true };
       }
+      const pendingTotal = this.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as
+        | { n: number }
+        | undefined;
+      if (Number(pendingTotal?.n ?? 0) > 0)
+        err("Project context delivery is blocked; resolve the connection before publishing");
 
       const row = this.db
         .prepare("SELECT next_sequence FROM source_state WHERE project_id=? AND source_id=?")
@@ -376,7 +498,8 @@ export class ProjectContextOutbox {
         } catch {
           manifest = null as unknown as ProjectContextManifest;
         }
-        if (!isManifest(manifest)) {
+        const rowText = String(row.manifest);
+        if (!isManifest(manifest) || !manifestWithinBudget(rowText, manifest)) {
           failure = "schema";
         } else {
           // Revalidate full binding authority before every transmission.
@@ -566,54 +689,18 @@ export async function projectContextCli(args: string[]): Promise<number> {
     console.error("Usage: quoli project context publish <absolute-repo-path>");
     return 1;
   }
-  let outbox: ProjectContextOutbox | undefined;
   try {
-    const root = validateRepo(args[1]);
-    const link = loadProjectLink(root);
-    if (!link || link.root !== root || link.consent !== "full-project-v1") {
-      console.error("Project context publish unavailable: no valid project connection");
-      return 1;
-    }
-    projectService(link.service);
-    outbox = new ProjectContextOutbox(root);
-
-    let sequence: number;
-    let reused = false;
-    const pending = outbox.pendingForCurrentBinding();
-    if (pending) {
-      sequence = Number(pending.sequence);
-      reused = true;
-    } else {
-      const captured = captureProjectContext(root);
-      const live = loadProjectLink(root);
-      if (!live || bindingKey(live) !== bindingKey(link)) {
-        console.error("Project context publish stopped: connection changed");
-        return 1;
-      }
-      const staged = outbox.stageCaptured(captured.manifest, captured.recordedAt);
-      sequence = staged.sequence;
-      reused = staged.reused;
-      if (staged.reused) {
-        // Another concurrent invocation staged first; do not send a second capture.
-      }
-    }
-    if (!reused) {
-      await outbox.flush();
-    } else {
-      // Retry existing pending only.
-      await outbox.flush();
-    }
-    const status = outbox.status();
+    const result = await publishProjectContext(args[1]);
     const published =
-      status.lastPublishedDigest !== null && status.pendingForSource === 0 && !status.blocked;
+      result.lastPublishedDigest !== null && result.pendingForSource === 0 && !result.blocked;
     console.log(
       JSON.stringify({
         published,
-        pending: status.pendingForSource > 0,
-        blocked: status.blocked,
+        pending: result.pendingForSource > 0,
+        blocked: result.blocked,
         status: published ? PROJECT_CONTEXT_STATUS : "pending",
-        sequence,
-        digest: status.lastPublishedDigest,
+        sequence: result.sequence,
+        digest: result.lastPublishedDigest,
       }),
     );
     return published ? 0 : 1;
@@ -643,9 +730,5 @@ export async function projectContextCli(args: string[]): Promise<number> {
       : "Project context publish unavailable";
     console.error(safe);
     return 1;
-  } finally {
-    try {
-      outbox?.close();
-    } catch {}
   }
 }

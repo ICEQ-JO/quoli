@@ -379,3 +379,40 @@ test("malformed/wrong-identity ACK keeps pending and does not advance sequence",
     f.cleanup();
   }
 });
+
+test("stage/flush reject manifests with extra fields or secret-shaped metadata", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextOutbox(f.root);
+    try {
+      const bad = {
+        schema_version: 1,
+        policy_version: "project-context-manifest-v1",
+        root_kind: "git-checkout",
+        head_commit: null,
+        worktree_state: "clean",
+        files: [
+          {
+            path: ".env",
+            kind: "untracked",
+            blob_sha: null,
+            size_bytes: 1,
+            text: true,
+            old_path: null,
+            extra: "SECRET",
+          },
+        ],
+        omissions: [],
+      } as unknown as import("../shared/project-context.ts").ProjectContextManifest;
+      assert.throws(
+        () => outbox.stageCaptured(bad, new Date().toISOString()),
+        /Manifest is invalid/,
+      );
+      assert.equal(outbox.pendingForCurrentBinding(), null);
+    } finally {
+      outbox.close();
+    }
+  } finally {
+    f.cleanup();
+  }
+});
