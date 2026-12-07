@@ -467,6 +467,14 @@ typecheck, touched lint and build. This records a personal decision at stored
 evidence, never correctness or proof all pages were viewed; real service
 authentication remains unverified.
 
+The #170 HTTP check exposed a transport-contract problem: deterministic review
+conflicts used `40001`, which older PostgREST versions may retry as serialization
+failures. Phase 1.5/5 #174 changes only those application conflicts to `PT409`
+(HTTP 409), preserving state checks and lock ordering. The browser handles the
+explicit conflict without automatically retrying. SQL regression/race checks
+passed; real pinned-gateway confirmation remains open. See the
+[conflict contract and primary references](project-review-state.md).
+
 Phase 3/5 [#160](https://github.com/ICEQ-JO/quoli/issues/160) adds the
 [disposable gateway check](project-gateway-check.md). Coordinator validation on
 Node24 passed the copied release's actual HTTP grant/link/setup/capture/offline

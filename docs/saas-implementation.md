@@ -25,6 +25,7 @@ it does not declare the proposed SaaS shipped.
 | [#167](https://github.com/ICEQ-JO/quoli/issues/167) | Hosted session browser and recorded activity (part of #141) | Reviewed gated browser: namespaced sessions, bounded activity, full recorded details and safe paging; synthetic browser acceptance verified; full hosted lens parity remains separate |
 | [#170](https://github.com/ICEQ-JO/quoli/issues/170) | Owner-read/review HTTP acceptance (part of #141/#144) | Supporting implementation in progress against real disposable PostgREST, with synthetic auth |
 | [#171](https://github.com/ICEQ-JO/quoli/issues/171) | Hosted durable review actions (part of #141/#144) | Reviewed finish/undo with revision-aware status; 24 pure tests and 37 synthetic browser milestones passed, including stale mutation/preflight A → B → A; real service auth remains unverified |
+| [#174](https://github.com/ICEQ-JO/quoli/issues/174) | Non-retryable stale review conflicts | Application conflicts changed from retryable 40001 to HTTP409/PT409; 76 SQL assertions/races and 24 pure tests passed; actual gateway confirmation remains #170 |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
 | [#144](https://github.com/ICEQ-JO/quoli/issues/144) | Analytics and durable user state | Depends on review/lenses |
