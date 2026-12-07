@@ -372,3 +372,78 @@ and acceptance/privacy/test gates. No implementation acceptance criterion is mar
 as passed by this research. All vendor sources above were opened; some documentation
 HTML views were noisy or intermittently unavailable, so canonical/raw versions were
 used where available. Unverified internal details were excluded rather than guessed.
+
+## F. Hosting follow-up: Vercel and Supabase
+
+Owner asked whether the complete SaaS makes sense on Vercel plus Supabase. The
+recommendation is yes for an initial deployment, conditional on code-indexing and
+storage-volume measurements. No hosted workload or billing change was performed.
+
+### S21. Vercel functions fit the web/API path with bounded work
+
+Sources: [function limits](https://vercel.com/docs/functions/limitations),
+[current extended duration announcement](https://vercel.com/changelog/vercel-functions-can-now-run-up-to-30-minutes),
+[current WebSocket availability](https://vercel.com/changelog/websocket-support-is-now-generally-available).
+
+**Verified:** requests default to 4.5 MB, with a larger-request opt-in beta.
+Function duration/memory limits depend on configuration; longer durations are not
+an unlimited worker. Current Vercel supports WebSockets, superseding older pages
+claiming otherwise.
+
+**Inference:** use short API calls and bounded jobs. Send large context artifacts
+directly to authorized storage. Benchmark indexing before deciding whether another
+worker host is necessary; no unsupported blanket claim that serverless cannot run it.
+
+### S22. Supabase offers the main service building blocks
+
+Sources: [Queues](https://supabase.com/docs/guides/queues),
+[queue quickstart](https://supabase.com/docs/guides/queues/quickstart),
+[Edge function limits](https://supabase.com/docs/guides/functions/limits),
+[database connections](https://supabase.com/docs/guides/database/connecting-to-postgres).
+
+**Verified:** Supabase has durable pull-based queues; code must consume them. Edge
+workers have CPU/memory/wall-time limits; the documented CPU ceiling is 2 seconds
+and memory 256 MB. Connection methods include pooling suited to serverless use.
+
+**Inference:** Postgres/queues can support early operations. The CPU-heavy existing
+Node/WASM graph needs an appropriate Node execution environment and measurement,
+not an assumption that long wall-clock allowance supplies CPU. A queue visibility
+window is not an application exactly-once guarantee.
+
+### S23. Private artifacts and access rules need explicit design
+
+Sources: [resumable uploads](https://supabase.com/docs/guides/storage/uploads/resumable-uploads),
+[row-level security](https://supabase.com/docs/guides/database/postgres/row-level-security).
+
+**Verified:** Supabase supports direct/resumable storage uploads and Postgres access
+policies. Privileged service credentials have different security properties from
+ordinary authenticated clients.
+
+**Inference:** private object storage fits larger source/diff artifacts; project-bound
+upload admission, signed access, object validation and deletion remain Quoli's jobs.
+Use one shared tenant-aware service initially, not one vendor instance per customer.
+
+### S24. Realtime is a delivery optimization, not durable storage
+
+Source: [Supabase Realtime limits](https://supabase.com/docs/guides/realtime/limits).
+
+**Verified:** connection, message-throughput and payload limits are plan-dependent.
+
+**Inference:** begin with authenticated refresh. If realtime is added, small
+project-change notifications plus durable queries are preferable to broadcasting
+large source/tool outputs to every viewer. Measure fan-out and reconnection load.
+
+### S25. Starting prices do not predict the production bill
+
+Sources: [Vercel pricing](https://vercel.com/pricing),
+[Vercel Hobby terms](https://vercel.com/legal/terms),
+[Supabase pricing](https://supabase.com/pricing).
+
+**Verified at research date:** Vercel Pro starts at $20/month; Supabase Pro starts
+at $25/month. Extra seats, projects, compute and usage can add charges. Vercel Hobby
+is restricted to personal/non-commercial use; Supabase Free can pause after inactivity.
+
+**Inference:** about $45/month is a baseline subscription illustration for one
+Vercel developer seat and one baseline production Supabase project, not a price
+quote, capacity promise or total budget. Measure retained bytes, egress, database
+load, indexing CPU and operational costs before setting Quoli prices or quotas.

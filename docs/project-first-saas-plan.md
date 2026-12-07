@@ -705,3 +705,83 @@ capture, hidden reasoning, exact ownership, safe code or deployed correctness.
 The next action is to approve the bounded capture feasibility and project-connection
 implementation scope in A/B/C; the cloud-first product boundary is already decided.
 No implementation should begin by rebuilding the dashboard or launching billing.
+
+## 15. Proposed hosting: Vercel plus Supabase
+
+Owner hosting preference: Vercel, with Supabase or a similar managed backend.
+Assessment checked 2026-12-07: **a reasonable initial stack**, not a benchmarked
+capacity guarantee. The current repository already uses Supabase for accounts/team
+summaries and Vercel for public hosting. Expand that foundation rather than migrate
+frameworks or providers to make the first cloud project work.
+
+| Component | Initial location | Responsibility |
+| --- | --- | --- |
+| App and website | Vercel | Existing React frontend, project/account shell and deployments |
+| Project API/ingest | Vercel Node functions | Validate grants, accept bounded event batches, return queries and authorize artifact transfers |
+| Identity and structured records | Supabase Auth + Postgres | Users, projects/memberships, events, usage, derived summaries, settings and evidence-bound review state |
+| Larger evidence/context | Private Supabase Storage | Versioned source/config/diff/output artifacts; metadata and authorization references in Postgres |
+| Durable jobs | Supabase Queues | Persist derivation/index/cleanup jobs; a consumer must actually claim, execute and acknowledge them |
+| Background execution | Initially bounded Vercel Node jobs | Process small jobs from the queue; add a dedicated Node worker only if measured indexing/latency needs it |
+| Dashboard updates | Initially authenticated refresh, then Supabase Realtime if needed | Notify a project that data changed; fetch durable records rather than broadcast full outputs |
+
+One production application and a shared tenant-aware database are sufficient to
+start. A Quoli customer project is a database object, not a separate Vercel deployment
+or Supabase instance. Separate staging/production infrastructure and operational
+costs still need budgeting. Put compute near the database and use a supported pooled
+connection mode or Data API; request concurrency must not open unlimited DB sessions.
+
+Suggested ingestion path: collector submits small batches to the authenticated API;
+the service durably commits evidence and needed job records before acknowledging.
+Large approved artifacts upload directly to private Storage using short-lived,
+server-authorized upload capabilities. Keep pending/complete artifact state and
+verify size/type/project ownership; a successful byte upload alone does not admit
+an artifact into a project. Retry and orphan cleanup must not create public access.
+
+The current Vercel request limit is 4.5 MB by default, with an opt-in larger-body
+beta. Design small batches/direct storage uploads instead of depending on a beta
+limit. Functions remain bounded executions; neither `waitUntil` nor a queue alone
+provides unlimited durable execution. Queue consumers need retries and idempotency.
+Do not claim application-level exactly-once processing from a queue visibility window.
+
+Supabase Edge Functions currently document 256 MB memory and 2 seconds CPU per
+worker, with separate wall-clock limits. They are not the default home for Quoli's
+CPU-bound TypeScript/tree-sitter code graph. Benchmark the existing Node/WASM engine
+against representative snapshots in Vercel Node before committing to serverless-only
+indexing. If necessary, add one portable worker process/container using the same
+queue and storage; keep the web/API/database stack. A locally produced graph can
+bootstrap capture, but should retain its source/version provenance and cannot be a
+secret laptop dependency for historical cloud views.
+
+Do not rely on outdated claims that Vercel cannot serve WebSockets: official current
+changelog says support is generally available. That does not make a custom socket
+service necessary; authenticated refresh is simpler for the first slice. Supabase
+Realtime limits and fan-out must be measured before streaming every tool event.
+
+At checked list pricing, Vercel Pro starts at $20/month and Supabase Pro at
+$25/month. A **rough starting subscription floor is about $45/month** for one Vercel
+developer seat and one baseline Supabase production project, before usage, added
+compute/projects/seats, email, backup options, monitoring, tax and other services.
+This is not a forecast or a cap. Recheck prices at purchase. Commercial Vercel use
+should not be budgeted on Hobby; its terms restrict that plan to personal or
+non-commercial use. Supabase Free can pause after inactivity and is not the proposed
+production availability baseline.
+
+Big cost drivers are retained event/output volume, repeated source snapshots,
+indexes, artifact egress and indexing CPU. Batch writes, deduplicate within the
+project security boundary, scan changes incrementally, paginate reads and define
+retention before launch. Measure database, object-storage, queue-age, failed-upload
+and processing-latency metrics. Logs must not copy raw prompts/code/credentials.
+
+A full SaaS also adds operational responsibilities: tested project isolation on
+records and blobs, rate limits/abuse controls, backups and restore, deletion across
+artifacts/derived state, and a compatible upgrade/export path. Supabase row-level
+security helps enforce access; privileged server credentials can bypass it, so the
+API must independently bind each operation to the verified project grant. Reuse
+existing security conventions; don't treat adding Auth as completing authorization.
+
+No Redis, Kafka, Kubernetes, search cluster, vector database or AI-summary service is
+required by the initial architecture. Add infrastructure only after a measured
+workload or a required user capability justifies it. Keep the service/worker code
+portable so self-hosting is a real option rather than a Vercel-only promise.
+
+Sources and current-limit caveats: [research ledger S21–S25](research/project-first-saas.md#s21-vercel-functions-fit-the-webapi-path-with-bounded-work).
