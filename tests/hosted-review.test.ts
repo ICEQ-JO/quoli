@@ -132,6 +132,52 @@ test("parseReviewState rejects identity/schema/anchor/derived mismatches", () =>
     ),
     null,
   );
+  // anchor with state_version 0 is impossible
+  assert.equal(
+    parseReviewState(
+      base({
+        state_version: 0,
+        reviewed_event_count: 2,
+        reviewed_max_source_sequence: 10,
+        reviewed_at: "2026-12-07T00:00:00Z",
+        is_reviewed: true,
+      }),
+      CTX,
+    ),
+    null,
+  );
+  // reviewed count cannot exceed current count (append-only)
+  assert.equal(
+    parseReviewState(
+      base({
+        state_version: 1,
+        current_event_count: 2,
+        current_max_source_sequence: 10,
+        reviewed_event_count: 3,
+        reviewed_max_source_sequence: 10,
+        reviewed_at: "2026-12-07T00:00:00Z",
+        is_reviewed: false,
+      }),
+      CTX,
+    ),
+    null,
+  );
+  // reviewed max cannot exceed current max (append-only)
+  assert.equal(
+    parseReviewState(
+      base({
+        state_version: 1,
+        current_event_count: 2,
+        current_max_source_sequence: 10,
+        reviewed_event_count: 2,
+        reviewed_max_source_sequence: 11,
+        reviewed_at: "2026-12-07T00:00:00Z",
+        is_reviewed: false,
+      }),
+      CTX,
+    ),
+    null,
+  );
   // unsafe ints
   assert.equal(parseReviewState(base({ state_version: -1 }), CTX), null);
   assert.equal(parseReviewState(base({ current_event_count: 1.2 }), CTX), null);

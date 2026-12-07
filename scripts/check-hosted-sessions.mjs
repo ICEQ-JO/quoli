@@ -346,8 +346,10 @@ function makeApi(state) {
         state.delayReviewGet &&
         `${req.p_project_id}:${req.p_session_id}` === state.delayReviewGet.key
       ) {
-        state.delayReviewGet.gate.started++;
-        await state.delayReviewGet.gate.promise;
+        const gate = state.delayReviewGet.gate;
+        if (state.delayReviewGet.once) state.delayReviewGet = null;
+        gate.started++;
+        await gate.promise;
       }
       if (typeof state.reviewGetResponse === "function")
         return reply(200, state.reviewGetResponse(req));
@@ -707,6 +709,11 @@ async function main() {
     "desktop:review-malformed-recovery",
     "desktop:review-stale-switch-safe",
     "desktop:review-keyboard",
+    "desktop:review-delayed-finish-aba-safe",
+    "desktop:review-delayed-undo-aba-safe",
+    "desktop:review-preflight-aba-no-write",
+    "desktop:review-refresh-disabled-during-mutation",
+    "desktop:review-signout-delayed-safe",
   ];
   for (const r of required) assert(results.includes(r), `missing ${r}`);
   console.log(`PASS: ${results.length} milestones (${required.length} required)`);
@@ -1336,6 +1343,178 @@ async function runDesktop(browser, base, axeSource) {
   await page.keyboard.press("Enter");
   await page.getByText("Review decision undone.", { exact: false }).waitFor({ timeout: 10_000 });
   record("desktop:review-keyboard");
+
+  // delayed finish A-B-A: stale result must not overwrite current A
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  state.reviewByKey[otherRevKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const gateFinishABA = makeGate();
+  state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishABA };
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await waitFor(() => gateFinishABA.started >= 1, "review finish ABA delayed");
+  await page.getByRole("button", { name: /Other session/ }).click();
+  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  gateFinishABA.release();
+  await page.waitForTimeout(300);
+  assert.equal(
+    await page.getByText("Marked reviewed for this stored evidence revision.").count(),
+    0,
+  );
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  state.delayReviewFinish = null;
+  record("desktop:review-delayed-finish-aba-safe");
+
+  // delayed undo A-B-A
+  state.reviewByKey[revKey] = {
+    state_version: 1,
+    reviewed_event_count: 4,
+    reviewed_max_source_sequence: 902,
+    reviewed_at: "2026-12-07T12:00:00Z",
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  const gateUndoABA = makeGate();
+  state.delayReviewUndo = { key: `${ALPHA}:alpha-s`, gate: gateUndoABA };
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await waitFor(() => gateUndoABA.started >= 1, "review undo ABA delayed");
+  await page.getByRole("button", { name: /Other session/ }).click();
+  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  gateUndoABA.release();
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByText("Review decision undone.").count(), 0);
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.delayReviewUndo = null;
+  record("desktop:review-delayed-undo-aba-safe");
+
+  // delayed preflight A-B-A must not send old write
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const gateGetABA = makeGate();
+  state.delayReviewGet = { key: `${ALPHA}:alpha-s`, gate: gateGetABA, once: true };
+  const finishCallsBeforeABA = state.reviewFinishCalls.length;
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await waitFor(() => gateGetABA.started >= 1, "review preflight ABA delayed");
+  await page.getByRole("button", { name: /Other session/ }).click();
+  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  gateGetABA.release();
+  await page.waitForTimeout(300);
+  assert.equal(state.reviewFinishCalls.length - finishCallsBeforeABA, 0);
+  state.delayReviewGet = null;
+  record("desktop:review-preflight-aba-no-write");
+
+  // refresh-vs-mutation: refresh disabled while mutation in flight
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const gateFinishBusy = makeGate();
+  state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishBusy };
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await waitFor(() => gateFinishBusy.started >= 1, "review finish busy");
+  await page
+    .getByRole("button", { name: "Refresh activity", exact: true })
+    .isDisabled()
+    .then((v) => assert.equal(v, true));
+  gateFinishBusy.release();
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.delayReviewFinish = null;
+  record("desktop:review-refresh-disabled-during-mutation");
+
+  // signout/account guard for delayed mutation
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const gateFinishSignout = makeGate();
+  state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishSignout };
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await waitFor(() => gateFinishSignout.started >= 1, "review finish signout delayed");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Sign in with GitHub", exact: true })
+    .waitFor({ timeout: 10_000 });
+  gateFinishSignout.release();
+  await page.waitForTimeout(300);
+  assert.equal(
+    await page.getByText("Marked reviewed for this stored evidence revision.").count(),
+    0,
+  );
+  state.delayReviewFinish = null;
+  record("desktop:review-signout-delayed-safe");
+
+  // restore signed-in session for remaining checks
+  state.user = {
+    id: "user-1",
+    email: "owner@example.test",
+    aud: "authenticated",
+    role: "authenticated",
+    app_metadata: {},
+    user_metadata: {},
+  };
+  state.authResponse = authStateFor("user-1", "owner@example.test", 1);
+  state.projects = [
+    { project_id: ALPHA, name: "alpha", created_at: "2026-12-07T00:00:00Z" },
+    { project_id: BETA, name: "beta", created_at: "2026-12-07T00:00:00Z" },
+  ];
+  await page.evaluate(
+    (next) => {
+      localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(next));
+      const bc = new BroadcastChannel("sb-xjmuqwertdohaqlljyhw-auth-token");
+      bc.postMessage({ event: "SIGNED_IN", session: next });
+      bc.close();
+    },
+    authStateFor("user-1", "owner@example.test", 1),
+  );
+  await page.getByText("alpha").first().waitFor({ timeout: 10_000 });
 
   // wrong-row cursor is rejected by UI
   state.sessionsByProject[ALPHA] = [

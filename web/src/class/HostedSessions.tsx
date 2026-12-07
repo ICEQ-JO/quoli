@@ -100,6 +100,7 @@ export function HostedSessions({ client, projectId }: Props) {
   const [reviewMsg, setReviewMsg] = useState<string | null>(null);
   const reviewReq = useRef(0);
   const reviewEpoch = useRef(0);
+  const reviewOp = useRef(0);
   const reviewRef = useRef<ReviewState | null>(null);
 
   const listPageIds = useRef<Record<number, string[]>>({});
@@ -447,7 +448,7 @@ export function HostedSessions({ client, projectId }: Props) {
 
   const refreshEvents = () => {
     const ref = selectedRef.current;
-    if (!ref) return;
+    if (!ref || reviewBusy) return;
     setReviewMsg(null);
     eventsEpoch.current += 1;
     eventCursorStack.current = [null];
@@ -465,10 +466,20 @@ export function HostedSessions({ client, projectId }: Props) {
     );
   };
 
-  const refreshReviewBeforeMutation = async (ref: SessionRef): Promise<ReviewState | null> => {
+  const isReviewCurrent = (ref: SessionRef, epoch: number, op: number) =>
+    mounted.current &&
+    op === reviewOp.current &&
+    epoch === reviewEpoch.current &&
+    sameSession(selectedRef.current, ref);
+
+  const refreshReviewBeforeMutation = async (
+    ref: SessionRef,
+    epoch: number,
+    op: number,
+  ): Promise<ReviewState | null> => {
     const before = reviewRef.current;
     const res = await loadReview(ref, { expect: before });
-    if (!res.ok || res.stale) return null;
+    if (!isReviewCurrent(ref, epoch, op) || !res.ok || res.stale) return null;
     if (before && reviewChanged(before, res.state)) {
       setReviewMsg(
         "Stored evidence or review state changed since this status loaded. Review the updated status, then try again.",
@@ -481,13 +492,16 @@ export function HostedSessions({ client, projectId }: Props) {
   const finishReview = async () => {
     const ref = selectedRef.current;
     if (!ref || reviewBusy) return;
+    const epoch = reviewEpoch.current;
+    const op = ++reviewOp.current;
     setReviewMsg(null);
     setReviewError(null);
     setReviewBusy("finish");
     try {
-      const current = await refreshReviewBeforeMutation(ref);
-      if (!current) return;
+      const current = await refreshReviewBeforeMutation(ref, epoch, op);
+      if (!current || !isReviewCurrent(ref, epoch, op)) return;
       if (!canMarkReviewed(current)) {
+        if (!isReviewCurrent(ref, epoch, op)) return;
         setReviewMsg(
           current.current_event_count === 0
             ? "No stored evidence is recorded for this session yet."
@@ -504,12 +518,11 @@ export function HostedSessions({ client, projectId }: Props) {
         p_expected_event_count: current.current_event_count,
         p_expected_max_source_sequence: current.current_max_source_sequence,
       });
-      if (!mounted.current || !sameSession(selectedRef.current, ref) || reviewEpoch.current < 0)
-        return;
+      if (!isReviewCurrent(ref, epoch, op)) return;
       if (error) {
         if (isStaleError(error)) {
           await loadReview(ref, { expect: current });
-          if (!mounted.current || !sameSession(selectedRef.current, ref)) return;
+          if (!isReviewCurrent(ref, epoch, op)) return;
           setReviewError(
             "Review state changed before this action was saved. Refreshing status; review it, then try again.",
           );
@@ -524,7 +537,7 @@ export function HostedSessions({ client, projectId }: Props) {
         agent: ref.agent,
         session_id: ref.session_id,
       });
-      if (!mounted.current || !sameSession(selectedRef.current, ref)) return;
+      if (!isReviewCurrent(ref, epoch, op)) return;
       if (!parsed) {
         setReviewError("The project service returned an unexpected response.");
         return;
@@ -533,23 +546,26 @@ export function HostedSessions({ client, projectId }: Props) {
       setReview(parsed);
       setReviewMsg("Marked reviewed for this stored evidence revision.");
     } catch {
-      if (!mounted.current || !sameSession(selectedRef.current, ref)) return;
+      if (!isReviewCurrent(ref, epoch, op)) return;
       setReviewError(formatError(null));
     } finally {
-      if (mounted.current && sameSession(selectedRef.current, ref)) setReviewBusy(null);
+      if (isReviewCurrent(ref, epoch, op)) setReviewBusy(null);
     }
   };
 
   const undoReview = async () => {
     const ref = selectedRef.current;
     if (!ref || reviewBusy) return;
+    const epoch = reviewEpoch.current;
+    const op = ++reviewOp.current;
     setReviewMsg(null);
     setReviewError(null);
     setReviewBusy("undo");
     try {
-      const current = await refreshReviewBeforeMutation(ref);
-      if (!current) return;
+      const current = await refreshReviewBeforeMutation(ref, epoch, op);
+      if (!current || !isReviewCurrent(ref, epoch, op)) return;
       if (!canUndoReview(current)) {
+        if (!isReviewCurrent(ref, epoch, op)) return;
         setReviewMsg("No saved review decision to undo.");
         return;
       }
@@ -560,12 +576,11 @@ export function HostedSessions({ client, projectId }: Props) {
         p_session_id: ref.session_id,
         p_expected_state_version: current.state_version,
       });
-      if (!mounted.current || !sameSession(selectedRef.current, ref) || reviewEpoch.current < 0)
-        return;
+      if (!isReviewCurrent(ref, epoch, op)) return;
       if (error) {
         if (isStaleError(error)) {
           await loadReview(ref, { expect: current });
-          if (!mounted.current || !sameSession(selectedRef.current, ref)) return;
+          if (!isReviewCurrent(ref, epoch, op)) return;
           setReviewError(
             "Review state changed before this action was saved. Refreshing status; review it, then try again.",
           );
@@ -580,7 +595,7 @@ export function HostedSessions({ client, projectId }: Props) {
         agent: ref.agent,
         session_id: ref.session_id,
       });
-      if (!mounted.current || !sameSession(selectedRef.current, ref)) return;
+      if (!isReviewCurrent(ref, epoch, op)) return;
       if (!parsed) {
         setReviewError("The project service returned an unexpected response.");
         return;
@@ -589,10 +604,10 @@ export function HostedSessions({ client, projectId }: Props) {
       setReview(parsed);
       setReviewMsg("Review decision undone. This session is not marked reviewed.");
     } catch {
-      if (!mounted.current || !sameSession(selectedRef.current, ref)) return;
+      if (!isReviewCurrent(ref, epoch, op)) return;
       setReviewError(formatError(null));
     } finally {
-      if (mounted.current && sameSession(selectedRef.current, ref)) setReviewBusy(null);
+      if (isReviewCurrent(ref, epoch, op)) setReviewBusy(null);
     }
   };
 
@@ -729,7 +744,7 @@ export function HostedSessions({ client, projectId }: Props) {
                 type="button"
                 className="btn"
                 onClick={refreshEvents}
-                disabled={eventsLoading}
+                disabled={eventsLoading || !!reviewBusy}
                 aria-busy={eventsLoading}
               >
                 Refresh activity

@@ -1,6 +1,7 @@
 /** Pure hosted session review-state helpers (no DOM/React/Supabase). */
 
-import type { Agent, SessionRef } from "./hosted-sessions.ts";
+import { AGENT_KINDS, type AgentKind } from "../../../shared/model.ts";
+import { isUuid, type SessionRef } from "./hosted-sessions.ts";
 
 export type ReviewState = {
   schema_version: 1;
@@ -17,12 +18,8 @@ export type ReviewState = {
   is_reviewed: boolean;
 };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-function isUuid(v: unknown): v is string {
-  return typeof v === "string" && UUID.test(v);
-}
-const AGENTS = new Set(["claude-code", "codex", "opencode", "pi"]);
-function isAgent(v: unknown): v is Agent {
+const AGENTS = new Set<string>(AGENT_KINDS);
+function isAgent(v: unknown): v is AgentKind {
   return typeof v === "string" && AGENTS.has(v);
 }
 function isSessionId(v: unknown): v is string {
@@ -105,11 +102,13 @@ export function parseReviewState(
   const rm = value.reviewed_max_source_sequence;
   const ra = value.reviewed_at;
   const anchorNull = re === null && rm === null && ra === null;
-  const anchorPresent = re !== null || rm !== null || ra !== null;
-  if (!anchorNull) {
+  const anchorFull = re !== null && rm !== null && ra !== null;
+  if (!anchorNull && !anchorFull) return null;
+  if (anchorFull) {
     if (!isSafePosInt(re) || !isSafePosInt(rm) || !isIsoTs(ra)) return null;
-  } else if (anchorPresent) {
-    return null;
+    if (value.state_version === 0) return null;
+    if ((re as number) > value.current_event_count) return null;
+    if ((rm as number) > (max as number)) return null;
   }
 
   if (typeof value.is_reviewed !== "boolean") return null;
