@@ -1,7 +1,7 @@
 # Project context contract (Phase 2 / #142)
 
-Date: 2026-12-07. Status: **proposal + first-slice contract (no code landed)**.
-Issue: [#142](https://github.com/ICEQ-JO/quoli/issues/142). Depends on delivered
+Date: 2026-12-07. Status: **Slice A contract + metadata RPC landed in this branch; bytes/UI not landed**.
+Issue: [#142](https://github.com/ICEQ-JO/quoli/issues/142), [#177](https://github.com/ICEQ-JO/quoli/issues/177). Depends on delivered
 control plane #138 and delivery #152/#153/#156; follows accepted direction in
 `docs/project-first-saas-plan.md` (read from `origin/ICEQ-JO/project-saas-research`).
 
@@ -17,7 +17,7 @@ content equals original source.
 | Complete project-scoped Quoli SaaS + same OSS self-host, full project evidence in service | **Approved architecture direction** (owner 2026-12-07, recorded in research/vision) | Target; not delivered. |
 | Project control plane, delivery/ingest, evidence read, review state | **Delivered/contracted in repo** (see evidence) | Reuse these patterns; no new trust model. |
 | Revision identity vocabulary, artifact classes, redaction/storage principles in this doc | **Proposed** | Needs implementation issues/review before code. |
-| Slice A schema/RPC below | **First implementation increment (proposed, implementable)** | Smallest durable metadata slice; no file bytes, no UI. |
+| Slice A schema/RPC below | **Delivered in migration/tests (this branch)** | Durable manifest metadata publish/read only; no file bytes, no UI. |
 | Object storage signed URLs, server-side byte verification, GC, context-ready publication | **Unsolved / explicit decision required** | Must not be implemented by guessing. |
 
 No product code, schema, UI, push, deploy, or GitHub issue/PR write was performed.
@@ -79,6 +79,8 @@ Rules:
   sources exist and must not be exposed without explicit `source_id`.
 
 ## 2) First implementation increment (proposed): Slice A manifest metadata
+
+**Delivered (Slice A, #177, this branch):** `supabase/migrations/20261207140000_project_context_manifest.sql` adds `public.project_context_revisions` + RPCs `project_context_publish_manifest` / `project_context_read_manifest`; verified by `supabase/tests/project_context_manifest.test.sql` via `scripts/test-project-context-manifest.sh` (disposable DB). No file bytes/storage/UI.
 
 User value: a connected project can durably publish and read back one bounded
 source-manifest metadata record for a selected checkout revision (inventory of
