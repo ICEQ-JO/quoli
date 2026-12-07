@@ -472,7 +472,8 @@ conflicts used `40001`, which older PostgREST versions may retry as serializatio
 failures. Phase 1.5/5 #174 changes only those application conflicts to `PT409`
 (HTTP 409), preserving state checks and lock ordering. The browser handles the
 explicit conflict without automatically retrying. SQL regression/race checks
-passed; real pinned-gateway confirmation remains open. See the
+passed; #170 then independently verified exact HTTP409/PT409 responses for stale
+finish state/evidence and undo with an unchanged HTTP snapshot. See the
 [conflict contract and primary references](project-review-state.md).
 
 Phase 3/5 [#160](https://github.com/ICEQ-JO/quoli/issues/160) adds the
@@ -483,6 +484,13 @@ and Postgres15. Credential leak, foreign/anonymous authority and cleanup canarie
 are checked with synthetic JWT identities. This closes the fake-transport gap for
 that local path; it does not verify Supabase Auth, owner-read HTTP, real Claude
 or a deployed service. No production data or migration was used.
+
+Phase 1.5/5 #170 extends that same gateway check to raw/session owner reads,
+session-list/event cursors, read/review isolation and direct-table denials, plus
+finish/get/undo, append invalidation and replay stability. Coordinator validation
+passed the complete copied-package-to-HTTP-read path on pinned PostgREST after
+the #174 conflict fix. This closes the local owner-read transport gap; browser
+checks still use intercepted fixtures and managed Supabase Auth remains untested.
 
 Phase 1.5/5 [#166](https://github.com/ICEQ-JO/quoli/issues/166) adds
 [durable session review decisions](project-review-state.md). Owner-only

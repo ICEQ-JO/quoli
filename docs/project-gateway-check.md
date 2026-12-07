@@ -91,6 +91,13 @@ The real client calls Supabase-style `/rest/v1/rpc/*` paths. The harness keeps t
 
 ## Limits / not verified
 
+Coordinator verification on Node 24.16 reran the integrated release pack, syntax,
+Biome and full harness successfully. Actual pinned PostgREST returned HTTP 409 /
+`PT409` for stale finish state, stale finish evidence and stale undo, and the HTTP
+snapshot remained unchanged. Owner reads, cursor traversal, replay stability,
+new-evidence invalidation and labelled-resource cleanup passed. This is a real
+local HTTP contract check with synthetic identities, not managed Supabase Auth.
+
 - **Synthetic JWT/auth schema, not full Supabase Auth.** The bootstrap creates only minimal `auth.users`/`auth.uid()` and local roles. It does not provide Supabase Auth API, sessions, refresh tokens, providers, RLS policies beyond what migrations define, Storage, Realtime, or managed Supabase behavior.
 - **No hosted service/deploy.** Everything runs on disposable local containers and loopback HTTP.
 - **Real Claude/session UI/read API still unverified.** The hook payload and HTTP-ingested events are synthetic; no real Claude Code runtime, no real user session, and no project read UI is exercised.
