@@ -19,6 +19,15 @@ This preview has no offline buffer, automatic receiver startup or hosted deliver
 See [project capture](project-capture.md) for coverage and limits. The release packer
 ships the standalone hook; legacy setup behavior is unchanged.
 
+Phase 5 #138 adds the [project connection service](project-service.md): owner-scoped
+projects, hashed expiring one-use setup codes and hashed revocable source credentials.
+Anonymous callers can exchange a valid project-bound code, while owner RPCs expose
+only nonsecret project/source state. RLS and explicit grants deny direct table access.
+Row locks serialize admission limits and code consumption. This is an additive
+migration for a future deployment; it has not been applied to production. The local
+regression harness uses a disposable Postgres database with auth shims, not a full
+Supabase-stack validation. Detailed evidence ingest is still a following increment.
+
 ## Production V2 workflow (#119–#122)
 
 V2 retains the existing local server, adapters, evidence model and APIs. The new workspace shell and Home lead with completed-work review, a real estimated-spend trend and compact live activity. Repository entry opens a project brief (`ProjectOverview.tsx`), with project Sessions, Code, Git and Infrastructure destinations. Existing explicit lens/selection bookmarks keep their destination; Back/Forward remains browser-native. Changing sessions remounts the board by project/session identity so the previous session's fetched details and replay state cannot render under the new identity.
