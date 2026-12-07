@@ -94,6 +94,6 @@ The real client calls Supabase-style `/rest/v1/rpc/*` paths. The harness keeps t
 ## Safety / diagnostics
 
 - Resource names are generated per run; the script refuses override env vars that could target existing resources.
-- Docker resources are labeled with the run id; cleanup reconciles exact owned names/labels, verifies removal, and exits nonzero on cleanup failure.
+- Docker resources are labeled with the run id; cleanup deletes only resources whose run label matches this run (exact names are inspection only), verifies removal, and exits nonzero on cleanup failure.
 - Output/report must not contain `qp_`/`qc_` credentials/codes or bearer JWTs; raw captured CLI/HTTP outputs are checked before safe diagnostic formatting.
 - Privileged DB access (`docker exec psql`) is harness-only local inspection, not a production/self-host deployment path.

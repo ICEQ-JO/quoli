@@ -48,14 +48,12 @@ const net = `${runId}-net`;
 const pgName = `${runId}-pg`;
 const apiName = `${runId}-api`;
 const OWNED_LABEL = "quoli.gwcheck.run";
-const ownedNames = new Set([net, pgName, apiName]);
 const pgPassword = randomBytes(18).toString("hex");
 const jwtSecret = randomBytes(32).toString("hex"); // >=32 chars per PostgREST jwt-secret
 const anonKey = "synthetic-public-anon-key";
 const ownerA = "00000000-0000-4000-8000-0000000000a1";
 const ownerB = "00000000-0000-4000-8000-0000000000b2";
 const temp = mkdtempSync(join(tmpdir(), "quoli-gateway-check-"));
-const created = { net: false, pg: false, api: false };
 let cleaned = false;
 let lastPhase = "init";
 let proxyServer = null;
@@ -264,12 +262,11 @@ async function waitForPostgrest(base) {
 }
 
 function dockerMaybe(args, opts = {}) {
-  const res = spawnSync("docker", args, {
+  return spawnSync("docker", args, {
     encoding: "utf8",
     timeout: opts.timeout ?? 30_000,
     maxBuffer: 1024 * 1024,
   });
-  return res;
 }
 
 function listOwnedByLabel(kind) {
@@ -280,20 +277,32 @@ function listOwnedByLabel(kind) {
       : ["network", "ls", "-q", "--filter", `label=${OWNED_LABEL}=${runId}`];
   const res = dockerMaybe(args, { timeout: 15_000 });
   if (res.error || res.status !== 0)
-    return { names: [], error: safe(res.stderr || res.error?.message || "label query failed") };
-  const names = String(res.stdout || "")
+    return { ids: [], error: safe(res.stderr || res.error?.message || "label query failed") };
+  const ids = String(res.stdout || "")
     .split(/\n/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return { names, error: null };
+  return { ids, error: null };
 }
 
-function inspectExists(name) {
-  const res = dockerMaybe(["inspect", "--type=container", name], { timeout: 10_000 });
-  if (res.status === 0) return { exists: true, kind: "container" };
-  const netRes = dockerMaybe(["network", "inspect", name], { timeout: 10_000 });
-  if (netRes.status === 0) return { exists: true, kind: "network" };
-  return { exists: false, kind: null };
+function hasRunLabel(kind, idOrName) {
+  const fmt =
+    kind === "container"
+      ? `{{ index .Config.Labels "${OWNED_LABEL}" }}`
+      : `{{ index .Labels "${OWNED_LABEL}" }}`;
+  const res = dockerMaybe(["inspect", "--format", fmt, idOrName], { timeout: 10_000 });
+  if (res.error || res.status !== 0) return false;
+  return String(res.stdout || "").trim() === runId;
+}
+
+function removeOwned(kind, id) {
+  if (!hasRunLabel(kind, id)) return null; // authority: label only
+  const args = kind === "container" ? ["rm", "-f", "-v", id] : ["network", "rm", id];
+  const res = dockerMaybe(args, { timeout: 30_000 });
+  if (res.status === 0) return null;
+  const msg = `${res.stderr || ""} ${res.stdout || ""}`;
+  if (/No such|not found/i.test(msg)) return null;
+  return `docker ${args[0]} ${id}: ${safe(msg.trim()).slice(0, 200)}`;
 }
 
 function cleanup() {
@@ -309,63 +318,27 @@ function cleanup() {
     proxyServer = null;
   }
 
-  // Reconcile owned resources by exact known names and by run label.
-  const candidates = new Set();
-  for (const name of ownedNames) candidates.add(name);
+  // Delete only resources whose actual run label matches this run.
   for (const kind of ["container", "network"]) {
-    const found = listOwnedByLabel(kind);
-    if (found.error) errors.push(`label lookup (${kind}): ${found.error}`);
-    for (const name of found.names) {
-      // label proves ownership; name may be ID
-      candidates.add(name);
+    const listed = listOwnedByLabel(kind);
+    if (listed.error) errors.push(`label lookup (${kind}): ${listed.error}`);
+    for (const id of listed.ids) {
+      const err = removeOwned(kind, id);
+      if (err) errors.push(err);
     }
   }
 
-  // Remove containers first, then networks. Only exact known names or label-owned IDs.
-  const containerNames = [apiName, pgName].filter((n) => candidates.has(n));
-  // include any label-found container IDs/names not in the known set but owned by label
-  const labelContainers = listOwnedByLabel("container");
-  for (const n of labelContainers.names) if (!containerNames.includes(n)) containerNames.push(n);
-
-  for (const name of containerNames) {
-    // safety: only remove if it is an owned exact name or was returned by owned label query
-    const owned = ownedNames.has(name) || labelContainers.names.includes(name);
-    if (!owned) continue;
-    const res = dockerMaybe(["rm", "-f", "-v", name], { timeout: 30_000 });
-    if (res.status !== 0) {
-      const msg = `${res.stderr || ""} ${res.stdout || ""}`;
-      if (!/No such container|No such object|not found/i.test(msg)) {
-        errors.push(`docker rm ${name}: ${safe(msg.trim()).slice(0, 200)}`);
-      }
-    }
-  }
-
-  const networkNames = [net].filter((n) => candidates.has(n));
-  const labelNets = listOwnedByLabel("network");
-  for (const n of labelNets.names) if (!networkNames.includes(n)) networkNames.push(n);
-  for (const name of networkNames) {
-    const owned = ownedNames.has(name) || labelNets.names.includes(name);
-    if (!owned) continue;
-    const res = dockerMaybe(["network", "rm", name], { timeout: 30_000 });
-    if (res.status !== 0) {
-      const msg = `${res.stderr || ""} ${res.stdout || ""}`;
-      if (!/No such network|No such object|not found/i.test(msg)) {
-        errors.push(`docker network rm ${name}: ${safe(msg.trim()).slice(0, 200)}`);
-      }
-    }
-  }
-
-  // Verify removal of exact owned names.
+  // Verify no label-owned resources remain; exact-name discovery is inspection only.
   const leftovers = [];
-  for (const name of [apiName, pgName, net]) {
-    const st = inspectExists(name);
-    if (st.exists) leftovers.push(`${st.kind}:${name}`);
-  }
-  // also verify no label-owned resources remain
   for (const kind of ["container", "network"]) {
-    const found = listOwnedByLabel(kind);
-    if (found.error) errors.push(`post-cleanup label lookup (${kind}): ${found.error}`);
-    for (const name of found.names) leftovers.push(`label-${kind}:${name}`);
+    const listed = listOwnedByLabel(kind);
+    if (listed.error) errors.push(`post-cleanup label lookup (${kind}): ${listed.error}`);
+    for (const id of listed.ids) {
+      if (hasRunLabel(kind, id)) leftovers.push(`label-${kind}:${id}`);
+    }
+    for (const name of kind === "container" ? [pgName, apiName] : [net]) {
+      if (hasRunLabel(kind, name)) leftovers.push(`${kind}:${name}`);
+    }
   }
 
   try {
@@ -417,7 +390,7 @@ function assertNoSecrets(text, label = "output") {
   const s = String(text);
   const qp = /\bqp_[0-9a-f]{64}\b/;
   const qc = /\bqc_[0-9a-f]{48}\b/;
-  const jwt = /Bearer\s+eyJ[A-Za-z0-9._-]+/;
+  const jwt = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/;
   if (qp.test(s) || qc.test(s) || jwt.test(s)) {
     // Never echo the matched value.
     const kind = qp.test(s) ? "qp_credential" : qc.test(s) ? "qc_code" : "jwt";
@@ -429,7 +402,8 @@ function selfTestSecretGuard() {
   const canaries = [
     ["qp_credential", `qp_${"a".repeat(64)}`],
     ["qc_code", `qc_${"b".repeat(48)}`],
-    ["jwt", `Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig`],
+    ["jwt", `Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln`],
+    ["jwt", `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln`],
   ];
   for (const [kind, canary] of canaries) {
     let threw = false;
@@ -456,6 +430,44 @@ function selfTestUnsafeOverrideRejection() {
   const out = `${res.stdout || ""}${res.stderr || ""}`;
   if (!out.includes("refusing unsafe override QUOLI_PG_CONTAINER")) {
     throw new Error(`unsafe override rejection message missing: ${safe(out).slice(0, 200)}`);
+  }
+}
+
+function selfTestUnlabelledCollisionSurvivesCleanup() {
+  // Proves pre-existing/unlabelled exact-name resources are never removed by cleanup authority.
+  // Canary resources are created and removed by this test only.
+  const suffix = `${process.pid}-${randomBytes(2).toString("hex")}`;
+  const canaryNet = `quoli-gwcheck-canary-${suffix}-net`;
+  const canaryCtr = `quoli-gwcheck-canary-${suffix}-ctr`;
+  const created = [];
+  try {
+    const netRes = dockerMaybe(["network", "create", canaryNet], { timeout: 15_000 });
+    if (netRes.status !== 0)
+      throw new Error(
+        `canary network create failed: ${safe((netRes.stderr || "").trim()).slice(0, 200)}`,
+      );
+    created.push(["network", canaryNet]);
+    const ctrRes = dockerMaybe(
+      ["create", "--name", canaryCtr, "--network", canaryNet, PG_IMAGE, "true"],
+      { timeout: 30_000 },
+    );
+    if (ctrRes.status !== 0)
+      throw new Error(
+        `canary container create failed: ${safe((ctrRes.stderr || "").trim()).slice(0, 200)}`,
+      );
+    created.push(["container", canaryCtr]);
+
+    for (const [kind, name] of created) {
+      if (hasRunLabel(kind, name)) throw new Error(`canary unexpectedly labeled: ${kind}`);
+      const err = removeOwned(kind, name);
+      if (err) throw new Error(`canary removal attempted/failed: ${safe(err)}`);
+      const inspect = dockerMaybe(["inspect", name], { timeout: 10_000 });
+      if (inspect.status !== 0) throw new Error(`unlabelled canary was removed: ${kind}`);
+    }
+  } finally {
+    // remove only canary resources created by this test
+    dockerMaybe(["rm", "-f", "-v", canaryCtr], { timeout: 30_000 });
+    dockerMaybe(["network", "rm", canaryNet], { timeout: 30_000 });
   }
 }
 function startRestProxy(targetPort) {
@@ -506,6 +518,7 @@ async function main() {
     const r = run("bash", ["-lc", `command -v ${bin}`], { timeout: 5_000 });
     if (r.status !== 0) die(`missing required command: ${bin}`);
   }
+  selfTestUnlabelledCollisionSurvivesCleanup();
   // refuse if existing target container names somehow exist (should be impossible with unique id)
   for (const name of [pgName, apiName, net]) {
     const inspect = run("docker", ["inspect", name], { timeout: 10_000 });
@@ -546,7 +559,6 @@ async function main() {
   try {
     mark("create-network");
     docker(["network", "create", "--label", `${OWNED_LABEL}=${runId}`, net], { timeout: 30_000 });
-    created.net = true;
     maybeFailAfter("create-network");
 
     mark("start-postgres");
@@ -572,7 +584,6 @@ async function main() {
       ],
       { timeout: 120_000 },
     );
-    created.pg = true;
     maybeFailAfter("start-postgres");
     await waitForPg();
 
@@ -627,7 +638,6 @@ async function main() {
       ],
       { timeout: 120_000 },
     );
-    created.api = true;
     maybeFailAfter("start-postgrest");
     const postgrestDirectPort = await postgrestPort();
     await waitForPostgrest(`http://127.0.0.1:${postgrestDirectPort}`);
