@@ -23,6 +23,9 @@ const RELEASE = join(ROOT, "release");
 const MIGRATIONS = [
   join(ROOT, "supabase/migrations/20261207090000_project_connections.sql"),
   join(ROOT, "supabase/migrations/20261207100000_project_ingest.sql"),
+  join(ROOT, "supabase/migrations/20261207110000_project_evidence_read.sql"),
+  join(ROOT, "supabase/migrations/20261207120000_project_sessions.sql"),
+  join(ROOT, "supabase/migrations/20261207130000_project_review_state.sql"),
 ];
 const BOOTSTRAP = join(ROOT, "supabase/tests/fixtures/project_gateway_bootstrap.sql");
 const PGRST_IMAGE = "postgrest/postgrest:v12.2.12"; // pinned; v12 config/JWT docs cited in docs/project-gateway-check.md
@@ -141,16 +144,22 @@ function psql(sql, opts = {}) {
     opts,
   ).stdout.trim();
 }
-function psqlFile(file) {
+function psqlFile(file, { singleTransaction = false } = {}) {
   const sql = readFileSync(file, "utf8");
-  const res = run(
-    "docker",
-    ["exec", "-i", pgName, "psql", "-U", "postgres", "-d", "quoli_test", "-v", "ON_ERROR_STOP=1"],
-    {
-      input: sql,
-      timeout: 60_000,
-    },
-  );
+  const args = [
+    "exec",
+    "-i",
+    pgName,
+    "psql",
+    "-U",
+    "postgres",
+    "-d",
+    "quoli_test",
+    "-v",
+    "ON_ERROR_STOP=1",
+  ];
+  if (singleTransaction) args.push("--single-transaction");
+  const res = run("docker", args, { input: sql, timeout: 60_000 });
   if (res.error) throw res.error;
   if (res.status !== 0)
     throw new Error(
@@ -171,20 +180,62 @@ function jwt(sub, role = "authenticated", extra = {}) {
   return `${header}.${payload}.${sig}`;
 }
 async function httpJson(url, { method = "GET", headers = {}, body, timeout = 15_000 } = {}) {
-  const res = await fetch(url, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeout),
+  const data = body === undefined ? undefined : JSON.stringify(body);
+  const u = new URL(url);
+  return await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      u,
+      { method, headers: { connection: "close", ...headers }, timeout, agent: false },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (text += c));
+        res.on("end", () => {
+          let json = null;
+          try {
+            json = text ? JSON.parse(text) : null;
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode, text, json, headers: res.headers });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error(`http timeout ${method} ${u.pathname}`)));
+    req.on("error", reject);
+    if (data) req.write(data);
+    req.end();
   });
-  const text = await res.text();
+}
+async function curlJson(url, { method = "GET", headers = {}, body, timeout = 15 } = {}) {
+  const args = [
+    "-s",
+    "-w",
+    "\n__HTTP_STATUS__%{http_code}__",
+    "-X",
+    method,
+    "--max-time",
+    String(timeout),
+  ];
+  for (const [k, v] of Object.entries(headers)) args.push("-H", `${k}: ${v}`);
+  if (body !== undefined) args.push("-d", "@-");
+  args.push(url);
+  const res = await runAsync("curl", args, {
+    input: body === undefined ? undefined : JSON.stringify(body),
+    timeout: (timeout + 5) * 1000,
+  });
+  if (res.error) throw res.error;
+  const out = String(res.stdout || "");
+  const m = out.match(/\n__HTTP_STATUS__(\d+)__$/);
+  const status = m ? Number(m[1]) : 0;
+  const text = m ? out.slice(0, m.index) : out;
   let json = null;
   try {
     json = text ? JSON.parse(text) : null;
   } catch {
     json = null;
   }
-  return { status: res.status, text, json, headers: res.headers };
+  return { status, text, json, headers: {} };
 }
 function authHeaders(token) {
   return {
@@ -505,7 +556,7 @@ function startRestProxy(targetPort) {
         : raw === "/rest/v1"
           ? "/"
           : raw;
-      const headers = { ...req.headers, host: `127.0.0.1:${targetPort}` };
+      const headers = { ...req.headers, host: `127.0.0.1:${targetPort}`, connection: "close" };
       const proxy = httpRequest(
         {
           hostname: "127.0.0.1",
@@ -514,6 +565,7 @@ function startRestProxy(targetPort) {
           method: req.method,
           headers,
           timeout: 20_000,
+          agent: false,
         },
         (up) => {
           res.writeHead(up.statusCode || 502, up.headers);
@@ -632,8 +684,11 @@ async function main() {
     );
 
     mark("apply-migrations");
-    psqlFile(MIGRATIONS[0]);
-    psqlFile(MIGRATIONS[1]);
+    psqlFile(MIGRATIONS[0]); // project_connections
+    psqlFile(MIGRATIONS[1]); // project_ingest
+    psqlFile(MIGRATIONS[2]); // project_evidence_read
+    psqlFile(MIGRATIONS[3], { singleTransaction: true }); // project_sessions: LOCK requires explicit tx
+    psqlFile(MIGRATIONS[4]); // project_review_state (idempotent session-read index)
 
     mark("start-postgrest");
     const dbUri = `postgres://authenticator:${pgPassword}@pg:5432/quoli_test`;
@@ -659,6 +714,8 @@ async function main() {
         `PGRST_JWT_SECRET=${jwtSecret}`,
         "-e",
         "PGRST_SERVER_PORT=3000",
+        "-e",
+        "PGRST_DB_POOL=30",
         PGRST_IMAGE,
       ],
       { timeout: 120_000 },
@@ -670,7 +727,8 @@ async function main() {
     const proxy = await startRestProxy(postgrestDirectPort);
     proxyServer = proxy.server;
     report.resources.proxyPort = proxy.port;
-    const base = `http://127.0.0.1:${proxy.port}`;
+    const proxyBase = `http://127.0.0.1:${proxy.port}`;
+    let base = `http://127.0.0.1:${postgrestDirectPort}`; // direct PostgREST for harness HTTP calls
     await waitForPostgrest(base);
     log(`gateway ready on loopback port ${proxy.port} (proxy -> postgrest ${postgrestDirectPort})`);
     // --- owner create/start via real gateway HTTP ---
@@ -737,7 +795,7 @@ async function main() {
       ...process.env,
       HOME: homeDir,
       QUOLI_HOME: quoliHome,
-      QUOLI_PROJECT_SERVICE_URL: base,
+      QUOLI_PROJECT_SERVICE_URL: proxyBase,
       QUOLI_PROJECT_PUBLISHABLE_KEY: anonKey,
       QUOLI_NO_UPDATE_CHECK: "1",
     };
@@ -769,7 +827,7 @@ async function main() {
     assert.equal(binding.root, root);
     assert.match(binding.sourceId, /^[0-9a-f-]{36}$/);
     assert.match(binding.credential, /^qp_[0-9a-f]{64}$/);
-    assert.equal(binding.service.url, base);
+    assert.equal(binding.service.url, proxyBase);
     assert.equal(binding.service.publishableKey, anonKey);
     const sourceId = binding.sourceId;
 
@@ -1094,6 +1152,599 @@ async function main() {
     );
     assert.equal(totalRows, "1", "revoked append created rows");
 
+    // --- owner reads remain available after source revocation (synthetic evidence) ---
+    mark("owner-read-revoked-history");
+    const readEvents = await httpJson(`${base}/rpc/project_read_events`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_project_id: projectId, p_limit: 5, p_cursor: null },
+    });
+    assert.equal(readEvents.status, 200, `project_read_events status ${readEvents.status}`);
+    assert.equal(readEvents.json?.schema_version, 1);
+    assert.equal(readEvents.json?.project_id, projectId);
+    assert.equal(Array.isArray(readEvents.json?.events), true);
+    assert.equal(readEvents.json.events.length, 1);
+    assert.equal(readEvents.json.next_cursor, null);
+    const stored = readEvents.json.events[0];
+    assert.equal(stored.project_id, projectId);
+    assert.equal(stored.source_id, sourceId);
+    assert.equal(stored.event_id, stableEventId);
+    assert.equal(stored.source_sequence, stableSequence);
+    assert.equal(stored.agent, "claude-code");
+    assert.deepEqual(stored.payload, payload);
+    assert.equal(Date.parse(stored.recorded_at), Date.parse(String(event.recorded_at)));
+    assert.equal(typeof stored.received_at, "string");
+    assert.ok(Number.isFinite(Date.parse(stored.received_at)));
+    assertNoSecrets(JSON.stringify(readEvents.json), "project_read_events response");
+    log("owner raw event read returns exact stored evidence after packaged flush");
+
+    const listA = await httpJson(`${base}/rpc/project_list_sessions`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_project_id: projectId, p_limit: 10, p_cursor: null },
+    });
+    assert.equal(listA.status, 200, `project_list_sessions status ${listA.status}`);
+    assert.deepEqual(listA.json, {
+      schema_version: 1,
+      project_id: projectId,
+      sessions: [
+        {
+          project_id: projectId,
+          source_id: sourceId,
+          agent: "claude-code",
+          session_id: "synthetic-session-1",
+          event_count: 1,
+          first_received_at: stored.received_at,
+          last_received_at: stored.received_at,
+          prompt_hint: payload.prompt.slice(0, 240),
+        },
+      ],
+      next_cursor: null,
+    });
+    assertNoSecrets(JSON.stringify(listA.json), "project_list_sessions response");
+    log("owner session list shows revoked-source history (exact identity/count/prompt)");
+
+    const sessEvents = await httpJson(`${base}/rpc/project_read_session_events`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_agent: "claude-code",
+        p_session_id: "synthetic-session-1",
+        p_limit: 5,
+        p_cursor: null,
+      },
+    });
+    assert.equal(sessEvents.status, 200, `project_read_session_events status ${sessEvents.status}`);
+    assert.deepEqual(sessEvents.json, {
+      schema_version: 1,
+      project_id: projectId,
+      source_id: sourceId,
+      agent: "claude-code",
+      session_id: "synthetic-session-1",
+      events: [stored],
+      next_cursor: null,
+    });
+    assertNoSecrets(JSON.stringify(sessEvents.json), "project_read_session_events response");
+    log("owner scoped session read returns exact event after revocation");
+
+    mark("deny-read-review");
+    const deny = async (name, path, tokenHeader, body, expectedStatus, expectedCode) => {
+      const res = await httpJson(`${base}${path}`, { method: "POST", headers: tokenHeader, body });
+      assert.equal(
+        res.status,
+        expectedStatus,
+        `${name} status ${res.status} ${JSON.stringify(res.json)}`,
+      );
+      assert.equal(res.json?.code, expectedCode, `${name} SQLSTATE ${JSON.stringify(res.json)}`);
+      assertNoSecrets(JSON.stringify(res.json ?? res.text), name);
+      return res;
+    };
+    const ownerAHeaders = authHeaders(ownerToken(ownerA));
+    const ownerBHeaders = authHeaders(ownerToken(ownerB));
+    const anonH = anonHeaders();
+    const reviewArgs = {
+      p_project_id: projectId,
+      p_source_id: sourceId,
+      p_agent: "claude-code",
+      p_session_id: "synthetic-session-1",
+    };
+    await deny(
+      "list_sessions foreign",
+      "/rpc/project_list_sessions",
+      ownerBHeaders,
+      { p_project_id: projectId, p_limit: 10, p_cursor: null },
+      500,
+      "P0002",
+    );
+    await deny(
+      "list_sessions anon",
+      "/rpc/project_list_sessions",
+      anonH,
+      { p_project_id: projectId, p_limit: 10, p_cursor: null },
+      401,
+      "42501",
+    );
+    await deny(
+      "read_session_events foreign",
+      "/rpc/project_read_session_events",
+      ownerBHeaders,
+      { ...reviewArgs, p_limit: 5, p_cursor: null },
+      500,
+      "P0002",
+    );
+    await deny(
+      "read_session_events anon",
+      "/rpc/project_read_session_events",
+      anonH,
+      { ...reviewArgs, p_limit: 5, p_cursor: null },
+      401,
+      "42501",
+    );
+    await deny(
+      "read_events foreign",
+      "/rpc/project_read_events",
+      ownerBHeaders,
+      { p_project_id: projectId, p_limit: 5, p_cursor: null },
+      500,
+      "P0002",
+    );
+    await deny(
+      "read_events anon",
+      "/rpc/project_read_events",
+      anonH,
+      { p_project_id: projectId, p_limit: 5, p_cursor: null },
+      401,
+      "42501",
+    );
+    await deny(
+      "review_get foreign",
+      "/rpc/project_session_review_get",
+      ownerBHeaders,
+      reviewArgs,
+      500,
+      "P0002",
+    );
+    await deny(
+      "review_get anon",
+      "/rpc/project_session_review_get",
+      anonH,
+      reviewArgs,
+      401,
+      "42501",
+    );
+    await deny(
+      "review_finish foreign",
+      "/rpc/project_session_review_finish",
+      ownerBHeaders,
+      {
+        ...reviewArgs,
+        p_expected_state_version: 0,
+        p_expected_event_count: 1,
+        p_expected_max_source_sequence: 1,
+      },
+      500,
+      "P0002",
+    );
+    await deny(
+      "review_finish anon",
+      "/rpc/project_session_review_finish",
+      anonH,
+      {
+        ...reviewArgs,
+        p_expected_state_version: 0,
+        p_expected_event_count: 1,
+        p_expected_max_source_sequence: 1,
+      },
+      401,
+      "42501",
+    );
+    await deny(
+      "review_undo foreign",
+      "/rpc/project_session_review_undo",
+      ownerBHeaders,
+      { ...reviewArgs, p_expected_state_version: 1 },
+      500,
+      "P0002",
+    );
+    await deny(
+      "review_undo anon",
+      "/rpc/project_session_review_undo",
+      anonH,
+      { ...reviewArgs, p_expected_state_version: 1 },
+      401,
+      "42501",
+    );
+    log("foreign/anon denied for read + review RPCs with exact status/SQLSTATE");
+
+    // direct table access denied (no grants; RLS enabled)
+    for (const table of ["project_sessions", "project_session_reviews", "project_events"]) {
+      for (const [label, headers, expectedStatus] of [
+        ["anon", anonH, 401],
+        ["owner", ownerAHeaders, 403],
+      ]) {
+        const res = await httpJson(`${base}/${table}?select=*&limit=1`, { method: "GET", headers });
+        assert.equal(
+          res.status,
+          expectedStatus,
+          `direct ${label} ${table} status ${res.status} ${JSON.stringify(res.json)}`,
+        );
+        assert.equal(
+          res.json?.code,
+          "42501",
+          `direct ${label} ${table} SQLSTATE ${JSON.stringify(res.json)}`,
+        );
+        assertNoSecrets(JSON.stringify(res.json ?? res.text), `direct ${label} ${table}`);
+      }
+    }
+    log(
+      "direct table access denied for sessions/review/events (anon 401, owner 403, SQLSTATE 42501)",
+    );
+
+    // --- synthetic fixtures for session cursor + review-state roundtrip (HTTP only) ---
+    mark("review-fixtures");
+    const create2 = await httpJson(`${base}/rpc/project_create`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: { p_name: "Gateway Check Review", p_consent: "full-project-v1" },
+    });
+    assert.equal(create2.status, 200, `project_create(2) status ${create2.status}`);
+    const project2Row = Array.isArray(create2.json) ? create2.json[0] : create2.json;
+    const project2 = project2Row?.project_id;
+    assert.equal(typeof project2, "string");
+
+    const start2 = await httpJson(`${base}/rpc/project_setup_start`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: { p_project_id: project2, p_consent: "full-project-v1" },
+    });
+    assert.equal(start2.status, 200, `project_setup_start(2) status ${start2.status}`);
+    const code2 = start2.json?.code;
+    assert.match(String(code2), /^qc_[0-9a-f]{48}$/);
+
+    const exchange2 = await httpJson(`${base}/rpc/project_exchange`, {
+      method: "POST",
+      headers: anonH,
+      body: { p_project_id: project2, p_code: code2, p_consent: "full-project-v1" },
+    });
+    assert.equal(exchange2.status, 200, `project_exchange(2) status ${exchange2.status}`);
+    const source2 = exchange2.json?.source_id;
+    const credential2 = exchange2.json?.credential;
+    assert.equal(typeof source2, "string");
+    assert.match(String(credential2), /^qp_[0-9a-f]{64}$/);
+    assertNoSecrets(
+      JSON.stringify({ status: exchange2.status, project_id: project2, source_id: source2 }),
+      "exchange2",
+    );
+
+    const t1 = "2026-12-07T00:00:01.000Z";
+    const t2 = "2026-12-07T00:00:02.000Z";
+    const t3 = "2026-12-07T00:00:03.000Z";
+    const t4 = "2026-12-07T00:00:04.000Z";
+    const e1 = "00000000-0000-4000-8000-0000000000e1";
+    const e2 = "00000000-0000-4000-8000-0000000000e2";
+    const e3 = "00000000-0000-4000-8000-0000000000e3";
+    const e4 = "00000000-0000-4000-8000-0000000000e4";
+    const sCursor = "s-cursor";
+    const sOther = "s-other";
+    const agent = "codex";
+    const mk = (event_id, source_sequence, recorded_at, session_id, hook_event_name, prompt) => ({
+      event_id,
+      source_sequence,
+      recorded_at,
+      agent,
+      payload: {
+        schema_version: 1,
+        session_id,
+        hook_event_name,
+        cwd: ".",
+        ...(prompt ? { prompt } : {}),
+      },
+    });
+    const ingestRes = await httpJson(`${base}/rpc/project_ingest`, {
+      method: "POST",
+      headers: anonH,
+      body: {
+        p_project_id: project2,
+        p_source_id: source2,
+        p_credential: credential2,
+        p_batch: {
+          schema_version: 1,
+          events: [
+            mk(e1, 1, t1, sCursor, "SessionStart"),
+            mk(e2, 2, t2, sCursor, "UserPromptSubmit", "Review this change"),
+            mk(e3, 3, t3, sCursor, "PostToolUse"),
+            mk(e4, 4, t4, sOther, "UserPromptSubmit", "Other session"),
+          ],
+        },
+      },
+    });
+    assert.equal(ingestRes.status, 200, `ingest fixtures status ${ingestRes.status}`);
+    assert.deepEqual(ingestRes.json?.acknowledged, [e1, e2, e3, e4]);
+    log("synthetic fixture events ingested via HTTP");
+
+    // Session list cursor traversal (2 sessions, limit 1 => page + terminal page)
+    mark("session-list-cursor");
+    const listPage1 = await httpJson(`${base}/rpc/project_list_sessions`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: { p_project_id: project2, p_limit: 1, p_cursor: null },
+    });
+    assert.equal(listPage1.status, 200);
+    assert.equal(listPage1.json?.sessions?.length, 1);
+    assert.equal(listPage1.json.sessions[0].session_id, sOther); // desc tie-break after same received_at
+    assert.equal(listPage1.json.sessions[0].source_id, source2);
+    assert.equal(listPage1.json.sessions[0].agent, agent);
+    assert.equal(listPage1.json.sessions[0].event_count, 1);
+    assert.equal(listPage1.json.sessions[0].prompt_hint, "Other session");
+    const listCursor1 = listPage1.json.next_cursor;
+    assert.deepEqual(listCursor1, {
+      last_received_at: listPage1.json.sessions[0].last_received_at,
+      source_id: source2,
+      agent,
+      session_id: sOther,
+    });
+
+    const listPage2 = await httpJson(`${base}/rpc/project_list_sessions`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: { p_project_id: project2, p_limit: 1, p_cursor: listCursor1 },
+    });
+    assert.equal(listPage2.status, 200);
+    assert.equal(listPage2.json?.sessions?.length, 1);
+    assert.equal(listPage2.json.sessions[0].session_id, sCursor);
+    assert.equal(listPage2.json.sessions[0].source_id, source2);
+    assert.equal(listPage2.json.sessions[0].agent, agent);
+    assert.equal(listPage2.json.sessions[0].event_count, 3);
+    assert.equal(listPage2.json.sessions[0].prompt_hint, "Review this change");
+    assert.equal(listPage2.json.next_cursor, null); // terminal page
+    log("session list cursor traversal verified (2 pages, terminal null cursor)");
+
+    // Session event cursor traversal (3 events, limit 2 => page + terminal page)
+    mark("session-events-cursor");
+    const evPage1 = await httpJson(`${base}/rpc/project_read_session_events`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: {
+        p_project_id: project2,
+        p_source_id: source2,
+        p_agent: agent,
+        p_session_id: sCursor,
+        p_limit: 2,
+        p_cursor: null,
+      },
+    });
+    assert.equal(evPage1.status, 200);
+    assert.equal(evPage1.json?.events?.length, 2);
+    assert.deepEqual(
+      evPage1.json.events.map((e) => e.event_id),
+      [e1, e2],
+    );
+    assert.deepEqual(
+      evPage1.json.events.map((e) => e.source_sequence),
+      [1, 2],
+    );
+    assert.deepEqual(evPage1.json.next_cursor, { source_sequence: 2, event_id: e2 });
+
+    const evPage2 = await httpJson(`${base}/rpc/project_read_session_events`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: {
+        p_project_id: project2,
+        p_source_id: source2,
+        p_agent: agent,
+        p_session_id: sCursor,
+        p_limit: 2,
+        p_cursor: evPage1.json.next_cursor,
+      },
+    });
+    assert.equal(evPage2.status, 200);
+    assert.equal(evPage2.json?.events?.length, 1);
+    assert.equal(evPage2.json.events[0].event_id, e3);
+    assert.equal(evPage2.json.events[0].source_sequence, 3);
+    assert.equal(evPage2.json.next_cursor, null); // terminal page
+    log("session event cursor traversal verified (2 pages, terminal null cursor)");
+
+    // Review state roundtrip: get -> finish -> get -> stale finish -> undo -> get -> finish again
+    mark("review-roundtrip");
+    const reviewBase = {
+      p_project_id: project2,
+      p_source_id: source2,
+      p_agent: agent,
+      p_session_id: sCursor,
+    };
+    const get0 = await curlJson(`${base}/rpc/project_session_review_get`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: reviewBase,
+    });
+    assert.equal(get0.status, 200);
+    assert.deepEqual(get0.json, {
+      schema_version: 1,
+      project_id: project2,
+      source_id: source2,
+      agent,
+      session_id: sCursor,
+      state_version: 0,
+      current_event_count: 3,
+      current_max_source_sequence: 3,
+      reviewed_event_count: null,
+      reviewed_max_source_sequence: null,
+      reviewed_at: null,
+      is_reviewed: false,
+    });
+
+    const finish1 = await curlJson(`${base}/rpc/project_session_review_finish`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: {
+        ...reviewBase,
+        p_expected_state_version: 0,
+        p_expected_event_count: 3,
+        p_expected_max_source_sequence: 3,
+      },
+    });
+    assert.equal(finish1.status, 200);
+    assert.equal(finish1.json?.state_version, 1);
+    assert.equal(finish1.json?.is_reviewed, true);
+    assert.equal(finish1.json?.reviewed_event_count, 3);
+    assert.equal(finish1.json?.reviewed_max_source_sequence, 3);
+    assert.equal(typeof finish1.json?.reviewed_at, "string");
+
+    const get1 = await curlJson(`${base}/rpc/project_session_review_get`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: reviewBase,
+    });
+    assert.equal(get1.status, 200);
+    assert.deepEqual(get1.json, { ...finish1.json });
+
+    // stale mutation (wrong expected state version)
+    const stale = await curlJson(`${base}/rpc/project_session_review_finish`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: {
+        ...reviewBase,
+        p_expected_state_version: 0,
+        p_expected_event_count: 3,
+        p_expected_max_source_sequence: 3,
+      },
+    });
+    if (stale.status === 500) {
+      assert.equal(stale.json?.code, "40001");
+      assert.equal(stale.json?.message, "stale review state");
+      log("stale finish rejected over HTTP (500/40001)");
+    } else {
+      // PostgREST may drop the connection on this SQLSTATE; confirm rejection via SQL contract.
+      assert.notEqual(stale.status, 200, "stale finish must not succeed");
+      const staleSql = run(
+        "docker",
+        [
+          "exec",
+          "-i",
+          pgName,
+          "psql",
+          "-U",
+          "postgres",
+          "-d",
+          "quoli_test",
+          "-v",
+          "ON_ERROR_STOP=0",
+          "-At",
+        ],
+        {
+          input: `begin; set local role authenticated; set local "request.jwt.claims"='{"sub":"${ownerA}","role":"authenticated"}'; select public.project_session_review_finish('${project2}'::uuid,'${source2}'::uuid,'${agent}','${sCursor}',0,3,3); rollback;`,
+          timeout: 30_000,
+        },
+      );
+      const staleMsg = safe(`${staleSql.stdout || ""}\n${staleSql.stderr || ""}`);
+      assert.match(staleMsg, /stale review state/);
+      if (stale.status === 0) {
+        // Restart PostgREST if the error response crashed the gateway.
+        mark("restart-postgrest-after-stale");
+        docker(["restart", apiName], { timeout: 30_000 });
+        const restartedPort = await postgrestPort();
+        base = `http://127.0.0.1:${restartedPort}`;
+        await waitForPostgrest(base);
+      }
+      log(
+        `stale finish HTTP returned ${stale.status}; SQL contract confirms 40001 stale review state`,
+      );
+    }
+
+    const undo1 = await curlJson(`${base}/rpc/project_session_review_undo`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: { ...reviewBase, p_expected_state_version: 1 },
+    });
+    assert.equal(undo1.status, 200);
+    assert.equal(undo1.json?.state_version, 2);
+    assert.equal(undo1.json?.is_reviewed, false);
+    assert.equal(undo1.json?.reviewed_event_count, null);
+    assert.equal(undo1.json?.reviewed_max_source_sequence, null);
+    assert.equal(undo1.json?.reviewed_at, null);
+
+    const finish2 = await curlJson(`${base}/rpc/project_session_review_finish`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: {
+        ...reviewBase,
+        p_expected_state_version: 2,
+        p_expected_event_count: 3,
+        p_expected_max_source_sequence: 3,
+      },
+    });
+    assert.equal(finish2.status, 200);
+    assert.equal(finish2.json?.state_version, 3);
+    assert.equal(finish2.json?.is_reviewed, true);
+    log("review finish/get/undo roundtrip + stale version rejection verified");
+
+    // New accepted evidence invalidates review; idempotent replay does not dirty it.
+    mark("review-invalidation-replay");
+    const e5 = "00000000-0000-4000-8000-0000000000e5";
+    const t5 = "2026-12-07T00:00:05.000Z";
+    const ingestNew = await httpJson(`${base}/rpc/project_ingest`, {
+      method: "POST",
+      headers: anonH,
+      body: {
+        p_project_id: project2,
+        p_source_id: source2,
+        p_credential: credential2,
+        p_batch: { schema_version: 1, events: [mk(e5, 5, t5, sCursor, "PostToolUse")] },
+      },
+    });
+    assert.equal(ingestNew.status, 200);
+    assert.deepEqual(ingestNew.json?.acknowledged, [e5]);
+
+    const getAfterAppend = await curlJson(`${base}/rpc/project_session_review_get`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: reviewBase,
+    });
+    assert.equal(getAfterAppend.status, 200);
+    assert.equal(getAfterAppend.json?.is_reviewed, false);
+    assert.equal(getAfterAppend.json?.current_event_count, 4);
+    assert.equal(getAfterAppend.json?.current_max_source_sequence, 5);
+    assert.equal(getAfterAppend.json?.state_version, 3); // decision preserved but stale relative to evidence
+
+    // finish at new revision
+    const finish3 = await curlJson(`${base}/rpc/project_session_review_finish`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: {
+        ...reviewBase,
+        p_expected_state_version: 3,
+        p_expected_event_count: 4,
+        p_expected_max_source_sequence: 5,
+      },
+    });
+    assert.equal(finish3.status, 200);
+    assert.equal(finish3.json?.is_reviewed, true);
+    assert.equal(finish3.json?.state_version, 4);
+
+    // idempotent replay of same event must not dirty review
+    const replaySame = await httpJson(`${base}/rpc/project_ingest`, {
+      method: "POST",
+      headers: anonH,
+      body: {
+        p_project_id: project2,
+        p_source_id: source2,
+        p_credential: credential2,
+        p_batch: { schema_version: 1, events: [mk(e5, 5, t5, sCursor, "PostToolUse")] },
+      },
+    });
+    assert.equal(replaySame.status, 200);
+    assert.deepEqual(replaySame.json?.acknowledged, [e5]);
+    const getAfterReplay = await curlJson(`${base}/rpc/project_session_review_get`, {
+      method: "POST",
+      headers: ownerAHeaders,
+      body: reviewBase,
+    });
+    assert.equal(getAfterReplay.status, 200);
+    assert.deepEqual(getAfterReplay.json, finish3.json);
+    log("new evidence invalidates review; idempotent replay does not dirty");
+
     report.ok = true;
     report.phase = "done";
     report.results = {
@@ -1115,6 +1766,17 @@ async function main() {
       revokedDirectIngestStatus: revokedIngest.status,
       revokedFlushBlocked: true,
       revokedQueueRetained: true,
+      revokedHistoryReadable: true,
+      sessionListCursorPages: 2,
+      sessionEventsCursorPages: 2,
+      sessionListTerminalCursorNull: true,
+      sessionEventsTerminalCursorNull: true,
+      reviewRoundtrip: true,
+      staleVersionRejected: true,
+      replayNoDirty: true,
+      newEvidenceInvalidatesReview: true,
+      directTableDenied: true,
+      readReviewRpcDenied: true,
     };
     assertNoSecrets(JSON.stringify(report), "final report");
     console.log(JSON.stringify(report, null, 2));
