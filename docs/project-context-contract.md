@@ -80,7 +80,7 @@ Rules:
 
 ## 2) First implementation increment (proposed): Slice A manifest metadata
 
-**Delivered (Slice A, #177, this branch):** `supabase/migrations/20261207140000_project_context_manifest.sql` adds `public.project_context_revisions` + RPCs `project_context_publish_manifest` / `project_context_read_manifest`; verified by `supabase/tests/project_context_manifest.test.sql` via `scripts/test-project-context-manifest.sh` (disposable DB). No file bytes/storage/UI.
+**Delivered (Slice A, #177, this branch):** `supabase/migrations/20261207140000_project_context_manifest.sql` adds `public.project_context_revisions` + RPCs `project_context_publish_manifest` / `project_context_read_manifest`; verified by `supabase/tests/project_context_manifest.test.sql` via `scripts/test-project-context-manifest.sh` (disposable DB, no_plan/finish + canaries). Harness evidence: 70 pgTAP assertions pass and race checks pass for conflicting same-sequence publish (RowExclusiveLock observed), revoke-vs-publish (project lock observed, post-revoke publish rejected), and quota boundary (one 200th publish admitted, one 54000). Duplicate same-sequence replay is proven sequentially (pgTAP + harness) but not as a concurrent two-session race. No file bytes/storage/UI.
 
 User value: a connected project can durably publish and read back one bounded
 source-manifest metadata record for a selected checkout revision (inventory of

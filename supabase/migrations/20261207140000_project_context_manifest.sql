@@ -11,9 +11,13 @@
 -- - Read uses auth.uid() owner scope; no source credential authority.
 -- - Input is untrusted data: validated, never executed.
 
+-- Additive pair key for composite FK (do not mutate older migrations).
+create unique index if not exists project_sources_project_id_id_unique
+  on public.project_sources (project_id, id);
+
 create table public.project_context_revisions (
   project_id uuid not null references public.projects (id) on delete cascade,
-  source_id uuid not null references public.project_sources (id) on delete cascade,
+  source_id uuid not null,
   revision_id uuid not null default gen_random_uuid(),
   revision_digest text not null,
   root_kind text not null,
@@ -29,6 +33,10 @@ create table public.project_context_revisions (
   client_sequence bigint not null,
   received_at timestamptz not null default now(),
   primary key (project_id, source_id, revision_id),
+  constraint project_context_revisions_source_fk
+    foreign key (project_id, source_id)
+    references public.project_sources (project_id, id)
+    on delete cascade,
   constraint project_context_revisions_source_sequence_unique
     unique (project_id, source_id, client_sequence),
   constraint project_context_revisions_digest_shape
@@ -61,10 +69,6 @@ create table public.project_context_revisions (
     check (isfinite(received_at))
 );
 
-create index project_context_revisions_source_latest
-  on public.project_context_revisions (project_id, source_id, client_sequence desc);
-create index project_context_revisions_project
-  on public.project_context_revisions (project_id);
 
 alter table public.project_context_revisions enable row level security;
 revoke all on public.project_context_revisions from anon, authenticated;
@@ -176,10 +180,8 @@ declare
   v_admitted_count integer;
   v_omission_count integer;
   v_total_bytes bigint := 0;
-  v_canonical text;
+  v_manifest_text_norm text;
   v_digest text;
-  v_files_canon jsonb := '[]'::jsonb;
-  v_omissions_canon jsonb := '[]'::jsonb;
   v_i integer;
   v_len integer;
   v_existing record;
@@ -250,6 +252,30 @@ begin
     raise exception 'invalid manifest' using errcode = '22023';
   end if;
 
+
+  -- Auth before taking project lock (same shape as ingest); then lock + revalidate.
+  v_cred_hash := encode(extensions.digest(p_credential, 'sha256'), 'hex');
+  select s.project_id, s.revoked_at
+  into v_source_project, v_revoked_at
+  from public.project_sources s
+  where s.id = p_source_id and s.credential_hash = v_cred_hash;
+  if v_source_project is null or v_source_project is distinct from p_project_id or v_revoked_at is not null then
+    raise exception 'invalid project source credential' using errcode = '28000';
+  end if;
+
+  -- Serialize with revoke/publish on the owning project row, then revalidate.
+  perform 1 from public.projects where id = p_project_id for update;
+  if not found then
+    raise exception 'invalid project source credential' using errcode = '28000';
+  end if;
+
+  select s.project_id, s.revoked_at
+  into v_source_project, v_revoked_at
+  from public.project_sources s
+  where s.id = p_source_id and s.credential_hash = v_cred_hash;
+  if v_source_project is null or v_source_project is distinct from p_project_id or v_revoked_at is not null then
+    raise exception 'invalid project source credential' using errcode = '28000';
+  end if;
   -- Validate admitted files (sorted by path, unique).
   v_prev_path := null;
   for v_i in 0 .. v_admitted_count - 1 loop
@@ -293,17 +319,13 @@ begin
     end if;
     v_blob_sha := case when (v_file -> 'blob_sha') = 'null'::jsonb then null else v_file ->> 'blob_sha' end;
 
-    if jsonb_typeof(v_file -> 'size_bytes') <> 'number' then
+    if jsonb_typeof(v_file -> 'size_bytes') <> 'number' or (v_file ->> 'size_bytes') !~ '^[0-9]+$' then
+      raise exception 'invalid manifest' using errcode = '22023';
+    end if;
+    if length(v_file ->> 'size_bytes') > 10 or (v_file ->> 'size_bytes')::bigint > 524288 then
       raise exception 'invalid manifest' using errcode = '22023';
     end if;
     v_size_bytes := (v_file ->> 'size_bytes')::integer;
-    if v_size_bytes < 0 or v_size_bytes > 524288 then
-      raise exception 'invalid manifest' using errcode = '22023';
-    end if;
-    -- ensure integer (no decimal)
-    if (v_file ->> 'size_bytes') <> v_size_bytes::text then
-      raise exception 'invalid manifest' using errcode = '22023';
-    end if;
 
     if jsonb_typeof(v_file -> 'text') <> 'boolean' then
       raise exception 'invalid manifest' using errcode = '22023';
@@ -343,14 +365,6 @@ begin
       raise exception 'invalid manifest' using errcode = '22023';
     end if;
 
-    v_files_canon := v_files_canon || jsonb_build_array(jsonb_build_object(
-      'blob_sha', v_blob_sha,
-      'kind', v_kind,
-      'old_path', v_old_path,
-      'path', v_path,
-      'size_bytes', v_size_bytes,
-      'text', v_text
-    ));
   end loop;
 
   -- Validate omissions (sorted by path, unique, disjoint from files).
@@ -386,47 +400,11 @@ begin
     if v_path = any(v_seen_paths) then
       raise exception 'invalid manifest' using errcode = '22023';
     end if;
-    v_omissions_canon := v_omissions_canon || jsonb_build_array(jsonb_build_object(
-      'path', v_path,
-      'reason', v_reason
-    ));
   end loop;
 
-  -- Canonical manifest (jsonb key order is deterministic/sorted).
-  v_canonical := jsonb_build_object(
-    'files', v_files_canon,
-    'head_commit', case when (p_manifest -> 'head_commit') = 'null'::jsonb then null else p_manifest ->> 'head_commit' end,
-    'omissions', v_omissions_canon,
-    'policy_version', 'project-context-manifest-v1',
-    'root_kind', 'git-checkout',
-    'schema_version', 1,
-    'worktree_state', p_manifest ->> 'worktree_state'
-  )::text;
-  v_digest := 'sha256:' || encode(extensions.digest(v_canonical, 'sha256'), 'hex');
-
-  -- Auth before taking project lock (same shape as ingest); then lock + revalidate.
-  v_cred_hash := encode(extensions.digest(p_credential, 'sha256'), 'hex');
-  select s.project_id, s.revoked_at
-  into v_source_project, v_revoked_at
-  from public.project_sources s
-  where s.id = p_source_id and s.credential_hash = v_cred_hash;
-  if v_source_project is null or v_source_project is distinct from p_project_id or v_revoked_at is not null then
-    raise exception 'invalid project source credential' using errcode = '28000';
-  end if;
-
-  -- Serialize with revoke/publish on the owning project row, then revalidate.
-  perform 1 from public.projects where id = p_project_id for update;
-  if not found then
-    raise exception 'invalid project source credential' using errcode = '28000';
-  end if;
-
-  select s.project_id, s.revoked_at
-  into v_source_project, v_revoked_at
-  from public.project_sources s
-  where s.id = p_source_id and s.credential_hash = v_cred_hash;
-  if v_source_project is null or v_source_project is distinct from p_project_id or v_revoked_at is not null then
-    raise exception 'invalid project source credential' using errcode = '28000';
-  end if;
+  -- Digest over validated manifest jsonb text (deterministic key order/whitespace).
+  v_manifest_text_norm := p_manifest::text;
+  v_digest := 'sha256:' || encode(extensions.digest(v_manifest_text_norm, 'sha256'), 'hex');
 
   -- Idempotent replay / conflict on same (project, source, client_sequence).
   select r.revision_id, r.revision_digest, r.client_recorded_at, r.manifest
@@ -440,7 +418,7 @@ begin
   if v_existing.revision_id is not null then
     if v_existing.revision_digest = v_digest
        and v_existing.client_recorded_at = p_client_recorded_at
-       and v_existing.manifest = v_canonical::jsonb then
+       and v_existing.manifest = p_manifest then
       return jsonb_build_object(
         'schema_version', 1,
         'project_id', p_project_id,
@@ -464,7 +442,7 @@ begin
   from public.project_context_revisions r
   where r.project_id = p_project_id;
 
-  if v_source_count >= 200 or v_project_count >= 500 or (v_project_bytes + octet_length(v_canonical)) > 67108864 then
+  if v_source_count >= 200 or v_project_count >= 500 or (v_project_bytes + octet_length(v_manifest_text_norm)) > 67108864 then
     raise exception 'manifest quota exceeded' using errcode = '54000';
   end if;
 
@@ -476,7 +454,7 @@ begin
     p_project_id, p_source_id, v_digest, 'git-checkout',
     case when (p_manifest -> 'head_commit') = 'null'::jsonb then null else p_manifest ->> 'head_commit' end,
     p_manifest ->> 'worktree_state', 'project-context-manifest-v1',
-    v_canonical::jsonb, v_file_count, v_admitted_count,
+    p_manifest, v_file_count, v_admitted_count,
     v_omission_count, v_total_bytes, p_client_recorded_at, p_client_sequence, v_now
   )
   returning revision_id, revision_digest into v_inserted;

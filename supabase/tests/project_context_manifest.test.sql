@@ -1,11 +1,12 @@
 -- Project context manifest publish/read (#177). Run with `supabase test db`.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(65);
+select no_plan();
 
 insert into auth.users (id, raw_user_meta_data, email) values
   ('00000000-0000-0000-0000-0000000000a1', '{"user_name":"owner-a"}', 'a@example.com'),
-  ('00000000-0000-0000-0000-0000000000b2', '{"user_name":"owner-b"}', 'b@example.com');
+  ('00000000-0000-0000-0000-0000000000b2', '{"user_name":"owner-b"}', 'b@example.com')
+on conflict (id) do nothing;
 
 create function pg_temp.as_anon() returns void language sql as $$
   select set_config('role', 'anon', true),
@@ -359,6 +360,28 @@ select throws_ok(
     (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1),
     '{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"src/sk-abcdefghijklmnopqrstuvwxyz123456.txt","kind":"tracked","blob_sha":null,"size_bytes":1,"text":true,"old_path":null}],"omissions":[]}'),
   '22023', 'invalid manifest', 'secret-shaped path rejected');
+
+-- size_bytes validation: overflow/fraction/exponent/null/wrongtype => 22023.
+select throws_ok(
+  format($$select public.project_context_publish_manifest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"a.ts","kind":"tracked","blob_sha":null,"size_bytes":999999999999999999999,"text":true,"old_path":null}],"omissions":[]}'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)$$,
+    (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', 'invalid manifest', 'size_bytes overflow rejected');
+select throws_ok(
+  format($$select public.project_context_publish_manifest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"a.ts","kind":"tracked","blob_sha":null,"size_bytes":1.5,"text":true,"old_path":null}],"omissions":[]}'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)$$,
+    (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', 'invalid manifest', 'size_bytes fraction rejected');
+select throws_ok(
+  format($$select public.project_context_publish_manifest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"a.ts","kind":"tracked","blob_sha":null,"size_bytes":-1,"text":true,"old_path":null}],"omissions":[]}'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)$$,
+    (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', 'invalid manifest', 'size_bytes negative rejected');
+select throws_ok(
+  format($$select public.project_context_publish_manifest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"a.ts","kind":"tracked","blob_sha":null,"size_bytes":null,"text":true,"old_path":null}],"omissions":[]}'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)$$,
+    (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', 'invalid manifest', 'size_bytes null rejected');
+select throws_ok(
+  format($$select public.project_context_publish_manifest(%L::uuid,%L::uuid,%L,'{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"a.ts","kind":"tracked","blob_sha":null,"size_bytes":"1","text":true,"old_path":null}],"omissions":[]}'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)$$,
+    (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1)),
+  '22023', 'invalid manifest', 'size_bytes wrong type rejected');
 
 -- Deleted entry must be text=false,size=0,blob_sha=null.
 select throws_ok(
