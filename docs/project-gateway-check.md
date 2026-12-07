@@ -97,6 +97,9 @@ Biome and full harness successfully. Actual pinned PostgREST returned HTTP 409 /
 snapshot remained unchanged. Owner reads, cursor traversal, replay stability,
 new-evidence invalidation and labelled-resource cleanup passed. This is a real
 local HTTP contract check with synthetic identities, not managed Supabase Auth.
+The coordinator also reran the final harness after restoring native `fetch` and
+removing the extra transport workaround: the complete flow and cleanup passed.
+The demonstrated cause was the application conflict code, not fetch keep-alive.
 
 - **Synthetic JWT/auth schema, not full Supabase Auth.** The bootstrap creates only minimal `auth.users`/`auth.uid()` and local roles. It does not provide Supabase Auth API, sessions, refresh tokens, providers, RLS policies beyond what migrations define, Storage, Realtime, or managed Supabase behavior.
 - **No hosted service/deploy.** Everything runs on disposable local containers and loopback HTTP.
