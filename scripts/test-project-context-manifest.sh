@@ -12,7 +12,7 @@ PGTAP="$ROOT/supabase/tests/project_context_manifest.test.sql"
 PSQL_TIMEOUT="${QUOLI_PSQL_TIMEOUT:-30}"
 STATEMENT_TIMEOUT_MS="${QUOLI_STATEMENT_TIMEOUT_MS:-30000}"
 LOCK_TIMEOUT_MS="${QUOLI_LOCK_TIMEOUT_MS:-5000}"
-EXPECTED_PGTAP_PLAN=70
+EXPECTED_PGTAP_PLAN=75
 
 require() { command -v "$1" >/dev/null || { echo "missing required command: $1" >&2; exit 1; }; }
 require docker
@@ -50,13 +50,22 @@ psql_db_no_stop() {
 created_db=0
 PGTAP_OUT=""
 TMP_DIR=""
+CHILD_PIDS=()
 cleanup() {
+  local status=$?
+  for pid in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
   if [ -n "$PGTAP_OUT" ] && [ -f "$PGTAP_OUT" ]; then rm -f "$PGTAP_OUT"; fi
   if [ "$created_db" -eq 1 ]; then
     timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
       psql -U postgres -v ON_ERROR_STOP=0 -q -t -A -c "drop database if exists \"$DB\";" >/dev/null 2>&1 || true
   fi
+  return $status
 }
 trap cleanup EXIT
 
@@ -117,18 +126,21 @@ echo "pgtap_plan=${PGTAP_PLAN:-none} expected=$EXPECTED_PGTAP_PLAN plan_lines=$P
 
 echo "== pgTAP harness self-check (failure canary) =="
 CANARY_OUT="$(mktemp)"
-CANARY_STATUS=0
-printf "set search_path=public,extensions;\nselect no_plan();\nselect ok(true,'passes 1');\nselect ok(true,'passes 2');\n" | psql_db_no_stop > "$CANARY_OUT" 2>&1 || CANARY_STATUS=$?
+PGTAP_STATUS=0
+( printf "set search_path=public,extensions;\n"; grep -v "select \* from finish();" "$PGTAP" ) | psql_db_no_stop > "$CANARY_OUT" 2>&1 || PGTAP_STATUS=$?
 CANARY_OKS=$( (grep -E "^ok [0-9]+ -" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
-CANARY_PLAN_LINES=$( (grep -E "^1\.\.[0-9]+$" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
-CANARY_PLAN=$( (grep -E "^1\.\.[0-9]+$" "$CANARY_OUT" | tail -n 1 | sed 's/^1\.\.//') || true )
-CANARY_PLAN_MISS=$( (grep -E "# Looks like you planned" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
+CANARY_NOT_OKS=$( (grep -E "^not ok [0-9]+ -" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
 CANARY_FAILS=$( (grep -E "^ERROR:" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
-rm -f "$CANARY_OUT"
-if [ "$CANARY_OKS" != "2" ] || [ "$CANARY_PLAN_LINES" != "0" ] || [ -n "$CANARY_PLAN" ] || [ "$CANARY_PLAN_MISS" != "0" ] || [ "$CANARY_FAILS" != "0" ] || [ "$CANARY_STATUS" != "0" ]; then
-  echo "canary setup unexpected (oks=$CANARY_OKS plan_lines=$CANARY_PLAN_LINES plan=${CANARY_PLAN:-none} plan_mismatch=$CANARY_PLAN_MISS errors=$CANARY_FAILS status=$CANARY_STATUS)" >&2
-  exit 1
+CANARY_PLAN_LINES=$( (grep -E "^1\.\.[0-9]+$" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
+CANARY_PLAN_MISS=$( (grep -E "# Looks like you planned" "$CANARY_OUT" || true) | wc -l | tr -d ' ' )
+# missing finish must be rejected by same checker rules
+if [ "$CANARY_NOT_OKS" -eq 0 ] && [ "$CANARY_FAILS" -eq 0 ] && [ "$PGTAP_STATUS" -eq 0 ] && [ "$CANARY_PLAN_LINES" -eq 1 ] && [ "$CANARY_PLAN_MISS" -eq 0 ]; then
+  echo "harness self-check failed to detect missing finish" >&2; tail -40 "$CANARY_OUT" >&2; exit 1
 fi
+# must retain all assertions (no_plan + all assertions, finish stripped)
+[ "$CANARY_OKS" -eq "$EXPECTED_PGTAP_PLAN" ] || { echo "missing-finish canary lost assertions ($CANARY_OKS != $EXPECTED_PGTAP_PLAN)" >&2; tail -20 "$CANARY_OUT" >&2; exit 1; }
+[ "$CANARY_PLAN_LINES" -eq 0 ] || { echo "missing-finish canary unexpectedly produced plan" >&2; exit 1; }
+rm -f "$CANARY_OUT"
 echo "canary_missing_finish=detected"
 
 CANARY2_OUT="$(mktemp)"
@@ -158,166 +170,343 @@ assert_eq() {
 }
 run_sql() { printf "%s\n" "$1" | psql_db; }
 
+echo "== SQL boundary coverage =="
+# 5000 combined count rejected (>5000)
+set +e
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/bound_count.out" 2>&1 <<'SQL'
+set search_path=public,extensions;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
+set role authenticated;
+do $$
+declare v_project uuid; v_code text; v_payload jsonb; v_source uuid; v_cred text; v_manifest jsonb;
+begin
+  select project_id into v_project from public.project_create('Bound','full-project-v1');
+  select public.project_setup_start(v_project,'full-project-v1')->>'code' into v_code;
+  perform set_config('request.jwt.claims','{"role":"anon"}',true);
+  set local role anon;
+  select public.project_exchange(v_project,v_code,'full-project-v1') into v_payload;
+  v_source := (v_payload->>'source_id')::uuid; v_cred := v_payload->>'credential';
+  select jsonb_build_object('schema_version',1,'policy_version','project-context-manifest-v1','root_kind','git-checkout','head_commit',null,'worktree_state','unknown','files','[]'::jsonb,'omissions',jsonb_agg(jsonb_build_object('path','f/'||g||'.bin','reason','binary'))) into v_manifest from generate_series(1,5001) g;
+  perform public.project_context_publish_manifest(v_project,v_source,v_cred,v_manifest,1::bigint,'2026-12-07T00:00:00Z'::timestamptz);
+end $$;
+SQL
+BC_STATUS=$?
+set -e
+[ "$BC_STATUS" -ne 0 ] || { echo "5001 count should fail" >&2; cat "$TMP_DIR/bound_count.out" >&2; exit 1; }
+grep -q "invalid manifest" "$TMP_DIR/bound_count.out" || { echo "5001 count wrong error" >&2; tail -20 "$TMP_DIR/bound_count.out" >&2; exit 1; }
+echo "boundary_5000_count=rejected"
+
+# project 500 cap
+set +e
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/bound_proj.out" 2>&1 <<'SQL'
+set search_path=public,extensions;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
+set role authenticated;
+do $$
+declare v_project uuid; v_code text; v_payload jsonb; v_source uuid; v_cred text; v_manifest jsonb;
+begin
+  select project_id into v_project from public.project_create('ProjCap','full-project-v1');
+  -- create 3 sources and fill 500 rows total (200+200+100)
+  for i in 1..3 loop
+    reset role;
+    perform set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
+    set role authenticated;
+    select public.project_setup_start(v_project,'full-project-v1')->>'code' into v_code;
+    set local role anon;
+    select public.project_exchange(v_project,v_code,'full-project-v1') into v_payload;
+    v_source := (v_payload->>'source_id')::uuid;
+    reset role;
+    insert into public.project_context_revisions (project_id, source_id, revision_digest, root_kind, head_commit, worktree_state, policy_version, manifest, file_count, admitted_count, omission_count, total_bytes, client_recorded_at, client_sequence, received_at)
+    select v_project, v_source, 'sha256:'||md5(i::text||':'||g::text)||md5((g+10000)::text), 'git-checkout', null, 'unknown', 'project-context-manifest-v1', '{"files":[],"head_commit":null,"omissions":[],"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","schema_version":1,"worktree_state":"unknown"}'::jsonb,0,0,0,0,'2026-12-07T00:00:00Z'::timestamptz,g,now()
+    from generate_series(1, case when i < 3 then 200 else 100 end) g;
+  end loop;
+  -- now 500 rows exist; next publish on a 4th source should fail with quota
+  reset role;
+  perform set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
+  set role authenticated;
+  select public.project_setup_start(v_project,'full-project-v1')->>'code' into v_code;
+  perform set_config('request.jwt.claims','{"role":"anon"}',true);
+  set local role anon;
+  select public.project_exchange(v_project,v_code,'full-project-v1') into v_payload;
+  v_source := (v_payload->>'source_id')::uuid; v_cred := v_payload->>'credential';
+  v_manifest := '{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[],"omissions":[]}'::jsonb;
+  perform public.project_context_publish_manifest(v_project,v_source,v_cred,v_manifest,1::bigint,'2026-12-07T00:00:00Z'::timestamptz);
+end $$;
+SQL
+BP_STATUS=$?
+set -e
+[ "$BP_STATUS" -ne 0 ] || { echo "project 500 cap should fail" >&2; cat "$TMP_DIR/bound_proj.out" >&2; exit 1; }
+grep -q "manifest quota exceeded" "$TMP_DIR/bound_proj.out" || { echo "project 500 cap wrong error" >&2; tail -20 "$TMP_DIR/bound_proj.out" >&2; exit 1; }
+echo "boundary_project_500_cap=rejected"
+
+# 64MiB project manifest-bytes cap
+set +e
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/bound_bytes.out" 2>&1 <<'SQL'
+set search_path=public,extensions;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
+set role authenticated;
+do $$
+declare v_project uuid; v_code text; v_payload jsonb; v_source uuid; v_cred text; v_manifest jsonb; big text;
+begin
+  select project_id into v_project from public.project_create('ByteCap','full-project-v1');
+  select public.project_setup_start(v_project,'full-project-v1')->>'code' into v_code;
+  perform set_config('request.jwt.claims','{"role":"anon"}',true);
+  set local role anon;
+  select public.project_exchange(v_project,v_code,'full-project-v1') into v_payload;
+  v_source := (v_payload->>'source_id')::uuid; v_cred := v_payload->>'credential';
+  -- insert rows claiming >64MiB manifest bytes budget (superuser direct insert)
+  reset role;
+  big := repeat('a', 1024*1024);
+  for i in 1..65 loop
+    insert into public.project_context_revisions (project_id, source_id, revision_digest, root_kind, head_commit, worktree_state, policy_version, manifest, file_count, admitted_count, omission_count, total_bytes, client_recorded_at, client_sequence, received_at)
+    values (v_project, v_source, 'sha256:'||md5('b'||i::text)||md5('c'||i::text), 'git-checkout', null, 'unknown', 'project-context-manifest-v1',
+      jsonb_build_object('schema_version',1,'policy_version','project-context-manifest-v1','root_kind','git-checkout','head_commit',null,'worktree_state','unknown','files','[]'::jsonb,'omissions','[]'::jsonb,'pad',big),
+      0,0,0,0,'2026-12-07T00:00:00Z'::timestamptz,i,now());
+  end loop;
+  perform set_config('request.jwt.claims','{"role":"anon"}',true);
+  set local role anon;
+  v_manifest := '{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[],"omissions":[]}'::jsonb;
+  perform public.project_context_publish_manifest(v_project,v_source,v_cred,v_manifest,100::bigint,'2026-12-07T00:00:00Z'::timestamptz);
+end $$;
+SQL
+BB_STATUS=$?
+set -e
+[ "$BB_STATUS" -ne 0 ] || { echo "64MiB cap should fail" >&2; cat "$TMP_DIR/bound_bytes.out" >&2; exit 1; }
+grep -q "manifest quota exceeded" "$TMP_DIR/bound_bytes.out" || { echo "64MiB cap wrong error" >&2; tail -20 "$TMP_DIR/bound_bytes.out" >&2; exit 1; }
+echo "boundary_64mib_cap=rejected"
+
 echo "== setup source for races =="
 PROJECT=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select project_id from public.project_create('Race','full-project-v1');" | tail -n 1)
 CODE=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select public.project_setup_start('$PROJECT'::uuid,'full-project-v1')->>'code';" | tail -n 1)
 PAYLOAD=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"role\":\"anon\"}',false); set role anon; select public.project_exchange('$PROJECT'::uuid,'$CODE','full-project-v1')::text;" | tail -n 1)
-SOURCE=$(python3 - "$PAYLOAD" <<'PY'
+SOURCE=$(python3 - "$PAYLOAD" <<'PY2'
 import json,sys
 print(json.loads(sys.argv[1])['source_id'])
-PY
+PY2
 )
-CRED=$(python3 - "$PAYLOAD" <<'PY'
+CRED=$(python3 - "$PAYLOAD" <<'PY2'
 import json,sys
 print(json.loads(sys.argv[1])['credential'])
-PY
+PY2
 )
+# keep secret-safe: do not print credential/payload
 
 MANIFEST_A='{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"clean","files":[],"omissions":[]}'
 MANIFEST_B='{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"dirty","files":[],"omissions":[]}'
 
-
-echo "== race: duplicate same-sequence same-manifest publish =="
-timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A \
-  -v project_id="$PROJECT" -v source_id="$SOURCE" -v cred="$CRED" -v seq="10" -v manifest="$MANIFEST_A" -v recorded="2026-12-07T00:00:10Z" >"$TMP_DIR/dup_a.out" 2>&1 <<'SQL'
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest(:'project_id'::uuid, :'source_id'::uuid, :'cred', :'manifest'::jsonb, :'seq'::bigint, :'recorded'::timestamptz)::text;
-SQL
-S1=$?
-timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A \
-  -v project_id="$PROJECT" -v source_id="$SOURCE" -v cred="$CRED" -v seq="10" -v manifest="$MANIFEST_A" -v recorded="2026-12-07T00:00:10Z" >"$TMP_DIR/dup_b.out" 2>&1 <<'SQL'
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest(:'project_id'::uuid, :'source_id'::uuid, :'cred', :'manifest'::jsonb, :'seq'::bigint, :'recorded'::timestamptz)::text;
-SQL
-S2=$?
-echo "race_dup_status_a=$S1 race_dup_status_b=$S2"
-[ "$S1" -eq 0 ] && [ "$S2" -eq 0 ] || { echo "duplicate publish failed" >&2; tail -20 "$TMP_DIR"/dup_*.out >&2; exit 1; }
-DUP_OKS=$( (grep -h '"status": "inventory_ready"' "$TMP_DIR"/dup_a.out "$TMP_DIR"/dup_b.out || true) | wc -l | tr -d ' ' )
-DUP_DUP=$( (grep -h '"duplicate": true' "$TMP_DIR"/dup_b.out || true) | wc -l | tr -d ' ' )
-assert_eq "duplicate publish ok responses" "$DUP_OKS" "2"
-assert_eq "duplicate publish replay marked" "$DUP_DUP" "1"
-DUP_ROWS=$(run_sql "select count(*) from public.project_context_revisions where source_id='$SOURCE'::uuid and client_sequence=10;")
-assert_eq "duplicate publish row count" "$DUP_ROWS" "1"
-
-echo "== race: conflicting same-sequence different-manifest publish =="
-CONFLICT_PID=""
-CONFLICT_LOCKED=0
-for attempt in 1 2 3 4 5; do
-  CONFLICT_TAG="conflict_${attempt}"
-  docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A -c "select pg_terminate_backend(pid) from pg_stat_activity where datname='${DB}' and pid <> pg_backend_pid() and application_name='${CONFLICT_TAG}';" >/dev/null 2>&1 || true
-  run_sql "delete from public.project_context_revisions where source_id='$SOURCE'::uuid and client_sequence=11;"
-  docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms -c application_name=${CONFLICT_TAG}" -i "$CONTAINER" \
-    psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/conflict_lock.out" 2>&1 <<SQL &
-begin;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set local role anon;
-select public.project_context_publish_manifest('$PROJECT'::uuid, '$SOURCE'::uuid, '$CRED', '$MANIFEST_A'::jsonb, 11::bigint, '2026-12-07T00:00:11Z'::timestamptz)::text;
-select pg_sleep(2);
-commit;
-SQL
-  CONFLICT_PID=$!
-  for _ in $(seq 1 40); do
-    CONFLICT_LOCKED=$(run_sql "select count(*) from pg_locks l join pg_stat_activity a on a.pid=l.pid where a.datname='$DB' and l.relation='public.project_context_revisions'::regclass and l.granted and l.mode='RowExclusiveLock' and a.pid <> pg_backend_pid();" | tail -n 1 || echo 0)
-    [ "$CONFLICT_LOCKED" = "1" ] && break
+wait_for_advisory_lock() {
+  local key1="$1" key2="$2" i locked
+  for i in $(seq 1 50); do
+    locked=$(run_sql "select count(*) from pg_locks l join pg_stat_activity a on a.pid=l.pid where a.datname='$DB' and l.locktype='advisory' and l.granted and l.classid=${key1} and l.objid=${key2};" 2>/dev/null | tail -n 1 || true)
+    if [ "${locked:-0}" -ge 1 ] 2>/dev/null; then
+      return 0
+    fi
     sleep 0.1
   done
-  [ "$CONFLICT_LOCKED" = "1" ] && break
-  set +e; wait "$CONFLICT_PID"; RC=$?; set -e
-  echo "conflict_lock_attempt=${attempt} rc=${RC}"
-  CONFLICT_PID=""
-done
-[ "$CONFLICT_LOCKED" = "1" ] || { echo "conflict lock not observed" >&2; tail -40 "$TMP_DIR/conflict_lock.out" >&2; exit 1; }
-set +e
-timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/conflict_b.out" 2>&1 <<SQL
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest('$PROJECT'::uuid, '$SOURCE'::uuid, '$CRED', '$MANIFEST_B'::jsonb, 11::bigint, '2026-12-07T00:00:11Z'::timestamptz)::text;
-SQL
-CONFLICT_B_STATUS=$?
-wait "$CONFLICT_PID"; CONFLICT_A_STATUS=$?
-set -e
-echo "conflict_a_status=$CONFLICT_A_STATUS conflict_b_status=$CONFLICT_B_STATUS"
-[ "$CONFLICT_A_STATUS" -eq 0 ] || { echo "conflict lock holder failed" >&2; tail -40 "$TMP_DIR/conflict_lock.out" >&2; exit 1; }
-[ "$CONFLICT_B_STATUS" -ne 0 ] || { echo "conflicting publish unexpectedly succeeded" >&2; cat "$TMP_DIR/conflict_b.out" >&2; exit 1; }
-grep -q "conflicting manifest revision" "$TMP_DIR/conflict_b.out" || { echo "conflict message missing" >&2; tail -40 "$TMP_DIR/conflict_b.out" >&2; exit 1; }
-CONFLICT_ROWS=$(run_sql "select count(*) from public.project_context_revisions where source_id='$SOURCE'::uuid and client_sequence=11;")
-assert_eq "conflict race row count" "$CONFLICT_ROWS" "1"
+  echo "timed out waiting for advisory lock: ${key1},${key2}" >&2
+  return 1
+}
 
-echo "== race: revoke vs publish (project row lock) =="
+echo "== race: duplicate same-sequence same-manifest publish (overlapping, observed block) =="
+WAITER_APP="quoli_mani_dup_waiter_$$"
+cat > "$TMP_DIR/dup_holder.sql" <<SQL
+BEGIN;
+SELECT id FROM public.projects WHERE id='$PROJECT'::uuid FOR UPDATE;
+SET LOCAL search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET LOCAL ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','$MANIFEST_A'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)::text;
+RESET ROLE;
+SELECT pg_advisory_xact_lock(17701, 1);
+DO \$\$
+DECLARE
+  v_waiter_pid int;
+  v_self int := pg_backend_pid();
+  v_ok boolean := false;
+  i int;
+BEGIN
+  FOR i IN 1..100 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT pid INTO v_waiter_pid
+    FROM pg_stat_activity
+    WHERE application_name = '$WAITER_APP' AND datname = current_database() AND pid <> v_self
+    LIMIT 1;
+    IF v_waiter_pid IS NOT NULL AND pg_blocking_pids(v_waiter_pid) @> ARRAY[v_self] THEN
+      v_ok := true;
+      EXIT;
+    END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'waiter did not block on holder (waiter_pid=% self=%)', v_waiter_pid, v_self;
+  END IF;
+END \$\$;
+COMMIT;
+SQL
+cat > "$TMP_DIR/dup_waiter.sql" <<SQL
+SET search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','$MANIFEST_A'::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)::text;
+SQL
+psql_db_no_stop < "$TMP_DIR/dup_holder.sql" > "$TMP_DIR/dup_holder.out" 2>&1 & P_DUP_H=$!; CHILD_PIDS+=("$P_DUP_H")
+wait_for_advisory_lock 17701 1
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -e "PGAPPNAME=$WAITER_APP" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$TMP_DIR/dup_waiter.sql" > "$TMP_DIR/dup_waiter.out" 2>&1 & P_DUP_W=$!; CHILD_PIDS+=("$P_DUP_W")
+DUP_H_S=0; DUP_W_S=0
+wait "$P_DUP_H" || DUP_H_S=$?
+wait "$P_DUP_W" || DUP_W_S=$?
+CHILD_PIDS=()
+assert_eq "dup holder exit" "$DUP_H_S" "0"
+assert_eq "dup waiter exit" "$DUP_W_S" "0"
+DUP_H_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/dup_holder.out" || true) )
+DUP_W_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/dup_waiter.out" || true) )
+assert_eq "dup holder errors" "$DUP_H_ERR" "0"
+assert_eq "dup waiter errors" "$DUP_W_ERR" "0"
+DUP_H_OK=$( (grep -c '"status": "inventory_ready"' "$TMP_DIR/dup_holder.out" || true) )
+DUP_W_OK=$( (grep -c '"status": "inventory_ready"' "$TMP_DIR/dup_waiter.out" || true) )
+DUP_W_DUP=$( (grep -c '"duplicate": true' "$TMP_DIR/dup_waiter.out" || true) )
+assert_eq "dup holder ack" "$DUP_H_OK" "1"
+assert_eq "dup waiter ack" "$DUP_W_OK" "1"
+assert_eq "dup waiter marked duplicate" "$DUP_W_DUP" "1"
+DUP_ROWS=$(run_sql "select count(*) from public.project_context_revisions where source_id='$SOURCE'::uuid and client_sequence=10;")
+assert_eq "duplicate race row count" "$DUP_ROWS" "1"
+
+echo "== race: conflicting same-sequence different-manifest publish (overlapping, observed block) =="
+WAITER_APP="quoli_mani_conf_waiter_$$"
+cat > "$TMP_DIR/conf_holder.sql" <<SQL
+BEGIN;
+SELECT id FROM public.projects WHERE id='$PROJECT'::uuid FOR UPDATE;
+SET LOCAL search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET LOCAL ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','$MANIFEST_A'::jsonb,11::bigint,'2026-12-07T00:00:11Z'::timestamptz)::text;
+RESET ROLE;
+SELECT pg_advisory_xact_lock(17702, 1);
+DO \$\$
+DECLARE
+  v_waiter_pid int;
+  v_self int := pg_backend_pid();
+  v_ok boolean := false;
+  i int;
+BEGIN
+  FOR i IN 1..100 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT pid INTO v_waiter_pid
+    FROM pg_stat_activity
+    WHERE application_name = '$WAITER_APP' AND datname = current_database() AND pid <> v_self
+    LIMIT 1;
+    IF v_waiter_pid IS NOT NULL AND pg_blocking_pids(v_waiter_pid) @> ARRAY[v_self] THEN
+      v_ok := true;
+      EXIT;
+    END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'waiter did not block on holder (waiter_pid=% self=%)', v_waiter_pid, v_self;
+  END IF;
+END \$\$;
+COMMIT;
+SQL
+cat > "$TMP_DIR/conf_waiter.sql" <<SQL
+SET search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECT'::uuid,'$SOURCE'::uuid,'$CRED','$MANIFEST_B'::jsonb,11::bigint,'2026-12-07T00:00:11Z'::timestamptz)::text;
+SQL
+psql_db_no_stop < "$TMP_DIR/conf_holder.sql" > "$TMP_DIR/conf_holder.out" 2>&1 & P_CONF_H=$!; CHILD_PIDS+=("$P_CONF_H")
+wait_for_advisory_lock 17702 1
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -e "PGAPPNAME=$WAITER_APP" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$TMP_DIR/conf_waiter.sql" > "$TMP_DIR/conf_waiter.out" 2>&1 & P_CONF_W=$!; CHILD_PIDS+=("$P_CONF_W")
+CONF_H_S=0; CONF_W_S=0
+wait "$P_CONF_H" || CONF_H_S=$?
+wait "$P_CONF_W" || CONF_W_S=$?
+CHILD_PIDS=()
+assert_eq "conflict holder exit" "$CONF_H_S" "0"
+assert_eq "conflict waiter exit" "$CONF_W_S" "0"
+CONF_H_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/conf_holder.out" || true) )
+assert_eq "conflict holder errors" "$CONF_H_ERR" "0"
+CONF_W_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/conf_waiter.out" || true) )
+CONF_W_MSG=$( (grep -c 'conflicting manifest revision' "$TMP_DIR/conf_waiter.out" || true) )
+assert_eq "conflict waiter error count" "$CONF_W_ERR" "1"
+assert_eq "conflict waiter message" "$CONF_W_MSG" "1" 
+CONF_ROWS=$(run_sql "select count(*) from public.project_context_revisions where source_id='$SOURCE'::uuid and client_sequence=11;")
+assert_eq "conflict race row count" "$CONF_ROWS" "1"
+
+echo "== race: revoke vs publish (observed block, revoke commits then publish denied) =="
 CODE2=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select public.project_setup_start('$PROJECT'::uuid,'full-project-v1')->>'code';" | tail -n 1)
 PAYLOAD2=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"role\":\"anon\"}',false); set role anon; select public.project_exchange('$PROJECT'::uuid,'$CODE2','full-project-v1')::text;" | tail -n 1)
-SOURCE2=$(python3 - "$PAYLOAD2" <<'PY'
+SOURCE2=$(python3 - "$PAYLOAD2" <<'PY2'
 import json,sys
 print(json.loads(sys.argv[1])['source_id'])
-PY
+PY2
 )
-CRED2=$(python3 - "$PAYLOAD2" <<'PY'
+CRED2=$(python3 - "$PAYLOAD2" <<'PY2'
 import json,sys
 print(json.loads(sys.argv[1])['credential'])
-PY
+PY2
 )
-docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms -c application_name=revoke_lock" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/revoke_lock.out" 2>&1 <<SQL &
-begin;
-select * from public.projects where id='$PROJECT'::uuid for update;
-select pg_sleep(2);
-commit;
+WAITER_APP="quoli_mani_rev_waiter_$$"
+cat > "$TMP_DIR/rev_holder.sql" <<SQL
+BEGIN;
+SET LOCAL search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
+SET LOCAL ROLE authenticated;
+SELECT public.project_source_revoke('$PROJECT'::uuid,'$SOURCE2'::uuid);
+RESET ROLE;
+SELECT pg_advisory_xact_lock(17703, 1);
+DO \$\$
+DECLARE
+  v_waiter_pid int;
+  v_self int := pg_backend_pid();
+  v_ok boolean := false;
+  i int;
+BEGIN
+  FOR i IN 1..100 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT pid INTO v_waiter_pid
+    FROM pg_stat_activity
+    WHERE application_name = '$WAITER_APP' AND datname = current_database() AND pid <> v_self
+    LIMIT 1;
+    IF v_waiter_pid IS NOT NULL AND pg_blocking_pids(v_waiter_pid) @> ARRAY[v_self] THEN
+      v_ok := true;
+      EXIT;
+    END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'waiter did not block on holder (waiter_pid=% self=%)', v_waiter_pid, v_self;
+  END IF;
+END \$\$;
+COMMIT;
 SQL
-REVOKE_LOCK_PID=$!
-for _ in $(seq 1 40); do
-  LOCKED=$(run_sql "select count(*) from pg_locks l join pg_stat_activity a on a.pid=l.pid where a.datname='$DB' and l.relation='public.projects'::regclass and l.granted and l.mode in ('RowShareLock','ExclusiveLock','AccessExclusiveLock') and a.pid <> pg_backend_pid();" | tail -n 1 || echo 0)
-  [ "$LOCKED" = "1" ] && break
-  sleep 0.1
-done
-[ "$LOCKED" = "1" ] || { echo "revoke race lock not observed" >&2; tail -40 "$TMP_DIR/revoke_lock.out" >&2; exit 1; }
-set +e
-timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/revoke_call.out" 2>&1 <<SQL &
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-0000000000a1","role":"authenticated"}',false);
-set role authenticated;
-select public.project_source_revoke('$PROJECT'::uuid,'$SOURCE2'::uuid);
+cat > "$TMP_DIR/rev_waiter.sql" <<SQL
+SET search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECT'::uuid,'$SOURCE2'::uuid,'$CRED2','$MANIFEST_A'::jsonb,1::bigint,'2026-12-07T00:00:01Z'::timestamptz)::text;
 SQL
-REVOKE_PID=$!
-timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/revoke_publish.out" 2>&1 <<SQL &
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest('$PROJECT'::uuid, '$SOURCE2'::uuid, '$CRED2', '$MANIFEST_A'::jsonb, 1::bigint, '2026-12-07T00:00:01Z'::timestamptz)::text;
-SQL
-PUB_PID=$!
-wait "$REVOKE_LOCK_PID"; LOCK_STATUS=$?
-wait "$REVOKE_PID"; REVOKE_STATUS=$?
-wait "$PUB_PID"; PUB_STATUS=$?
-set -e
-echo "revoke_status=$REVOKE_STATUS publish_status=$PUB_STATUS lock_holder_status=$LOCK_STATUS"
-[ "$LOCK_STATUS" -eq 0 ] || { echo "lock holder failed" >&2; tail -40 "$TMP_DIR/revoke_lock.out" >&2; exit 1; }
+psql_db_no_stop < "$TMP_DIR/rev_holder.sql" > "$TMP_DIR/rev_holder.out" 2>&1 & P_REV_H=$!; CHILD_PIDS+=("$P_REV_H")
+wait_for_advisory_lock 17703 1
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -e "PGAPPNAME=$WAITER_APP" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$TMP_DIR/rev_waiter.sql" > "$TMP_DIR/rev_waiter.out" 2>&1 & P_REV_W=$!; CHILD_PIDS+=("$P_REV_W")
+REV_H_S=0; REV_W_S=0
+wait "$P_REV_H" || REV_H_S=$?
+wait "$P_REV_W" || REV_W_S=$?
+CHILD_PIDS=()
+assert_eq "revoke holder exit" "$REV_H_S" "0"
+assert_eq "revoke waiter exit" "$REV_W_S" "0"
+REV_H_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/rev_holder.out" || true) )
+assert_eq "revoke holder errors" "$REV_H_ERR" "0"
+REV_W_DENY=$( (grep -c 'invalid project source credential' "$TMP_DIR/rev_waiter.out" || true) )
+assert_eq "publish after revoke denied" "$REV_W_DENY" "1"
 REVOKED_AT=$(run_sql "select revoked_at is not null from public.project_sources where id='$SOURCE2'::uuid;")
 assert_eq "source revoked" "$REVOKED_AT" "t"
-set +e
-timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/revoke_publish_after.out" 2>&1 <<SQL
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest('$PROJECT'::uuid, '$SOURCE2'::uuid, '$CRED2', '$MANIFEST_A'::jsonb, 2::bigint, '2026-12-07T00:00:02Z'::timestamptz)::text;
-SQL
-AFTER_STATUS=$?
-set -e
-[ "$AFTER_STATUS" -ne 0 ] || { echo "publish after revoke should fail" >&2; cat "$TMP_DIR/revoke_publish_after.out" >&2; exit 1; }
-grep -q "invalid project source credential" "$TMP_DIR/revoke_publish_after.out" || { echo "expected credential error after revoke" >&2; tail -20 "$TMP_DIR/revoke_publish_after.out" >&2; exit 1; }
-echo "revoke_race_coherent=ok"
 
-echo "== race: quota boundary =="
+echo "== race: quota boundary (observed block) =="
 PROJECTQ=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select project_id from public.project_create('Quota','full-project-v1');" | tail -n 1)
 CODEQ=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"sub\":\"00000000-0000-0000-0000-0000000000a1\",\"role\":\"authenticated\"}',false); set role authenticated; select public.project_setup_start('$PROJECTQ'::uuid,'full-project-v1')->>'code';" | tail -n 1)
 PAYLOADQ=$(run_sql "set search_path=public,extensions; select set_config('request.jwt.claims','{\"role\":\"anon\"}',false); set role anon; select public.project_exchange('$PROJECTQ'::uuid,'$CODEQ','full-project-v1')::text;" | tail -n 1)
@@ -332,48 +521,63 @@ print(json.loads(sys.argv[1])['credential'])
 PY2
 )
 run_sql "insert into public.project_context_revisions (project_id, source_id, revision_digest, root_kind, head_commit, worktree_state, policy_version, manifest, file_count, admitted_count, omission_count, total_bytes, client_recorded_at, client_sequence, received_at) select '$PROJECTQ'::uuid, '$SOURCEQ'::uuid, 'sha256:' || md5(g::text) || md5((g+1000)::text), 'git-checkout', null, 'unknown', 'project-context-manifest-v1', '{\"files\":[],\"head_commit\":null,\"omissions\":[],\"policy_version\":\"project-context-manifest-v1\",\"root_kind\":\"git-checkout\",\"schema_version\":1,\"worktree_state\":\"unknown\"}'::jsonb, 0,0,0,0,'2026-12-07T00:00:00Z'::timestamptz, g, now() from generate_series(1,199) g;" >/dev/null
-docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms -c application_name=quota_lock" -i "$CONTAINER" \
-  psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/quota_lock.out" 2>&1 <<SQL &
-begin;
-select * from public.projects where id='$PROJECTQ'::uuid for update;
-select pg_sleep(2);
-commit;
+WAITER_APP="quoli_mani_quota_waiter_$$"
+cat > "$TMP_DIR/quota_holder.sql" <<SQL
+BEGIN;
+SELECT id FROM public.projects WHERE id='$PROJECTQ'::uuid FOR UPDATE;
+SET LOCAL search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET LOCAL ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECTQ'::uuid,'$SOURCEQ'::uuid,'$CREDQ','$MANIFEST_A'::jsonb,200::bigint,'2026-12-07T00:00:01Z'::timestamptz)::text;
+RESET ROLE;
+SELECT pg_advisory_xact_lock(17704, 1);
+DO \$\$
+DECLARE
+  v_waiter_pid int;
+  v_self int := pg_backend_pid();
+  v_ok boolean := false;
+  i int;
+BEGIN
+  FOR i IN 1..100 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    SELECT pid INTO v_waiter_pid
+    FROM pg_stat_activity
+    WHERE application_name = '$WAITER_APP' AND datname = current_database() AND pid <> v_self
+    LIMIT 1;
+    IF v_waiter_pid IS NOT NULL AND pg_blocking_pids(v_waiter_pid) @> ARRAY[v_self] THEN
+      v_ok := true;
+      EXIT;
+    END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  IF NOT v_ok THEN
+    RAISE EXCEPTION 'waiter did not block on holder (waiter_pid=% self=%)', v_waiter_pid, v_self;
+  END IF;
+END \$\$;
+COMMIT;
 SQL
-QUOTA_LOCK_PID=$!
-for _ in $(seq 1 40); do
-  QLOCKED=$(run_sql "select count(*) from pg_locks l join pg_stat_activity a on a.pid=l.pid where a.datname='$DB' and l.relation='public.projects'::regclass and l.granted and l.mode in ('RowShareLock','ExclusiveLock','AccessExclusiveLock') and a.pid <> pg_backend_pid();" | tail -n 1 || echo 0)
-  [ "$QLOCKED" = "1" ] && break
-  sleep 0.1
-done
-[ "$QLOCKED" = "1" ] || { echo "quota race lock not observed" >&2; tail -40 "$TMP_DIR/quota_lock.out" >&2; exit 1; }
-(
-  timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-    psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/quota_a.out" 2>&1 <<SQL
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest('$PROJECTQ'::uuid, '$SOURCEQ'::uuid, '$CREDQ', '$MANIFEST_A'::jsonb, 200::bigint, '2026-12-07T00:00:01Z'::timestamptz)::text;
+cat > "$TMP_DIR/quota_waiter.sql" <<SQL
+SET search_path=public,extensions;
+SELECT set_config('request.jwt.claims','{"role":"anon"}',false);
+SET ROLE anon;
+SELECT public.project_context_publish_manifest('$PROJECTQ'::uuid,'$SOURCEQ'::uuid,'$CREDQ','$MANIFEST_A'::jsonb,201::bigint,'2026-12-07T00:00:01Z'::timestamptz)::text;
 SQL
-) & Q1=$!
-(
-  timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
-    psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A >"$TMP_DIR/quota_b.out" 2>&1 <<SQL
-set search_path=public,extensions;
-select set_config('request.jwt.claims','{"role":"anon"}',false);
-set role anon;
-select public.project_context_publish_manifest('$PROJECTQ'::uuid, '$SOURCEQ'::uuid, '$CREDQ', '$MANIFEST_A'::jsonb, 201::bigint, '2026-12-07T00:00:01Z'::timestamptz)::text;
-SQL
-) & Q2=$!
-set +e; wait "$QUOTA_LOCK_PID"; QLOCK_STATUS=$?; wait "$Q1"; QS1=$?; wait "$Q2"; QS2=$?; set -e
-echo "quota_lock_holder_status=$QLOCK_STATUS quota_wait_a=$QS1 quota_wait_b=$QS2"
-[ "$QLOCK_STATUS" -eq 0 ] || { echo "quota lock holder failed" >&2; tail -40 "$TMP_DIR/quota_lock.out" >&2; exit 1; }
-QUOTA_OKS=$( (grep -h '"status": "inventory_ready"' "$TMP_DIR"/quota_a.out "$TMP_DIR"/quota_b.out || true) | wc -l | tr -d ' ' )
-QUOTA_ERRS=$( (grep -h "manifest quota exceeded" "$TMP_DIR"/quota_a.out "$TMP_DIR"/quota_b.out || true) | wc -l | tr -d ' ' )
-QUOTA_ERRORS_TOTAL=$( (grep -hE "^ERROR:" "$TMP_DIR"/quota_a.out "$TMP_DIR"/quota_b.out || true) | wc -l | tr -d ' ' )
-echo "quota_oks=$QUOTA_OKS quota_exceeded=$QUOTA_ERRS quota_errors=$QUOTA_ERRORS_TOTAL"
-assert_eq "quota race ok count" "$QUOTA_OKS" "1"
-assert_eq "quota race exceeded count" "$QUOTA_ERRS" "1"
-assert_eq "quota race total errors" "$QUOTA_ERRORS_TOTAL" "1"
+psql_db_no_stop < "$TMP_DIR/quota_holder.sql" > "$TMP_DIR/quota_holder.out" 2>&1 & P_QUOTA_H=$!; CHILD_PIDS+=("$P_QUOTA_H")
+wait_for_advisory_lock 17704 1
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -e "PGAPPNAME=$WAITER_APP" -i "$CONTAINER" \
+  psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$TMP_DIR/quota_waiter.sql" > "$TMP_DIR/quota_waiter.out" 2>&1 & P_QUOTA_W=$!; CHILD_PIDS+=("$P_QUOTA_W")
+QUOTA_H_S=0; QUOTA_W_S=0
+wait "$P_QUOTA_H" || QUOTA_H_S=$?
+wait "$P_QUOTA_W" || QUOTA_W_S=$?
+CHILD_PIDS=()
+assert_eq "quota holder exit" "$QUOTA_H_S" "0"
+QUOTA_H_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/quota_holder.out" || true) )
+assert_eq "quota holder errors" "$QUOTA_H_ERR" "0"
+
+QUOTA_W_ERR=$( (grep -c '^ERROR:' "$TMP_DIR/quota_waiter.out" || true) )
+QUOTA_W_MSG=$( (grep -c 'manifest quota exceeded' "$TMP_DIR/quota_waiter.out" || true) )
+assert_eq "quota waiter error count" "$QUOTA_W_ERR" "1"
+assert_eq "quota waiter message" "$QUOTA_W_MSG" "1"
 QUOTA_ROWS=$(run_sql "select count(*) from public.project_context_revisions where source_id='$SOURCEQ'::uuid;")
 assert_eq "quota race row count" "$QUOTA_ROWS" "200"
 

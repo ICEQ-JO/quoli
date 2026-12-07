@@ -420,6 +420,45 @@ select throws_ok(
     (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1)),
   '54000', 'manifest quota exceeded', 'source capacity cap enforced');
 
+-- 1MiB manifest bound rejected.
+select pg_temp.as_anon();
+select throws_ok(
+  format($q$select public.project_context_publish_manifest(%L::uuid,%L::uuid,%L,%L::jsonb,10::bigint,'2026-12-07T00:00:10Z'::timestamptz)$q$,
+    (select payload ->> 'project_id' from ex1), (select payload ->> 'source_id' from ex1), (select payload ->> 'credential' from ex1),
+    jsonb_build_object('schema_version',1,'policy_version','project-context-manifest-v1','root_kind','git-checkout','head_commit',null,'worktree_state','unknown','files','[]'::jsonb,'omissions','[]'::jsonb,'pad',repeat('x',1100000))),
+  '22023', 'invalid manifest', 'manifest over 1MiB rejected');
+
+-- Composite project/source FK mismatch denied.
+reset role;
+select throws_ok(
+  format($$insert into public.project_context_revisions (project_id,source_id,revision_digest,root_kind,head_commit,worktree_state,policy_version,manifest,file_count,admitted_count,omission_count,total_bytes,client_recorded_at,client_sequence,received_at) values (%L::uuid,%L::uuid,'sha256:'||md5('x')||md5('y'),'git-checkout',null,'unknown','project-context-manifest-v1','{"files":[],"head_commit":null,"omissions":[],"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","schema_version":1,"worktree_state":"unknown"}'::jsonb,0,0,0,0,now(),999,now())$$,
+    (select project_id from p1), (select (payload ->> 'source_id')::uuid from exb)),
+  '23503', null, 'composite project/source FK rejects mismatch');
+
+-- Numeric-form digest/roundtrip integrity (jsonb-normalized integer value preserved).
+select pg_temp.as_anon();
+create temp table pub_num on commit drop as
+select public.project_context_publish_manifest(
+  (select (payload ->> 'project_id')::uuid from exb),
+  (select (payload ->> 'source_id')::uuid from exb),
+  (select payload ->> 'credential' from exb),
+  '{"schema_version":1,"policy_version":"project-context-manifest-v1","root_kind":"git-checkout","head_commit":null,"worktree_state":"unknown","files":[{"path":"a.ts","kind":"tracked","blob_sha":null,"size_bytes":10,"text":true,"old_path":null}],"omissions":[]}'::jsonb,
+  1::bigint,
+  '2026-12-07T00:00:50Z'::timestamptz
+) as res;
+grant select on pub_num to anon, authenticated;
+select pg_temp.as_user('00000000-0000-0000-0000-0000000000b2');
+create temp table read_num on commit drop as
+select public.project_context_read_manifest(
+  (select (payload ->> 'project_id')::uuid from exb),
+  (select (payload ->> 'source_id')::uuid from exb),
+  (select res ->> 'revision_id' from pub_num)::uuid
+) as res;
+grant select on read_num to anon, authenticated;
+select is((select (res #>> '{manifest,files,0,size_bytes}')::int from read_num), 10, 'numeric form roundtrips as integer value');
+select is((select (res #>> '{revision,total_bytes}')::bigint from read_num), 10::bigint, 'total_bytes matches normalized value');
+select is((select (res #>> '{revision,revision_digest}') from read_num), (select res ->> 'revision_digest' from pub_num), 'digest roundtrip stable');
+
 -- Direct table access denied.
 reset role;
 select pg_temp.as_anon();
