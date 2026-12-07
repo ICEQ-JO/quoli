@@ -57,5 +57,14 @@ Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture`:
 
 - No full real Claude/Supabase/runtime proof; routes and Supabase RPCs were synthetic/intercepted.
 - Connected source status is grant-only evidence; no hook capture, delivery, indexing, or ready proof.
-- No project delivery/offline outbox yet (#140).
+- The separate queue and SQL receiver components are reviewed (#152/#153), but this
+  default onboarding instruction does not enable delivery. Hook activation and
+  background draining remain #140/#156 work.
 - In-session account switching is not browser-proven (sign-out delayed-response case is covered; account-switch case is marked unverified in harness).
+
+Coordinator reran the browser harness on the integrated branch, inspected the
+desktop/mobile confirmation screenshots, and verified zero scoped axe violations.
+The harness records 46 milestones, including an explicit unverified account-switch
+marker; this is not 46 independently asserted acceptance tests. All 361 application
+tests and typecheck passed. Real authentication and production readiness remain
+unverified.

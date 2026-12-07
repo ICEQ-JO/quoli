@@ -12,10 +12,11 @@ it does not declare the proposed SaaS shipped.
 | [#136](https://github.com/ICEQ-JO/quoli/issues/136) | Connection client and contracts | PR #149; 337 tests and build checks passed |
 | [#137](https://github.com/ICEQ-JO/quoli/issues/137) | Deterministic project-only capture setup | Capture branch verified: 347 tests, CLI/package transport and scope smoke |
 | [#138](https://github.com/ICEQ-JO/quoli/issues/138) | Hosted projects and scoped grants | PR #151: 43 SQL assertions, 3 race checks and guarded disposable harness verified |
-| [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | Supporting preview returned; coordinator UI/runtime review pending |
+| [#139](https://github.com/ICEQ-JO/quoli/issues/139) | Hosted onboarding, prompt and progress | Gated grant preview reviewed: 361 tests, synthetic browser flow, desktop/mobile and scoped axe passed; real readiness/account switching unverified |
 | [#140](https://github.com/ICEQ-JO/quoli/issues/140) | Durable ingest and offline outbox | Depends on setup/grants |
 | [#152](https://github.com/ICEQ-JO/quoli/issues/152) | Local durable outbox (part of #140) | [Queue component](project-delivery.md): 354 tests and packaged synthetic flush passed; native activation separate |
 | [#153](https://github.com/ICEQ-JO/quoli/issues/153) | Scoped idempotent ingest (part of #140) | Reviewed receiver: 97 SQL checks, duplicate/conflict/revoke races and boundary probes passed locally |
+| [#156](https://github.com/ICEQ-JO/quoli/issues/156) | Project hook admission to durable queue (part of #140) | Supporting implementation returned; review found home-binding/provenance/test failures, integration held |
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |

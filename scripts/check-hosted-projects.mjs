@@ -538,10 +538,7 @@ async function runDesktopOnly(browser, base) {
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
   await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha mint started");
   // switch to beta before alpha mint resolves
-  await page
-    .locator(".class-project-item", { hasText: /^beta/ })
-    .first()
-    .click();
+  await page.locator(".class-project-item", { hasText: /^beta/ }).first().click();
   await page
     .locator(".class-project-detail-name", { hasText: "beta" })
     .waitFor({ timeout: 10_000 });
@@ -575,10 +572,7 @@ async function runDesktopOnly(browser, base) {
   };
   await page.getByRole("button", { name: "Cancel pending codes", exact: true }).click();
   await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha cancel started");
-  await page
-    .locator(".class-project-item", { hasText: /^beta/ })
-    .first()
-    .click();
+  await page.locator(".class-project-item", { hasText: /^beta/ }).first().click();
   await page
     .locator(".class-project-detail-name", { hasText: "beta" })
     .waitFor({ timeout: 10_000 });
@@ -628,10 +622,7 @@ async function runDesktopOnly(browser, base) {
   };
   await page.getByRole("button", { name: "Refresh", exact: true }).click(); // refresh alpha (slow)
   await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha status started");
-  await page
-    .locator(".class-project-item", { hasText: /^beta/ })
-    .first()
-    .click();
+  await page.locator(".class-project-item", { hasText: /^beta/ }).first().click();
   await page
     .locator(".class-project-detail-name", { hasText: "beta" })
     .waitFor({ timeout: 10_000 });
@@ -683,10 +674,7 @@ async function runDesktopOnly(browser, base) {
   };
   await page.getByRole("button", { name: "Revoke", exact: true }).click();
   await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha revoke started");
-  await page
-    .locator(".class-project-item", { hasText: /^beta/ })
-    .first()
-    .click();
+  await page.locator(".class-project-item", { hasText: /^beta/ }).first().click();
   await page
     .locator(".class-project-detail-name", { hasText: "beta" })
     .waitFor({ timeout: 10_000 });
