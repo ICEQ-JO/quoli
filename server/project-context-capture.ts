@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { isAbsolute, relative } from "node:path";
 import {
   PROJECT_CONTEXT_MAX_FILE_BYTES,
@@ -21,8 +28,13 @@ import { git } from "./ingest.ts";
 import { nativePath } from "./paths.ts";
 import { redact } from "./redact.ts";
 
-type GitEnv = { GIT_DIR?: string; GIT_WORK_TREE?: string; GIT_INDEX_FILE?: string };
-const GIT_ENV: GitEnv = { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined };
+const GIT_ENV: NodeJS.ProcessEnv = {
+  GIT_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+};
 
 function runGit(root: string, args: string[], max = 16 * 1024 * 1024): Buffer {
   return execFileSync("git", args, {
@@ -42,7 +54,7 @@ function gitText(root: string, args: string[], max?: number): string | null {
   }
 }
 
-function gitNul(root: string, args: string[], max?: number): string[] | null {
+function gitNulBuffers(root: string, args: string[], max?: number): Buffer[] | null {
   let out: Buffer;
   try {
     out = runGit(root, args, max);
@@ -50,17 +62,29 @@ function gitNul(root: string, args: string[], max?: number): string[] | null {
     return null;
   }
   if (out.length === 0) return [];
-  // git -z output ends with NUL
-  const raw = out.toString("utf8");
-  const parts = raw.split("\0");
-  if (parts.length && parts[parts.length - 1] === "") parts.pop();
+  const parts: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] === 0) {
+      parts.push(out.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < out.length) parts.push(out.subarray(start));
   return parts;
 }
 
+function decodeUtf8Strict(buf: Buffer): string | null {
+  try {
+    // TextDecoder fatal rejects invalid UTF-8.
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return null;
+  }
+}
+
 function cmpUtf8(a: string, b: string): number {
-  const ab = Buffer.from(a, "utf8");
-  const bb = Buffer.from(b, "utf8");
-  return ab.compare(bb);
+  return Buffer.from(a, "utf8").compare(Buffer.from(b, "utf8"));
 }
 
 function hasControlOrUnsafe(path: string): boolean {
@@ -73,7 +97,7 @@ function segments(path: string): string[] {
 }
 
 function validPathShape(path: string): boolean {
-  if (!path || path.length > 512) return false;
+  if (!path || unicodeLen(path) > 512) return false;
   if (hasControlOrUnsafe(path)) return false;
   const parts = segments(path);
   if (!parts.length) return false;
@@ -103,34 +127,26 @@ function unicodeLen(s: string): number {
 
 function canonicalRoot(input: string): string {
   const root = validateRepo(input);
-  const top = git(root, ["rev-parse", "--show-toplevel"]);
-  if (!top || nativePath(top) !== root) throw new Error("Not a git repository top level");
+  const top = gitText(root, ["rev-parse", "--show-toplevel"]);
+  const topReal = top ? nativePath(top) : null;
+  if (!topReal || topReal !== root) throw new Error("Not a git repository top level");
   const common = gitText(root, ["rev-parse", "--git-common-dir"]);
-  // Ensure we are in a normal checkout; git-common-dir exists for worktrees too, which is fine.
   if (!common) throw new Error("Not a git repository top level");
   return root;
 }
 
 function insideRoot(root: string, abs: string): boolean {
   const rel = relative(root, abs);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  if (rel === "") return true;
+  if (isAbsolute(rel)) return false;
+  const parts = rel.split(/[\\/]/);
+  return !(parts[0] === "..");
 }
 
-function detectObjectFormat(root: string): "sha1" | "sha256" {
-  const fmt = gitText(root, ["rev-parse", "--show-object-format"]);
-  return fmt === "sha256" ? "sha256" : "sha1";
-}
-
-function blobSha(content: Buffer, format: "sha1" | "sha256"): string {
-  const head = Buffer.from(`blob ${content.length}\0`, "utf8");
-  return createHash(format).update(head).update(content).digest("hex");
-}
-
-function isBinary(content: Buffer): boolean {
-  // NUL byte check over a bounded prefix is sufficient and cheap.
-  const n = Math.min(content.length, 8192);
+function isBinaryOrInvalidUtf8(content: Buffer): boolean {
+  const n = content.length;
   for (let i = 0; i < n; i++) if (content[i] === 0) return true;
-  return false;
+  return decodeUtf8Strict(content) === null;
 }
 
 type StatusKind =
@@ -147,13 +163,24 @@ interface StatusEntry {
   oldPath?: string;
 }
 
-function parseStatus(tokens: string[]): Map<string, StatusEntry> {
+interface StageEntry {
+  oid: string;
+  mode: string;
+  stage: number;
+  path: string;
+}
+
+function parseStatus(tokens: string[]): {
+  entries: Map<string, StatusEntry>;
+  nestedRepo: string[];
+} {
   const out = new Map<string, StatusEntry>();
+  const nestedRepo: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const entry = tokens[i];
     if (entry.length < 3) continue;
     const xy = entry.slice(0, 2);
-    const path = entry.slice(3);
+    let path = entry.slice(3);
     const unmerged = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].includes(xy);
     const isRename = xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C";
     const isDelete = xy[0] === "D" || xy[1] === "D";
@@ -169,14 +196,46 @@ function parseStatus(tokens: string[]): Map<string, StatusEntry> {
     else kind = "modified";
 
     if (isRename) {
-      const newPath = path;
-      const oldPath = tokens[i + 1] ?? "";
+      let newPath = path;
+      let oldPath = tokens[i + 1] ?? "";
       i++;
+      if (newPath.endsWith("/")) {
+        nestedRepo.push(newPath.slice(0, -1));
+        newPath = newPath.slice(0, -1);
+      }
+      if (oldPath.endsWith("/")) {
+        nestedRepo.push(oldPath.slice(0, -1));
+        oldPath = oldPath.slice(0, -1);
+      }
       if (newPath)
         out.set(newPath, { kind: "renamed", path: newPath, oldPath: oldPath || undefined });
       continue;
     }
+    if (path.endsWith("/")) {
+      nestedRepo.push(path.slice(0, -1));
+      path = path.slice(0, -1);
+    }
     if (path) out.set(path, { kind, path });
+  }
+  return { entries: out, nestedRepo };
+}
+
+function parseStage(tokens: string[]): Map<string, StageEntry[]> {
+  const out = new Map<string, StageEntry[]>();
+  for (const token of tokens) {
+    // format: "<mode> <oid> <stage>\t<path>" but with -z it's "<mode> <oid> <stage>\t<path>"
+    const tab = token.indexOf("\t");
+    if (tab < 0) continue;
+    const meta = token.slice(0, tab);
+    const path = token.slice(tab + 1);
+    const parts = meta.split(" ");
+    if (parts.length < 3) continue;
+    const [mode, oid, stageStr] = parts;
+    const stage = Number(stageStr);
+    if (!mode || !oid || !Number.isInteger(stage) || !path) continue;
+    const list = out.get(path) ?? [];
+    list.push({ oid, mode, stage, path });
+    out.set(path, list);
   }
   return out;
 }
@@ -192,7 +251,77 @@ function fail(reason: string): never {
 export interface CapturedContext {
   manifest: ProjectContextManifest;
   recordedAt: string;
-  observed: string;
+}
+
+function assertSafePathString(raw: Buffer): string {
+  const s = decodeUtf8Strict(raw);
+  if (s === null) fail("Checkout contains a path that cannot be represented safely");
+  if (!validPathShape(s) || redactionChanges(s))
+    fail("Checkout contains a path that cannot be represented safely");
+  return s;
+}
+
+function normalizeGitPath(s: string): { path: string; nestedRepo: boolean } {
+  if (s.endsWith("/")) return { path: s.slice(0, -1), nestedRepo: true };
+  return { path: s, nestedRepo: false };
+}
+
+function parentInsideRoot(root: string, abs: string): boolean {
+  // Walk parent segments and ensure no symlink escapes root.
+  const rel = relative(root, abs);
+  if (!rel || rel === "." || isAbsolute(rel) || rel.split(/[\\/]/)[0] === "..") return false;
+  const parts = rel.split(/[\\/]/);
+  let cur = root;
+  for (let i = 0; i < parts.length - 1; i++) {
+    cur = `${cur}/${parts[i]}`;
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    if (!st.isDirectory()) return false;
+    let real: string;
+    try {
+      real = realpathSync.native(cur);
+    } catch {
+      return false;
+    }
+    if (!insideRoot(root, real)) return false;
+  }
+  return true;
+}
+
+function readBoundedRegularFile(abs: string, size: number): Buffer | null {
+  // Fail closed when O_NOFOLLOW is unavailable.
+  const O_NOFOLLOW = constants.O_NOFOLLOW;
+  if (O_NOFOLLOW === undefined) return null;
+  let fd: number;
+  try {
+    fd = openSync(abs, constants.O_RDONLY | O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (st.size !== size) return null;
+    if (st.size > PROJECT_CONTEXT_MAX_FILE_BYTES) return null;
+    const buf = Buffer.allocUnsafe(st.size);
+    let off = 0;
+    while (off < st.size) {
+      const n = readSync(fd, buf, off, st.size - off, off);
+      if (n <= 0) break;
+      off += n;
+    }
+    if (off !== st.size) return null;
+    const st2 = fstatSync(fd);
+    if (st2.size !== st.size || st2.mtimeMs !== st.mtimeMs) return null;
+    return buf;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function captureProjectContext(rootInput: string): CapturedContext {
@@ -201,31 +330,62 @@ export function captureProjectContext(rootInput: string): CapturedContext {
   const head = gitText(root, ["rev-parse", "HEAD"]) || null;
   if (head !== null && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head))
     fail("Unsupported checkout state");
-  const format = detectObjectFormat(root);
 
-  const statusTokens = gitNul(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-  if (!statusTokens) fail("Unable to inspect checkout status");
-  const trackedTokens = gitNul(root, ["ls-files", "-z"]);
-  if (!trackedTokens) fail("Unable to inspect tracked files");
-  // Second status read for observable change detection.
-  const statusTokens2 = gitNul(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-  if (!statusTokens2 || statusTokens2.join("\0") !== statusTokens.join("\0"))
-    fail("Checkout changed during capture; retry the publish");
-  const head2 = gitText(root, ["rev-parse", "HEAD"]) || null;
-  if (head2 !== head) fail("Checkout changed during capture; retry the publish");
+  const statusRaw = gitNulBuffers(root, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+  ]);
+  if (!statusRaw) fail("Unable to inspect checkout status");
+  const trackedRaw = gitNulBuffers(root, ["ls-files", "-z"]);
+  if (!trackedRaw) fail("Unable to inspect tracked files");
+  const stageRaw = gitNulBuffers(root, ["ls-files", "-s", "-z"]);
+  if (!stageRaw) fail("Unable to inspect tracked files");
 
-  const status = parseStatus(statusTokens);
+  const statusTokens: string[] = [];
+  for (const b of statusRaw) {
+    const s = decodeUtf8Strict(b);
+    if (s === null) fail("Checkout contains a path that cannot be represented safely");
+    statusTokens.push(s);
+  }
+  const trackedTokens: string[] = [];
+  const nestedRepoCandidates = new Set<string>();
+  for (const b of trackedRaw) {
+    const s = decodeUtf8Strict(b);
+    if (s === null) fail("Checkout contains a path that cannot be represented safely");
+    const norm = normalizeGitPath(s);
+    if (norm.nestedRepo) nestedRepoCandidates.add(norm.path);
+    else trackedTokens.push(norm.path);
+  }
+  const stageTokens: string[] = [];
+  for (const b of stageRaw) {
+    const s = decodeUtf8Strict(b);
+    if (s === null) fail("Checkout contains a path that cannot be represented safely");
+    stageTokens.push(s);
+  }
+
+  const parsedStatus = parseStatus(statusTokens);
+  const status = parsedStatus.entries;
+  for (const p of parsedStatus.nestedRepo) nestedRepoCandidates.add(p);
+  const stage = parseStage(stageTokens);
+
+  // Mark nested repos / submodule-like tracked entries.
+  // A gitlink in stage is mode 160000.
+  for (const [p, entries] of stage.entries()) {
+    if (entries.some((e) => e.mode === "160000")) nestedRepoCandidates.add(p);
+  }
+
   const dirty = statusTokens.length > 0;
   const worktree_state: ProjectContextWorktreeState = dirty ? "dirty" : "clean";
 
-  // Collect candidate paths: tracked + untracked/dirty paths from status.
   const candidates = new Set<string>();
   for (const p of trackedTokens) if (p) candidates.add(p);
+  for (const p of nestedRepoCandidates) if (p) candidates.add(p);
   for (const [p, s] of status.entries()) {
     candidates.add(p);
     if (s.oldPath) candidates.add(s.oldPath);
   }
-  // Remove oldPath-only entries from candidate file list? old_path is metadata on renamed entry.
   for (const s of status.values())
     if (s.kind === "renamed" && s.oldPath) candidates.delete(s.oldPath);
 
@@ -244,7 +404,6 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     seen.add(path);
     omissions.push({ path, reason });
   };
-
   const addFile = (file: ProjectContextFile) => {
     if (seen.has(file.path)) return;
     seen.add(file.path);
@@ -255,16 +414,12 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     if (files.length + omissions.length >= PROJECT_CONTEXT_MAX_FILES)
       fail("Checkout inventory exceeds the supported limit");
     if (!path) continue;
-    if (!validPathShape(path) || redactionChanges(path)) {
-      // unsafe/unrepresentable path
-      // if it is sensitive-shaped but also unrepresentable, still stop
+    if (!validPathShape(path) || redactionChanges(path))
       fail("Checkout contains a path that cannot be represented safely");
-    }
     if (sensitiveName(path)) {
       addOmission(path, "sensitive_name");
       continue;
     }
-    // .git internals should not appear, but guard.
     if (segments(path).some((p) => p.toLowerCase() === ".git")) {
       addOmission(path, "git_metadata");
       continue;
@@ -280,8 +435,13 @@ export function captureProjectContext(rootInput: string): CapturedContext {
         fail("Checkout contains a path that cannot be represented safely");
     }
 
+    if (nestedRepoCandidates.has(path) && kind !== "deleted") {
+      // Nested independent repo / submodule marker: never read bytes.
+      addOmission(path, "outside_root");
+      continue;
+    }
+
     if (kind === "deleted") {
-      // do not stat/read
       addFile({ path, kind, blob_sha: null, size_bytes: 0, text: false, old_path: null });
       continue;
     }
@@ -291,6 +451,11 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       addOmission(path, "outside_root");
       continue;
     }
+    if (!parentInsideRoot(root, abs)) {
+      addOmission(path, "outside_root");
+      continue;
+    }
+
     let lst: ReturnType<typeof lstatSync>;
     try {
       lst = lstatSync(abs);
@@ -303,7 +468,6 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       continue;
     }
     if (lst.isDirectory()) {
-      // likely submodule or nested repo marker; treat as omission.
       const nested = gitText(abs, ["rev-parse", "--is-inside-work-tree"]);
       if (nested === "true") addOmission(path, "outside_root");
       else addOmission(path, "unreadable");
@@ -313,7 +477,6 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       addOmission(path, "unreadable");
       continue;
     }
-    // outside-root via realpath
     let real: string;
     try {
       real = realpathSync.native(abs);
@@ -329,79 +492,82 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       addOmission(path, "oversized");
       continue;
     }
-    let content: Buffer;
-    try {
-      content = readFileSync(abs);
-    } catch {
+
+    const content = readBoundedRegularFile(abs, lst.size);
+    if (content === null) {
+      // Unsupported/no-follow boundary or changed/unreadable.
+      // Fail closed only for no-follow unsupported? readBoundedRegularFile returns null for many cases.
+      // Distinguish unreadable vs unsupported by checking O_NOFOLLOW availability.
+      const constants = (require("node:fs") as typeof import("node:fs")).constants;
+      if (constants.O_NOFOLLOW === undefined)
+        fail("Checkout cannot be captured safely on this platform");
       addOmission(path, "unreadable");
       continue;
     }
+    // Final identity check after read.
     let lst2: ReturnType<typeof lstatSync>;
     try {
       lst2 = lstatSync(abs);
     } catch {
       fail("Checkout changed during capture; retry the publish");
     }
-    if (lst2.size !== lst.size || lst2.mtimeMs !== lst.mtimeMs) {
+    if (lst2.size !== lst.size || lst2.mtimeMs !== lst.mtimeMs || !lst2.isFile())
+      fail("Checkout changed during capture; retry the publish");
+    let real2: string;
+    try {
+      real2 = realpathSync.native(abs);
+    } catch {
       fail("Checkout changed during capture; retry the publish");
     }
+    if (real2 !== real) fail("Checkout changed during capture; retry the publish");
+
     if (content.length > PROJECT_CONTEXT_MAX_FILE_BYTES) {
       addOmission(path, "oversized");
       continue;
     }
-    if (isBinary(content)) {
+    if (isBinaryOrInvalidUtf8(content)) {
       addOmission(path, "binary");
       continue;
     }
-    // text admitted
-    const sha = blobSha(content, format);
+
+    // Git-reported provenance ID when appropriate, else null.
+    let blob_sha: string | null = null;
+    const stageEntries = stage.get(path) ?? [];
+    if (kind === "tracked" && stageEntries.length === 1 && stageEntries[0].stage === 0) {
+      blob_sha = stageEntries[0].oid;
+    } else if (
+      kind !== "untracked" &&
+      kind !== "added" &&
+      stageEntries.length === 1 &&
+      stageEntries[0].stage === 0 &&
+      stEntry?.kind === undefined
+    ) {
+      blob_sha = stageEntries[0].oid;
+    } else {
+      blob_sha = null;
+    }
+
     totalBytes += content.length;
     if (totalBytes > PROJECT_CONTEXT_MAX_TOTAL_BYTES)
       fail("Checkout inventory exceeds the supported limit");
-    addFile({
-      path,
-      kind,
-      blob_sha: sha,
-      size_bytes: content.length,
-      text: true,
-      old_path: oldPath,
-    });
+    addFile({ path, kind, blob_sha, size_bytes: content.length, text: true, old_path: oldPath });
   }
 
-  // ensure deleted entries from status whose path wasn't in candidates (shouldn't happen) handled
-  for (const s of status.values()) {
-    if (s.kind !== "deleted") continue;
-    if (seen.has(s.path)) continue;
-    if (files.length + omissions.length >= PROJECT_CONTEXT_MAX_FILES)
-      fail("Checkout inventory exceeds the supported limit");
-    if (!validPathShape(s.path) || redactionChanges(s.path))
-      fail("Checkout contains a path that cannot be represented safely");
-    if (sensitiveName(s.path)) {
-      addOmission(s.path, "sensitive_name");
-      continue;
-    }
-    addFile({
-      path: s.path,
-      kind: "deleted",
-      blob_sha: null,
-      size_bytes: 0,
-      text: false,
-      old_path: null,
-    });
-  }
+  // Deleted paths from status that may not be in candidates (should be rare) - already handled.
+  // Keep no second pass.
 
   files.sort((a, b) => cmpUtf8(a.path, b.path));
   omissions.sort((a, b) => cmpUtf8(a.path, b.path));
-
-  // disjointness / uniqueness
+  // disjointness/uniqueness
   const filePaths = new Set<string>();
   for (const f of files) {
     if (filePaths.has(f.path)) fail("Checkout inventory is invalid");
     filePaths.add(f.path);
   }
+  const omissionPaths = new Set<string>();
   for (const o of omissions) {
-    if (filePaths.has(o.path) || seenCount(omissions, o.path) > 1)
-      fail("Checkout inventory is invalid");
+    if (filePaths.has(o.path) || omissionPaths.has(o.path)) fail("Checkout inventory is invalid");
+    omissionPaths.add(o.path);
   }
 
   const manifest: ProjectContextManifest = {
@@ -414,13 +580,18 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     omissions,
   };
 
-  // final validation / bounds
   const count = manifest.files.length + manifest.omissions.length;
   if (count > PROJECT_CONTEXT_MAX_FILES) fail("Checkout inventory exceeds the supported limit");
   const json = JSON.stringify(manifest);
-  if (Buffer.byteLength(json, "utf8") > PROJECT_CONTEXT_MAX_MANIFEST_BYTES)
+  const jsonBytes = Buffer.byteLength(json, "utf8");
+  // Conservative for jsonb::text spacing overhead (server adds spaces after ':' and ',').
+  const conservative = jsonBytes + count * 4 + 16;
+  if (
+    jsonBytes > PROJECT_CONTEXT_MAX_MANIFEST_BYTES ||
+    conservative > PROJECT_CONTEXT_MAX_MANIFEST_BYTES
+  ) {
     fail("Checkout inventory exceeds the supported limit");
-  // unicode codepoint length guard (defensive; paths already bounded)
+  }
   for (const f of manifest.files) {
     if (unicodeLen(f.path) > 512) fail("Checkout inventory exceeds the supported limit");
     if (f.old_path && unicodeLen(f.old_path) > 512)
@@ -432,12 +603,30 @@ export function captureProjectContext(rootInput: string): CapturedContext {
   const sum = manifest.files.reduce((n, f) => n + f.size_bytes, 0);
   if (sum > PROJECT_CONTEXT_MAX_TOTAL_BYTES) fail("Checkout inventory exceeds the supported limit");
 
-  const observed = JSON.stringify({ head, status: statusTokens, count, sum });
-  return { manifest, recordedAt, observed };
-}
+  // Final observable Git checks after scanning.
+  const statusRaw2 = gitNulBuffers(root, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+  ]);
+  if (!statusRaw2) fail("Checkout changed during capture; retry the publish");
+  if (
+    Buffer.concat(statusRaw2.map((b) => Buffer.concat([b, Buffer.from([0])]))).toString("hex") !==
+    Buffer.concat(statusRaw.map((b) => Buffer.concat([b, Buffer.from([0])]))).toString("hex")
+  ) {
+    fail("Checkout changed during capture; retry the publish");
+  }
+  const head2 = gitText(root, ["rev-parse", "HEAD"]) || null;
+  if (head2 !== head) fail("Checkout changed during capture; retry the publish");
+  const trackedRaw2 = gitNulBuffers(root, ["ls-files", "-z"]);
+  if (!trackedRaw2) fail("Checkout changed during capture; retry the publish");
+  if (
+    Buffer.concat(trackedRaw2.map((b) => Buffer.concat([b, Buffer.from([0])]))).toString("hex") !==
+    Buffer.concat(trackedRaw.map((b) => Buffer.concat([b, Buffer.from([0])]))).toString("hex")
+  ) {
+    fail("Checkout changed during capture; retry the publish");
+  }
 
-function seenCount(omissions: ProjectContextOmission[], path: string): number {
-  let n = 0;
-  for (const o of omissions) if (o.path === path) n++;
-  return n;
+  return { manifest, recordedAt };
 }

@@ -95,7 +95,8 @@ test("context capture builds bounded inventory manifest with dirty/rename/delete
     assert.equal(files.get("a.txt")?.kind, "modified");
     assert.equal(files.get("a.txt")?.text, true);
     assert.ok((files.get("a.txt")?.size_bytes ?? 0) > 0);
-    assert.match(files.get("a.txt")?.blob_sha ?? "", /^[0-9a-f]{40,64}$/);
+    // working-copy modified file: no fabricated digest; provenance may be null
+    assert.equal(files.get("a.txt")?.blob_sha, null);
     assert.equal(files.get("renamed.txt")?.kind, "renamed");
     assert.equal(files.get("renamed.txt")?.old_path, "old.txt");
     assert.equal(files.get("gone.txt")?.kind, "deleted");
@@ -176,11 +177,15 @@ test("publish stores immutable pending capture, retries same sequence after offl
     // server-returned digest is authoritative and sequence stayed 1 for all calls
     assert.equal(calls.length, 3);
     for (const c of calls) {
+      const manifest = c.body.p_manifest as {
+        schema_version?: number;
+        files?: Array<{ path?: string }>;
+      };
       assert.equal(c.body.p_client_sequence, 1);
       assert.equal(c.body.p_project_id, PROJECT);
       assert.equal(c.body.p_source_id, SOURCE);
       assert.equal(c.body.p_credential, CREDENTIAL);
-      assert.equal(c.body.p_manifest.schema_version, 1);
+      assert.equal(manifest.schema_version, 1);
     }
     // new identical-content recapture gets new sequence
     const again = await publishProjectContext(f.root, {
@@ -210,25 +215,35 @@ test("changed binding blocks old backlog from being sent", async () => {
     const outbox = new ProjectContextOutbox(f.root);
     try {
       const captured = captureProjectContext(f.root);
-      outbox.publishCaptured(captured.manifest, captured.recordedAt);
-      // mutate binding to a different source credential (simulates reconnect/changed authority)
-      const link = loadProjectLink(f.root)!;
-      const tampered = { ...link, credential: `qp_${"e".repeat(64)}` };
-      writeFileSync(projectLinkFile(f.root), JSON.stringify(tampered) + "\n");
-
-      let called = 0;
-      const status = await outbox.flush({
-        fetchImpl: (async () => {
-          called++;
-          return Response.json({});
-        }) as typeof fetch,
-        now: 1000,
-      });
-      assert.equal(called, 0);
-      assert.equal(status.blocked, true);
-      assert.equal(status.pendingForSource, 1);
+      outbox.stageCaptured(captured.manifest, captured.recordedAt);
     } finally {
       outbox.close();
+    }
+    // mutate binding to a different source credential (simulates reconnect/changed authority)
+    const link = loadProjectLink(f.root);
+    assert.ok(link);
+    const tampered = { ...link, credential: `qp_${"e".repeat(64)}` };
+    writeFileSync(projectLinkFile(f.root), `${JSON.stringify(tampered)}\n`);
+
+    const outbox2 = new ProjectContextOutbox(f.root);
+    try {
+      let called = 0;
+      await assert.rejects(
+        () =>
+          outbox2.flush({
+            fetchImpl: (async () => {
+              called++;
+              return Response.json({});
+            }) as typeof fetch,
+            now: 1000,
+          }),
+        /Project connection changed/,
+      );
+      assert.equal(called, 0);
+      const row = outbox2.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as { n: number };
+      assert.equal(row.n, 1);
+    } finally {
+      outbox2.close();
     }
   } finally {
     f.cleanup();
@@ -250,6 +265,116 @@ test("unsafe representable-sensitive paths omitted and unsafe filenames stop bef
     const bad = join(f.root, "bad\nname.txt");
     writeFileSync(bad, "x\n");
     assert.throws(() => captureProjectContext(f.root), /cannot be represented safely/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("public publish retries do not overwrite pending; restart keeps same sequence/manifest/time", async () => {
+  const f = await fixture();
+  try {
+    const calls: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      calls.push(body);
+      if (calls.length === 1) throw new Error("offline");
+      if (calls.length === 2)
+        return new Response("not json", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      return Response.json({
+        schema_version: 1,
+        project_id: PROJECT,
+        source_id: SOURCE,
+        revision_id: "30000000-0000-4000-8000-000000000001",
+        revision_digest: `sha256:${"c".repeat(64)}`,
+        status: "inventory_ready",
+        duplicate: calls.length > 3,
+      });
+    };
+
+    const first = await publishProjectContext(f.root, { fetchImpl, now: () => 1000 });
+    assert.equal(first.sequence, 1);
+    assert.equal(first.pendingForSource, 1);
+
+    // mutate checkout after pending was staged; retry must not recapture/overwrite
+    writeFileSync(join(f.root, "a.txt"), "changed-after-pending\n");
+    const second = await publishProjectContext(f.root, { fetchImpl, now: () => 5000 });
+    assert.equal(second.sequence, 1);
+    assert.equal(second.reused, true);
+    assert.equal(second.pendingForSource, 1); // protocol failure
+
+    // simulate restart by using a new outbox/process path
+    const third = await publishProjectContext(f.root, { fetchImpl, now: () => 60_000 });
+    assert.equal(third.sequence, 1);
+    assert.equal(third.pendingForSource, 0);
+    assert.equal(third.digest, `sha256:${"c".repeat(64)}`);
+
+    assert.equal(calls.length, 3);
+    for (const body of calls) {
+      assert.equal(body.p_client_sequence, 1);
+      const manifest = body.p_manifest as { files?: Array<{ path: string; size_bytes?: number }> };
+      // original manifest had a.txt content "hello\n" (not changed-after-pending)
+      const a = manifest.files?.find((x) => x.path === "a.txt");
+      assert.equal(a?.size_bytes, 6);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("no valid binding means no context DB/state is created", async () => {
+  const temp = mkdtempSync(join(tmpdir(), "quoli-ctx-nobind-"));
+  const root = join(temp, "repo");
+  execFileSync("git", ["init", "-q", root]);
+  const oldHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = join(temp, "home");
+  try {
+    await assert.rejects(() => publishProjectContext(root), /No valid project connection/);
+    // no db created
+    const fs = await import("node:fs");
+    const connDir = join(process.env.QUOLI_HOME, "project-connections");
+    assert.equal(fs.existsSync(connDir), false);
+  } finally {
+    if (oldHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = oldHome;
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("malformed/wrong-identity ACK keeps pending and does not advance sequence", async () => {
+  const f = await fixture();
+  try {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls++;
+      if (calls === 1)
+        return Response.json({
+          schema_version: 1,
+          project_id: "wrong",
+          source_id: SOURCE,
+          revision_id: "30000000-0000-4000-8000-000000000001",
+          revision_digest: `sha256:${"c".repeat(64)}`,
+          status: "inventory_ready",
+          duplicate: false,
+        });
+      return Response.json({
+        schema_version: 1,
+        project_id: PROJECT,
+        source_id: SOURCE,
+        revision_id: "not-a-uuid",
+        revision_digest: `sha256:${"c".repeat(64)}`,
+        status: "inventory_ready",
+        duplicate: false,
+      });
+    };
+    const r1 = await publishProjectContext(f.root, { fetchImpl, now: () => 1000 });
+    assert.equal(r1.pendingForSource, 1);
+    const r2 = await publishProjectContext(f.root, { fetchImpl, now: () => 60_000 });
+    assert.equal(r2.pendingForSource, 1);
+    assert.equal(r2.sequence, 1);
+    assert.equal(calls, 2);
   } finally {
     f.cleanup();
   }

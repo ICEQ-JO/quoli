@@ -1,4 +1,4 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,7 +31,7 @@ function canonicalRoot(input: string): string {
 }
 
 function bindingKey(link: ProjectLink): string {
-  return JSON.stringify({
+  const authority = JSON.stringify({
     version: link.version,
     root: link.root,
     projectId: link.projectId,
@@ -40,31 +40,67 @@ function bindingKey(link: ProjectLink): string {
     consent: link.consent,
     service: { url: link.service.url, publishableKey: link.service.publishableKey },
   });
+  return createHash("sha256").update(authority).digest("hex");
 }
 
-function isReply(
-  value: unknown,
-  link: ProjectLink,
-  manifestDigestExpected?: string,
-): value is ProjectContextPublishReply {
+function validRecordedAt(value: string): boolean {
+  if (typeof value !== "string" || !value || value.length > 64) return false;
+  const t = Date.parse(value);
+  return Number.isFinite(t) && new Date(t).toISOString() === value;
+}
+
+function validSequence(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 9_007_199_254_740_991
+  );
+}
+
+function isManifest(value: unknown): value is ProjectContextManifest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.schema_version !== 1 || v.policy_version !== "project-context-manifest-v1") return false;
+  if (v.root_kind !== "git-checkout") return false;
+  if (
+    !(
+      v.head_commit === null ||
+      (typeof v.head_commit === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v.head_commit))
+    )
+  )
+    return false;
+  if (!["clean", "dirty", "unknown"].includes(String(v.worktree_state))) return false;
+  if (!Array.isArray(v.files) || !Array.isArray(v.omissions)) return false;
+  if (v.files.length + v.omissions.length > 5000) return false;
+  return true;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isReply(value: unknown, link: ProjectLink): value is ProjectContextPublishReply {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   if (v.schema_version !== 1) return false;
   if (v.project_id !== link.projectId || v.source_id !== link.sourceId) return false;
-  if (typeof v.revision_id !== "string" || !/^[0-9a-f-]{36}$/i.test(v.revision_id)) return false;
+  if (typeof v.revision_id !== "string" || !UUID.test(v.revision_id)) return false;
   if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest))
     return false;
   if (v.status !== PROJECT_CONTEXT_STATUS) return false;
   if (typeof v.duplicate !== "boolean") return false;
-  if (manifestDigestExpected && v.revision_digest !== manifestDigestExpected) {
-    // server-returned digest is authoritative; we don't know it before send.
-    // no-op: cannot compare pre-send.
-  }
+  // exact envelope
+  const keys = Object.keys(v).sort();
+  const expected = [
+    "duplicate",
+    "project_id",
+    "revision_digest",
+    "revision_id",
+    "schema_version",
+    "source_id",
+    "status",
+  ];
+  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
   return true;
-}
-
-function sameManifest(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 export interface ContextDeliveryStatus {
@@ -83,9 +119,19 @@ export interface ContextDeliveryStatus {
 export class ProjectContextOutbox {
   readonly db: DatabaseSync;
   readonly root: string;
+  readonly link: ProjectLink;
+  readonly key: string;
 
   constructor(root: string) {
     this.root = canonicalRoot(root);
+    const link = loadProjectLink(this.root);
+    if (!link) err("No valid project connection for this checkout");
+    if (link.root !== this.root) err("Project connection does not match this checkout");
+    if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
+    // validate service shape early (no network)
+    projectService(link.service);
+    this.link = link;
+    this.key = bindingKey(link);
     const file = projectLinkFile(this.root).replace(/\.json$/, ".context.db");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     if (process.platform !== "win32") chmodSync(dirname(file), 0o700);
@@ -101,6 +147,7 @@ export class ProjectContextOutbox {
         manifest TEXT NOT NULL,
         bytes INTEGER NOT NULL,
         created_at TEXT NOT NULL,
+        binding_key TEXT NOT NULL,
         PRIMARY KEY(project_id, source_id, sequence)
       );
       CREATE INDEX IF NOT EXISTS pending_source_seq ON pending(project_id, source_id, sequence);
@@ -127,12 +174,20 @@ export class ProjectContextOutbox {
     `);
   }
 
-  private binding(): ProjectLink {
+  private requireCurrentBinding(): ProjectLink {
     const link = loadProjectLink(this.root);
     if (!link) err("No valid project connection for this checkout");
-    if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
     if (link.root !== this.root) err("Project connection does not match this checkout");
+    if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
+    projectService(link.service);
     const key = bindingKey(link);
+    if (
+      key !== this.key ||
+      link.projectId !== this.link.projectId ||
+      link.sourceId !== this.link.sourceId
+    ) {
+      err("Project connection changed; reconnect explicitly");
+    }
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db
@@ -148,12 +203,14 @@ export class ProjectContextOutbox {
           .prepare("INSERT INTO delivery(project_id,source_id,binding_key) VALUES(?,?,?)")
           .run(link.projectId, link.sourceId, key);
       } else if (row.binding_key !== key) {
-        // Binding changed for same ids (should not happen, but never send old backlog).
+        // Never reassign authority; block old backlog.
         this.db
           .prepare(
-            "UPDATE delivery SET attempts=0,retry_at=0,blocked=1,error=?,lease=NULL,lease_until=0,binding_key=? WHERE project_id=? AND source_id=?",
+            "UPDATE delivery SET attempts=0,retry_at=0,blocked=1,error=?,lease=NULL,lease_until=0 WHERE project_id=? AND source_id=?",
           )
-          .run("authorization", key, link.projectId, link.sourceId);
+          .run("authorization", link.projectId, link.sourceId);
+        this.db.exec("COMMIT");
+        err("Project connection changed; reconnect explicitly");
       }
       this.db.exec("COMMIT");
     } catch (e) {
@@ -168,36 +225,40 @@ export class ProjectContextOutbox {
     const total = this.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as
       | { n: number }
       | undefined;
-    const current = link
-      ? (this.db
-          .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
-          .get(link.projectId, link.sourceId) as { n: number } | undefined)
-      : undefined;
-    const state = link
-      ? (this.db
-          .prepare(
-            "SELECT attempts,retry_at,blocked,error FROM delivery WHERE project_id=? AND source_id=?",
-          )
-          .get(link.projectId, link.sourceId) as
-          | { attempts: number; retry_at: number; blocked: number; error: string | null }
-          | undefined)
-      : undefined;
-    const src = link
+    const sameBinding =
+      !!link &&
+      bindingKey(link) === this.key &&
+      link.root === this.root &&
+      link.projectId === this.link.projectId &&
+      link.sourceId === this.link.sourceId;
+    const current = sameBinding
       ? (this.db
           .prepare(
-            "SELECT last_published_digest,last_published_at FROM source_state WHERE project_id=? AND source_id=?",
+            "SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=? AND binding_key=?",
           )
-          .get(link.projectId, link.sourceId) as
-          | { last_published_digest: string | null; last_published_at: string | null }
-          | undefined)
+          .get(this.link.projectId, this.link.sourceId, this.key) as { n: number } | undefined)
       : undefined;
+    const state = this.db
+      .prepare(
+        "SELECT attempts,retry_at,blocked,error FROM delivery WHERE project_id=? AND source_id=?",
+      )
+      .get(this.link.projectId, this.link.sourceId) as
+      | { attempts: number; retry_at: number; blocked: number; error: string | null }
+      | undefined;
+    const src = this.db
+      .prepare(
+        "SELECT last_published_digest,last_published_at FROM source_state WHERE project_id=? AND source_id=?",
+      )
+      .get(this.link.projectId, this.link.sourceId) as
+      | { last_published_digest: string | null; last_published_at: string | null }
+      | undefined;
     return {
-      connected: !!link && link.consent === "full-project-v1" && link.root === this.root,
-      projectId: link?.projectId ?? null,
-      sourceId: link?.sourceId ?? null,
+      connected: sameBinding,
+      projectId: this.link.projectId,
+      sourceId: this.link.sourceId,
       pending: Number(total?.n ?? 0),
       pendingForSource: Number(current?.n ?? 0),
-      blocked: !link || !!state?.blocked,
+      blocked: !sameBinding || !!state?.blocked,
       lastError: state?.error ?? null,
       retryAt: Number(state?.retry_at ?? 0),
       lastPublishedDigest: src?.last_published_digest ?? null,
@@ -205,11 +266,24 @@ export class ProjectContextOutbox {
     };
   }
 
-  publishCaptured(
+  pendingForCurrentBinding(): { sequence: number; recorded_at: string; manifest: string } | null {
+    const row = this.db
+      .prepare(
+        "SELECT sequence,recorded_at,manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence DESC LIMIT 1",
+      )
+      .get(this.link.projectId, this.link.sourceId, this.key) as
+      | { sequence: number; recorded_at: string; manifest: string }
+      | undefined;
+    return row ?? null;
+  }
+
+  stageCaptured(
     manifest: ProjectContextManifest,
     recordedAt: string,
-  ): { sequence: number; projectId: string; sourceId: string } {
-    const link = this.binding();
+  ): { sequence: number; reused: boolean } {
+    const link = this.requireCurrentBinding();
+    if (!isManifest(manifest)) err("Manifest is invalid");
+    if (!validRecordedAt(recordedAt)) err("Manifest timestamp is invalid");
     const text = JSON.stringify(manifest);
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes > 1024 * 1024) err("Manifest exceeds the supported limit");
@@ -219,32 +293,31 @@ export class ProjectContextOutbox {
         .prepare("SELECT blocked,binding_key FROM delivery WHERE project_id=? AND source_id=?")
         .get(link.projectId, link.sourceId) as { blocked: number; binding_key: string } | undefined;
       if (!state) err("Project delivery state is unavailable");
-      if (state.binding_key !== bindingKey(link))
-        err("Project connection changed; reconnect explicitly");
+      if (state.binding_key !== this.key) err("Project connection changed; reconnect explicitly");
       if (state.blocked)
         err("Project context delivery is blocked; resolve the connection before publishing");
+
       const existing = this.db
         .prepare(
-          "SELECT sequence FROM pending WHERE project_id=? AND source_id=? ORDER BY sequence DESC LIMIT 1",
+          "SELECT sequence, recorded_at, manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence DESC LIMIT 1",
         )
-        .get(link.projectId, link.sourceId) as { sequence: number } | undefined;
-      // "One immutable pending capture per binding" - keep only one pending row; replace by advancing sequence?
-      // The instruction says one immutable pending capture per binding + monotonic source sequence before HTTP.
-      // Keep at most one pending capture for the source; a new capture gets a new sequence.
+        .get(link.projectId, link.sourceId, this.key) as
+        | { sequence: number; recorded_at: string; manifest: string }
+        | undefined;
       if (existing) {
-        this.db
-          .prepare("DELETE FROM pending WHERE project_id=? AND source_id=?")
-          .run(link.projectId, link.sourceId);
+        // Reuse pending unchanged; never overwrite/resequence.
+        this.db.exec("COMMIT");
+        return { sequence: Number(existing.sequence), reused: true };
       }
+
       const row = this.db
         .prepare("SELECT next_sequence FROM source_state WHERE project_id=? AND source_id=?")
         .get(link.projectId, link.sourceId) as { next_sequence: number } | undefined;
       const sequence = Number(row?.next_sequence ?? 1);
-      if (!Number.isInteger(sequence) || sequence < 1)
-        err("Project context delivery state is invalid");
+      if (!validSequence(sequence)) err("Project context delivery state is invalid");
       this.db
         .prepare(
-          "INSERT INTO pending(sequence,project_id,source_id,recorded_at,manifest,bytes,created_at) VALUES(?,?,?,?,?,?,?)",
+          "INSERT INTO pending(sequence,project_id,source_id,recorded_at,manifest,bytes,created_at,binding_key) VALUES(?,?,?,?,?,?,?,?)",
         )
         .run(
           sequence,
@@ -254,12 +327,13 @@ export class ProjectContextOutbox {
           text,
           bytes,
           new Date().toISOString(),
+          this.key,
         );
       this.db
         .prepare("UPDATE source_state SET next_sequence=? WHERE project_id=? AND source_id=?")
         .run(sequence + 1, link.projectId, link.sourceId);
       this.db.exec("COMMIT");
-      return { sequence, projectId: link.projectId, sourceId: link.sourceId };
+      return { sequence, reused: false };
     } catch (e) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw e;
@@ -273,15 +347,12 @@ export class ProjectContextOutbox {
     fetchImpl?: typeof fetch;
     now?: number;
   } = {}): Promise<ContextDeliveryStatus> {
-    const link = this.binding();
-    const key = bindingKey(link);
+    const link = this.requireCurrentBinding();
     const lease = randomUUID();
     const claimed = this.db
-      .prepare(
-        `UPDATE delivery SET lease=?,lease_until=?
-         WHERE project_id=? AND source_id=? AND blocked=0 AND retry_at<=? AND lease_until<=? AND binding_key=?`,
-      )
-      .run(lease, now + 30_000, link.projectId, link.sourceId, now, now, key);
+      .prepare(`UPDATE delivery SET lease=?,lease_until=?
+         WHERE project_id=? AND source_id=? AND blocked=0 AND retry_at<=? AND lease_until<=? AND binding_key=?`)
+      .run(lease, now + 30_000, link.projectId, link.sourceId, now, now, this.key);
     if (!claimed.changes) return this.status();
     let failure: Failure | null = null;
     let publishedDigest: string | null = null;
@@ -289,104 +360,123 @@ export class ProjectContextOutbox {
     try {
       const row = this.db
         .prepare(
-          "SELECT sequence,recorded_at,manifest FROM pending WHERE project_id=? AND source_id=? ORDER BY sequence LIMIT 1",
+          "SELECT sequence,recorded_at,manifest,binding_key FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence LIMIT 1",
         )
-        .get(link.projectId, link.sourceId) as
-        | { sequence: number; recorded_at: string; manifest: string }
+        .get(link.projectId, link.sourceId, this.key) as
+        | { sequence: number; recorded_at: string; manifest: string; binding_key: string }
         | undefined;
-      if (!row) return this.status();
-      let manifest: ProjectContextManifest;
-      try {
-        manifest = JSON.parse(String(row.manifest)) as ProjectContextManifest;
-      } catch {
+      if (!row) {
+        // nothing pending
+      } else if (!validSequence(row.sequence) || !validRecordedAt(String(row.recorded_at))) {
         failure = "schema";
-        return this.status();
-      }
-      // Revalidate full binding authority before every transmission.
-      const live = loadProjectLink(this.root);
-      if (!live || bindingKey(live) !== key) {
-        failure = "authorization";
-        return this.status();
-      }
-      const service = projectService(live.service);
-      let res: Response;
-      try {
-        res = await fetchImpl(`${service.url}/rest/v1/rpc/project_context_publish_manifest`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", apikey: service.publishableKey },
-          body: JSON.stringify({
-            p_project_id: live.projectId,
-            p_source_id: live.sourceId,
-            p_credential: live.credential,
-            p_manifest: manifest,
-            p_client_sequence: Number(row.sequence),
-            p_client_recorded_at: String(row.recorded_at),
-          }),
-          signal: AbortSignal.timeout(10_000),
-          redirect: "error",
-        });
-      } catch {
-        failure = "network";
-        return this.status();
-      }
-      if (res.status === 401 || res.status === 403) {
-        failure = "authorization";
-        await res.body?.cancel().catch(() => {});
-        return this.status();
-      }
-      let reply: unknown;
-      try {
-        reply = await readProjectReply(res);
-      } catch {
-        failure = "protocol";
-        return this.status();
-      }
-      if (!res.ok) {
-        const code = (reply as { code?: unknown } | null)?.code;
-        failure =
-          res.status === 401 || res.status === 403 || code === "28000"
-            ? "authorization"
-            : code === "PT409"
-              ? "conflict"
-              : code === "22023" || code === "54000"
-                ? "schema"
-                : "service";
-        return this.status();
-      }
-      if (!isReply(reply, live)) {
-        failure = "protocol";
-        return this.status();
-      }
-      // Server-returned JSONB digest is authoritative. Keep it; do not compute/override.
-      publishedDigest = reply.revision_digest;
-      publishedAt = String(row.recorded_at);
-
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        const active = this.db
-          .prepare("SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?")
-          .get(live.projectId, live.sourceId) as
-          | { lease: string | null; binding_key: string }
-          | undefined;
-        if (active?.lease === lease && active.binding_key === key) {
-          this.db
-            .prepare("DELETE FROM pending WHERE project_id=? AND source_id=? AND sequence=?")
-            .run(live.projectId, live.sourceId, Number(row.sequence));
-          this.db
-            .prepare(
-              "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0 WHERE project_id=? AND source_id=?",
-            )
-            .run(live.projectId, live.sourceId);
-          this.db
-            .prepare(
-              "UPDATE source_state SET last_published_digest=?, last_published_at=? WHERE project_id=? AND source_id=?",
-            )
-            .run(publishedDigest, publishedAt, live.projectId, live.sourceId);
+      } else {
+        let manifest: ProjectContextManifest;
+        try {
+          manifest = JSON.parse(String(row.manifest)) as ProjectContextManifest;
+        } catch {
+          manifest = null as unknown as ProjectContextManifest;
         }
-        this.db.exec("COMMIT");
-      } catch (e) {
-        if (this.db.isTransaction) this.db.exec("ROLLBACK");
-        throw e;
+        if (!isManifest(manifest)) {
+          failure = "schema";
+        } else {
+          // Revalidate full binding authority before every transmission.
+          const live = loadProjectLink(this.root);
+          if (
+            !live ||
+            bindingKey(live) !== this.key ||
+            live.projectId !== this.link.projectId ||
+            live.sourceId !== this.link.sourceId ||
+            live.root !== this.root ||
+            live.consent !== "full-project-v1"
+          ) {
+            failure = "authorization";
+          } else {
+            const service = projectService(live.service);
+            let res: Response;
+            try {
+              res = await fetchImpl(`${service.url}/rest/v1/rpc/project_context_publish_manifest`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", apikey: service.publishableKey },
+                body: JSON.stringify({
+                  p_project_id: live.projectId,
+                  p_source_id: live.sourceId,
+                  p_credential: live.credential,
+                  p_manifest: manifest,
+                  p_client_sequence: Number(row.sequence),
+                  p_client_recorded_at: String(row.recorded_at),
+                }),
+                signal: AbortSignal.timeout(10_000),
+                redirect: "error",
+              });
+            } catch {
+              res = null as unknown as Response;
+              failure = "network";
+            }
+            if (!failure && res) {
+              if (res.status === 401 || res.status === 403) {
+                failure = "authorization";
+                await res.body?.cancel().catch(() => {});
+              } else {
+                let reply: unknown;
+                try {
+                  reply = await readProjectReply(res);
+                } catch {
+                  reply = null;
+                  failure = "protocol";
+                }
+                if (!failure) {
+                  if (!res.ok) {
+                    const code = (reply as { code?: unknown } | null)?.code;
+                    failure =
+                      res.status === 401 || res.status === 403 || code === "28000"
+                        ? "authorization"
+                        : code === "PT409"
+                          ? "conflict"
+                          : code === "22023" || code === "54000"
+                            ? "schema"
+                            : "service";
+                  } else if (!isReply(reply, live)) {
+                    failure = "protocol";
+                  } else {
+                    publishedDigest = reply.revision_digest;
+                    publishedAt = String(row.recorded_at);
+                    this.db.exec("BEGIN IMMEDIATE");
+                    try {
+                      const active = this.db
+                        .prepare(
+                          "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
+                        )
+                        .get(live.projectId, live.sourceId) as
+                        | { lease: string | null; binding_key: string }
+                        | undefined;
+                      if (active?.lease === lease && active.binding_key === this.key) {
+                        this.db
+                          .prepare(
+                            "DELETE FROM pending WHERE project_id=? AND source_id=? AND sequence=? AND binding_key=?",
+                          )
+                          .run(live.projectId, live.sourceId, Number(row.sequence), this.key);
+                        this.db
+                          .prepare(
+                            "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0 WHERE project_id=? AND source_id=?",
+                          )
+                          .run(live.projectId, live.sourceId);
+                        this.db
+                          .prepare(
+                            "UPDATE source_state SET last_published_digest=?, last_published_at=? WHERE project_id=? AND source_id=?",
+                          )
+                          .run(publishedDigest, publishedAt, live.projectId, live.sourceId);
+                      }
+                      this.db.exec("COMMIT");
+                    } catch (e) {
+                      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+                      throw e;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     } finally {
       if (failure) {
@@ -395,7 +485,7 @@ export class ProjectContextOutbox {
             (
               this.db
                 .prepare("SELECT attempts FROM delivery WHERE project_id=? AND source_id=?")
-                .get(link.projectId, link.sourceId) as { attempts: number } | undefined
+                .get(this.link.projectId, this.link.sourceId) as { attempts: number } | undefined
             )?.attempts ?? 0,
           ) + 1;
         this.db
@@ -407,8 +497,8 @@ export class ProjectContextOutbox {
             now + Math.min(300_000, 1000 * 2 ** Math.min(attempts, 8)) + randomInt(1000),
             failure === "authorization" || failure === "schema" || failure === "conflict" ? 1 : 0,
             failure,
-            link.projectId,
-            link.sourceId,
+            this.link.projectId,
+            this.link.sourceId,
             lease,
           );
       }
@@ -416,7 +506,7 @@ export class ProjectContextOutbox {
         .prepare(
           "UPDATE delivery SET lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?",
         )
-        .run(link.projectId, link.sourceId, lease);
+        .run(this.link.projectId, this.link.sourceId, lease);
     }
     return this.status();
   }
@@ -429,36 +519,43 @@ export class ProjectContextOutbox {
 export async function publishProjectContext(
   rootInput: string,
   options: { fetchImpl?: typeof fetch; now?: () => number } = {},
-): Promise<
-  ContextDeliveryStatus & { sequence: number; digest?: string | null; duplicate?: boolean }
-> {
+): Promise<ContextDeliveryStatus & { sequence: number; digest?: string | null; reused?: boolean }> {
   const root = validateRepo(rootInput);
-  const top = nativePath(root); // validateRepo already realpathed
-  // Capture requires the exact selected checkout/binding scope.
+  // Preflight binding before creating state.
+  const link = loadProjectLink(root);
+  if (!link) err("No valid project connection for this checkout");
+  if (link.root !== root) err("Project connection does not match this checkout");
+  if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
+  projectService(link.service);
+
   const outbox = new ProjectContextOutbox(root);
   try {
-    // Revalidate binding before capture/persistence.
-    const link = loadProjectLink(root);
-    if (!link) err("No valid project connection for this checkout");
-    if (link.root !== root) err("Project connection does not match this checkout");
-    if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
-
-    const captured = captureProjectContext(root);
-    // Revalidate binding again before persisting (binding may have changed during capture).
-    const link2 = loadProjectLink(root);
-    if (!link2 || bindingKey(link2) !== bindingKey(link))
-      err("Project connection changed; reconnect explicitly");
-
-    const staged = outbox.publishCaptured(captured.manifest, captured.recordedAt);
+    let sequence: number;
+    let reused = false;
+    const pending = outbox.pendingForCurrentBinding();
+    if (pending) {
+      sequence = Number(pending.sequence);
+      reused = true;
+      // Do not capture or overwrite an existing pending request.
+    } else {
+      const captured = captureProjectContext(root);
+      // Revalidate before persistence.
+      const live = loadProjectLink(root);
+      if (!live || bindingKey(live) !== bindingKey(link))
+        err("Project connection changed; reconnect explicitly");
+      const staged = outbox.stageCaptured(captured.manifest, captured.recordedAt);
+      sequence = staged.sequence;
+      reused = staged.reused;
+      // If another process staged concurrently, keep that pending and do not flush a second capture.
+      if (staged.reused) {
+        const status = outbox.status();
+        return { ...status, sequence, digest: status.lastPublishedDigest, reused: true };
+      }
+    }
     const now = options.now ?? Date.now;
-    // Attempt one delivery; offline is recoverable.
-    const after = await outbox.flush({ fetchImpl: options.fetchImpl, now: now() });
-    const replyStatus = outbox.status();
-    return {
-      ...replyStatus,
-      sequence: staged.sequence,
-      digest: replyStatus.lastPublishedDigest,
-    };
+    await outbox.flush({ fetchImpl: options.fetchImpl, now: now() });
+    const status = outbox.status();
+    return { ...status, sequence, digest: status.lastPublishedDigest, reused };
   } finally {
     outbox.close();
   }
@@ -472,36 +569,56 @@ export async function projectContextCli(args: string[]): Promise<number> {
   let outbox: ProjectContextOutbox | undefined;
   try {
     const root = validateRepo(args[1]);
-    outbox = new ProjectContextOutbox(root);
-    // revalidate binding before capture/persistence
     const link = loadProjectLink(root);
     if (!link || link.root !== root || link.consent !== "full-project-v1") {
       console.error("Project context publish unavailable: no valid project connection");
       return 1;
     }
-    const captured = captureProjectContext(root);
-    const link2 = loadProjectLink(root);
-    if (!link2 || bindingKey(link2) !== bindingKey(link)) {
-      console.error("Project context publish stopped: connection changed");
-      return 1;
+    projectService(link.service);
+    outbox = new ProjectContextOutbox(root);
+
+    let sequence: number;
+    let reused = false;
+    const pending = outbox.pendingForCurrentBinding();
+    if (pending) {
+      sequence = Number(pending.sequence);
+      reused = true;
+    } else {
+      const captured = captureProjectContext(root);
+      const live = loadProjectLink(root);
+      if (!live || bindingKey(live) !== bindingKey(link)) {
+        console.error("Project context publish stopped: connection changed");
+        return 1;
+      }
+      const staged = outbox.stageCaptured(captured.manifest, captured.recordedAt);
+      sequence = staged.sequence;
+      reused = staged.reused;
+      if (staged.reused) {
+        // Another concurrent invocation staged first; do not send a second capture.
+      }
     }
-    const staged = outbox.publishCaptured(captured.manifest, captured.recordedAt);
-    const after = await outbox.flush();
+    if (!reused) {
+      await outbox.flush();
+    } else {
+      // Retry existing pending only.
+      await outbox.flush();
+    }
     const status = outbox.status();
+    const published =
+      status.lastPublishedDigest !== null && status.pendingForSource === 0 && !status.blocked;
     console.log(
       JSON.stringify({
-        published: status.lastPublishedDigest !== null && status.pendingForSource === 0,
+        published,
         pending: status.pendingForSource > 0,
         blocked: status.blocked,
-        status: status.pendingForSource === 0 ? PROJECT_CONTEXT_STATUS : "pending",
-        sequence: staged.sequence,
+        status: published ? PROJECT_CONTEXT_STATUS : "pending",
+        sequence,
         digest: status.lastPublishedDigest,
       }),
     );
-    return status.blocked ? 1 : 0;
+    return published ? 0 : 1;
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Project context publish unavailable";
-    // Never print paths/credentials/filenames; known safe messages only.
     const safe = [
       "No valid project connection for this checkout",
       "Project connection is missing required consent",
@@ -510,6 +627,8 @@ export async function projectContextCli(args: string[]): Promise<number> {
       "Project connection changed; reconnect explicitly",
       "Project context delivery is blocked; resolve the connection before publishing",
       "Manifest exceeds the supported limit",
+      "Manifest is invalid",
+      "Manifest timestamp is invalid",
       "Checkout inventory exceeds the supported limit",
       "Checkout changed during capture; retry the publish",
       "Unable to inspect checkout status",
@@ -518,6 +637,7 @@ export async function projectContextCli(args: string[]): Promise<number> {
       "Unsupported checkout state",
       "Checkout contains a path that cannot be represented safely",
       "Checkout inventory is invalid",
+      "Checkout cannot be captured safely on this platform",
     ].includes(msg)
       ? msg
       : "Project context publish unavailable";
