@@ -46,22 +46,28 @@ preview, not full hosted Quoli parity.
 
 ## Verification
 
-Executed in `/tmp/opencode/quoli-hosted-sessions` on `ICEQ-JO/saas-hosted-sessions`
-(from `origin/ICEQ-JO/saas-gateway-reviewed`, 948194e):
+Coordinator validation on Node 24.16 integrated the browser with the reviewed
+session queries (#164 / PR #169) and review-state backend (#166 / PR #168).
+The 21 pure session/onboarding tests, typecheck, touched-file Biome check and
+production build passed. Biome reports six non-blocking warnings.
 
-- `/home/iceq/.nvm/versions/node/v24.16.0/bin/node --import tsx --test tests/hosted-sessions.test.ts tests/hosted-projects.test.ts` pass (13/13).
-- `pnpm typecheck` pass (tsc --noEmit).
-- `pnpm exec biome check web/src/class/HostedProjects.tsx web/src/class/HostedSessions.tsx web/src/class/hosted-sessions.ts tests/hosted-sessions.test.ts scripts/check-hosted-sessions.mjs web/src/class/class.css` pass.
-- `pnpm build` pass.
-- `QUOLI_PLAYWRIGHT_MODULE=/home/iceq/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright-core/index.mjs QUOLI_CHROME=/usr/bin/google-chrome-stable QUOLI_SCREENSHOT_DIR=/tmp/opencode/quoli-hosted-projects-screens2 node scripts/check-hosted-projects.mjs` pass (55 results / 45 asserted checks) — existing onboarding harness unchanged.
-- `QUOLI_PLAYWRIGHT_MODULE=/home/iceq/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright-core/index.mjs QUOLI_CHROME=/usr/bin/google-chrome-stable QUOLI_SCREENSHOT_DIR=/tmp/opencode/quoli-hosted-sessions-screens node scripts/check-hosted-sessions.mjs` pass (15 milestones / 14 required). Screenshots: `desktop-sessions.png`, `mobile-sessions.png`.
+The synthetic browser harness passed 21 milestones (17 required), including real
+list and activity Next → Previous → Next navigation, refresh, URL history,
+source/agent collisions, stale list/activity replies, account switch/sign-out,
+request recovery, malformed/wrong cursor rejection, inert captured markup,
+revoked-source history, keyboard controls, scoped axe and desktop/mobile overflow.
+Existing onboarding acceptance passed 55 milestones / 45 asserted checks.
 
-Harness coverage (synthetic): source/agent same-session-id collisions, list/event paging + refresh, encoded hostile session id safe URL/back/reload, selected-project A-B-A delayed old replies ignored, account switch/signout clearing, rejected request recovery, malformed/mismatched envelope rejection, untrusted markup rendered inert, empty/revoked history, keyboard controls, desktop/mobile overflow and scoped axe.
+The coordinator inspected desktop and mobile screenshots with selected activity
+and expanded recorded result/failure details. Long details remain complete;
+retained paging IDs grow linearly with visited pages. Timestamp comparison
+preserves microseconds and supports the documented explicit timezone forms.
 
 ## Remaining limits
 
-- No full real Supabase/PostgREST auth/runtime proof; routes and RPCs were synthetic.
-- Backend #164 contract was read from `e218510:docs/project-sessions.md` (no backend edit/cherry-pick); any contract drift is a follow-up.
-- No Overview/Changes/lens integration and no durable review buttons (#166 contract not ready).
-- No live sync/liveness, no cost/token/model claims, no export/download, no command replay.
-- Design inspection was bounded to automated overflow/axe plus screenshot capture (desktop/mobile). Pixel-level visual confirmation was not possible in this text-only runtime.
+- Browser auth/RPC tests use intercepted synthetic fixtures, not real Supabase.
+  Real owner-read HTTP acceptance is tracked in #170.
+- No Overview/Changes/lens parity or durable review actions yet; the reviewed
+  #166 contract supports the separate #171 browser increment.
+- Refresh restarts traversal; stable-dataset pagination is not lossless live sync.
+- No cost/token/model/completeness claims, source snapshots or command replay.

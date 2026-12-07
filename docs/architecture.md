@@ -446,6 +446,18 @@ validation passed 98 SQL assertions, observed backfill/rebuild blocking checks a
 the combined 76-assertion review-state suite. Supabase migration-runner and owner
 read gateway behavior remain unverified.
 
+Phase 1.5/5 [#167](https://github.com/ICEQ-JO/quoli/issues/167) adds the gated
+[hosted session browser](hosted-sessions.md) inside the selected Projects page.
+It reads bounded session/activity pages without a local receiver, preserves
+source/agent identity in links and drops stale replies after selection or account
+changes. Captured prompts, tools, results and failures render as inert text with
+complete expandable details. Cursor validation preserves microseconds; refresh
+restarts traversal. Coordinator checks passed 21 pure tests, typecheck, touched
+lint, build and synthetic desktop/mobile browser acceptance, including keyboard,
+accessibility and forward/back paging. This is recorded activity, with no live or
+completeness claim. Full Overview/Changes/lens parity and durable review actions
+remain separate increments.
+
 Phase 3/5 [#160](https://github.com/ICEQ-JO/quoli/issues/160) adds the
 [disposable gateway check](project-gateway-check.md). Coordinator validation on
 Node24 passed the copied release's actual HTTP grant/link/setup/capture/offline
