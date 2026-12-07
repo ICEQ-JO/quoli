@@ -390,9 +390,10 @@ and `project flush` CLI commands expose status and one bounded attempt. See
 [project-delivery.md](project-delivery.md) for storage limits and the receiver
 contract. Synthetic tests cover restart, response loss, malformed replies,
 revocation, source changes and concurrent consumers; a packaged CLI smoke drains
-one synthetic event. Capture does not feed this queue automatically yet. Receiver
+one synthetic event. Explicit `project setup <repo> --delivery` now admits new
+Claude hook events through the queue (#156); ordinary setup stays local-only. Receiver
 idempotency is now checked separately by the #153 SQL receiver suite below;
-native activation and hosted evidence readiness remain #140 gates.
+idle retry and hosted evidence readiness remain #140 gates.
 
 The additive #153 receiver migration provides a credential-authorized, source-bound
 append RPC with no direct browser table access or read API. It validates all batch
@@ -402,7 +403,17 @@ without overwriting evidence. Client recorded time and server receipt time remai
 distinct. Coordinator validation passed 97 SQL assertions plus concurrent duplicate,
 conflict and both revoke ordering checks on disposable local Postgres. Independent
 malformed-input probes also passed. This is not a deployed migration or a full
-Supabase/PostgREST integration result; capture activation/read APIs remain open.
+Supabase/PostgREST integration result; hosted read APIs remain open.
+
+The #156 hook uses the known source/bundled CLI beside the installed script and
+binds both admission and detached flush to the installation's policy home. Payload
+fields cannot select agent provenance or executable arguments. It saves the
+redacted record before scheduling one bounded network attempt and needs no local
+receiver/token in delivery mode. Queue presence/read failures appear in doctor;
+configuration success does not prove delivered evidence. Coordinator tests on
+Node24 passed 370 application checks and a packaged offline/cross-home/retry smoke.
+No machine-wide runtime or periodic idle retry is installed by this increment;
+an offline idle backlog needs a manual flush or later event.
 
 ## Public domain migration — Phase 1.5 #132
 

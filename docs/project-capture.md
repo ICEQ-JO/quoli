@@ -120,6 +120,18 @@ creates/uploads historical data and does not prove live capture or cloud deliver
 
 ## Known gaps / not verified
 
+Coordinator validation on Node 24.16 passed all 370 application tests, typecheck,
+lint (warnings/informational suggestions only), build and release packaging. The
+19 focused capture/setup/CLI checks passed separately. After `pnpm pack:release`,
+run `node --import tsx scripts/check-project-capture-package.mjs` for a synthetic
+POSIX packaged acceptance check. It copies the built server outside the source
+tree, installs delivery capture in a temporary repository, invokes the actual
+generated shell hook with another runtime home and no receiver token, verifies
+redaction/fixed Claude provenance, then acknowledges the same queued UUID after
+an offline failure. It also rejects mutable external update requests and checks
+that removal preserves prior queue/binding data. The coordinator observed an
+87ms hook completion in this fixture; that is not a real-Claude latency claim.
+
 - The release packer includes and checks `server/project-hook.mjs`; setup/doctor/remove can be
   exercised from the built package. Source CLI routing has a separate synthetic integration
   regression in `tests/project-cli.test.ts`.
