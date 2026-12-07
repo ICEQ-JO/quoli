@@ -2,38 +2,67 @@
 set -euo pipefail
 
 CONTAINER="${QUOLI_PG_CONTAINER:-quoli-saas-review-db}"
-DB="${QUOLI_TEST_DB:-quoli_project_connections_test}"
+DEFAULT_DB="quoli_project_test_$(date +%s)_$$"
+DB="${QUOLI_TEST_DB:-$DEFAULT_DB}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261207090000_project_connections.sql"
 PGTAP="$ROOT/supabase/tests/project_connections.test.sql"
-PSQL=(docker exec -i "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -q -t -A)
-PSQL_DB=(docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A)
-PSQL_DB_OK=(docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A)
-
-created_db=0
-cleanup() {
-  if [ "$created_db" -eq 1 ]; then
-    docker exec "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=0 -q -t -A -c "drop database if exists \"$DB\";" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
+PSQL_TIMEOUT="${QUOLI_PSQL_TIMEOUT:-30}"
+STATEMENT_TIMEOUT_MS="${QUOLI_STATEMENT_TIMEOUT_MS:-30000}"
+LOCK_TIMEOUT_MS="${QUOLI_LOCK_TIMEOUT_MS:-5000}"
 
 require() { command -v "$1" >/dev/null || { echo "missing required command: $1" >&2; exit 1; }; }
 require docker
 require timeout
 
+# Validate before ANY docker/SQL mutation.
+if [[ ! "$DB" =~ ^quoli_project_test_[a-z0-9_]+$ ]]; then
+  echo "invalid QUOLI_TEST_DB: must match ^quoli_project_test_[a-z0-9_]+$ (synthetic disposable DB only)" >&2
+  exit 1
+fi
+if [ "${#DB}" -gt 63 ]; then
+  echo "invalid QUOLI_TEST_DB: PostgreSQL identifier length must be <= 63" >&2
+  exit 1
+fi
+
 docker inspect "$CONTAINER" >/dev/null 2>&1 || { echo "missing postgres container: $CONTAINER" >&2; exit 1; }
 [ -f "$MIGRATION" ] || { echo "missing migration: $MIGRATION" >&2; exit 1; }
 [ -f "$PGTAP" ] || { echo "missing pgTAP test: $PGTAP" >&2; exit 1; }
 
+psql_admin() {
+  timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+    psql -U postgres -v ON_ERROR_STOP=1 -q -t -A "$@"
+}
+psql_db() {
+  timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+    psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A "$@"
+}
+psql_db_no_stop() {
+  timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+    psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A "$@"
+}
+
+created_db=0
+PGTAP_OUT=""
+RACE_DIR=""
+cleanup() {
+  if [ -n "$RACE_DIR" ] && [ -d "$RACE_DIR" ]; then rm -rf "$RACE_DIR"; fi
+  if [ -n "$PGTAP_OUT" ] && [ -f "$PGTAP_OUT" ]; then rm -f "$PGTAP_OUT"; fi
+  if [ "$created_db" -eq 1 ]; then
+    timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" \
+      psql -U postgres -v ON_ERROR_STOP=0 -q -t -A -c "drop database if exists \"$DB\";" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
 echo "== create disposable database =="
-exists=$(docker exec "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -q -t -A -c "select 1 from pg_database where datname='$DB';")
+exists=$(psql_admin -c "select 1 from pg_database where datname='$DB';")
 [ -z "$exists" ] || { echo "test database already exists: $DB" >&2; exit 1; }
-docker exec "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -q -t -A -c "create database \"$DB\";" >/dev/null
+psql_admin -c "create database \"$DB\";" >/dev/null
 created_db=1
 
 echo "== bootstrap =="
-cat <<'SQL' | "${PSQL_DB[@]}" >/dev/null
+cat <<'SQL' | psql_db >/dev/null
 do $$ begin
   if not exists (select 1 from pg_roles where rolname='anon') then create role anon noinherit; end if;
   if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated noinherit; end if;
@@ -50,26 +79,27 @@ $$;
 SQL
 
 echo "== apply migration =="
-"${PSQL_DB[@]}" < "$MIGRATION" >/dev/null
+psql_db < "$MIGRATION" >/dev/null
 
 echo "== pgTAP =="
 PGTAP_OUT="$(mktemp)"
 RACE_DIR="$(mktemp -d)"
-cleanup_files() { rm -f "$PGTAP_OUT"; rm -rf "$RACE_DIR"; }
-trap 'cleanup_files; cleanup' EXIT
 
-( printf "set search_path=public,extensions;\n"; cat "$PGTAP" ) | "${PSQL_DB[@]}" > "$PGTAP_OUT" 2>&1
+( printf "set search_path=public,extensions;\n"; cat "$PGTAP" ) | psql_db > "$PGTAP_OUT" 2>&1
 PGTAP_OKS=$( (grep -E "ok [0-9]+ -" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
 PGTAP_NOT_OKS=$( (grep -E "not ok [0-9]+ -" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
 PGTAP_FAILS=$( (grep -E "^ERROR:" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
-echo "pgtap_oks=$PGTAP_OKS not_ok=$PGTAP_NOT_OKS errors=$PGTAP_FAILS"
+PGTAP_BAIL=$( (grep -E "Bail out!" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
+PGTAP_PLAN_MISS=$( (grep -E "# Looks like you planned" "$PGTAP_OUT" || true) | wc -l | tr -d ' ' )
+echo "pgtap_oks=$PGTAP_OKS not_ok=$PGTAP_NOT_OKS errors=$PGTAP_FAILS bail=$PGTAP_BAIL plan_mismatch=$PGTAP_PLAN_MISS"
 [ "$PGTAP_OKS" -eq 43 ] || { echo "expected 43 pgTAP oks" >&2; exit 1; }
 [ "$PGTAP_NOT_OKS" -eq 0 ] || { echo "unexpected pgTAP failures" >&2; exit 1; }
 [ "$PGTAP_FAILS" -eq 0 ] || { echo "unexpected SQL errors during pgTAP" >&2; exit 1; }
+[ "$PGTAP_BAIL" -eq 0 ] || { echo "pgTAP bailed out" >&2; exit 1; }
+[ "$PGTAP_PLAN_MISS" -eq 0 ] || { echo "pgTAP plan mismatch" >&2; exit 1; }
 
-run_sql() { printf "%s\n" "$1" | "${PSQL_DB[@]}"; }
+run_sql() { printf "%s\n" "$1" | psql_db; }
 run_sql "insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000a1','a@example.com'),('00000000-0000-0000-0000-0000000000b2','b@example.com') on conflict (id) do nothing;" >/dev/null
-run_sql_ok() { printf "%s\n" "$1" | "${PSQL_DB_OK[@]}"; }
 
 assert_eq() {
   local label="$1" got="$2" want="$3"
@@ -89,9 +119,9 @@ set role anon;
 select public.project_exchange('$PROJECT1'::uuid,'$CODE1','full-project-v1')->>'source_id';
 SQL
 cp "$RACE_DIR/r1a.sql" "$RACE_DIR/r1b.sql"
-timeout 30 docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$RACE_DIR/r1a.sql" > "$RACE_DIR/r1a.out" 2>&1 &
+psql_db_no_stop < "$RACE_DIR/r1a.sql" > "$RACE_DIR/r1a.out" 2>&1 &
 P1=$!
-timeout 30 docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$RACE_DIR/r1b.sql" > "$RACE_DIR/r1b.out" 2>&1 &
+psql_db_no_stop < "$RACE_DIR/r1b.sql" > "$RACE_DIR/r1b.out" 2>&1 &
 P2=$!
 wait "$P1" || true
 wait "$P2" || true
@@ -115,9 +145,9 @@ set role authenticated;
 select public.project_setup_start('$PROJECT2'::uuid,'full-project-v1')->>'code';
 SQL
 cp "$RACE_DIR/r2a.sql" "$RACE_DIR/r2b.sql"
-timeout 30 docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$RACE_DIR/r2a.sql" > "$RACE_DIR/r2a.out" 2>&1 &
+psql_db_no_stop < "$RACE_DIR/r2a.sql" > "$RACE_DIR/r2a.out" 2>&1 &
 P1=$!
-timeout 30 docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$RACE_DIR/r2b.sql" > "$RACE_DIR/r2b.out" 2>&1 &
+psql_db_no_stop < "$RACE_DIR/r2b.sql" > "$RACE_DIR/r2b.out" 2>&1 &
 P2=$!
 wait "$P1" || true
 wait "$P2" || true
@@ -151,9 +181,9 @@ select set_config('request.jwt.claims','{"role":"anon"}',false);
 set role anon;
 select public.project_exchange('$PROJECT3'::uuid,'$CODEB','full-project-v1')->>'source_id';
 SQL
-timeout 30 docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$RACE_DIR/r3a.sql" > "$RACE_DIR/r3a.out" 2>&1 &
+psql_db_no_stop < "$RACE_DIR/r3a.sql" > "$RACE_DIR/r3a.out" 2>&1 &
 P1=$!
-timeout 30 docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=0 -q -t -A < "$RACE_DIR/r3b.sql" > "$RACE_DIR/r3b.out" 2>&1 &
+psql_db_no_stop < "$RACE_DIR/r3b.sql" > "$RACE_DIR/r3b.out" 2>&1 &
 P2=$!
 wait "$P1" || true
 wait "$P2" || true

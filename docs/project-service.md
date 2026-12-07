@@ -145,14 +145,18 @@ No codes, hashes, or credentials.
 - `project_exchange` checks for a matching live code before taking the project lock.
 - Expired setup-code cleanup is project-local in `project_setup_start`.
 - The exchange is safe against replay by atomic consume. Reproducible local verification:
-  `scripts/test-project-connections.sh` (requires `docker`, `timeout`, and a Postgres
-  container with `pgcrypto` + `pgtap` such as `quoli-saas-review-db`; defaults
-  `QUOLI_PG_CONTAINER=quoli-saas-review-db`, `QUOLI_TEST_DB=quoli_project_connections_test`).
-  It creates a fresh disposable DB, bootstraps minimal auth/extensions shims, applies the
-  migration, runs the full 43-assertion pgTAP file, then runs three real two-session races
-  with explicit assertions (same-code double exchange: 1 success/1 expected failure, 1 source
-  row; concurrent mint near limit: 1 success/1 expected failure, 3 pending codes;
-  different-code exchange near source cap: 1 success/1 expected failure, 25 active sources).
-  The script exits nonzero on any mismatch and drops only the test DB it created.
+  `scripts/test-project-connections.sh` (requires `docker`, `timeout`, and an explicitly
+  disposable local Postgres container with `pgcrypto` + `pgtap` such as `quoli-saas-review-db`;
+  not a production/linked-Supabase test). Defaults: `QUOLI_PG_CONTAINER=quoli-saas-review-db`,
+  `QUOLI_TEST_DB=quoli_project_test_<epoch>_<pid>`. `QUOLI_TEST_DB` is validated before any
+  Docker/SQL mutation (must match `^quoli_project_test_[a-z0-9_]+$`, length <= 63).
+  The script creates a fresh disposable DB, bootstraps minimal auth/extensions shims (not a
+  full Supabase stack), applies the migration, runs the full 43-assertion pgTAP file (fails on
+  not-ok/bail/plan mismatch), then runs three real two-session races with quiet tuple-only
+  captures, bounded statement/lock timeouts, and explicit assertions (same-code double exchange:
+  1 success/1 expected failure, 1 source row; concurrent mint near limit: 1 success/1 expected
+  failure, 3 pending codes; different-code exchange near source cap: 1 success/1 expected
+  failure, 25 active sources). It exits nonzero on any mismatch and drops only the test DB and
+  temp files it created; it does not create/drop/alter any existing user database.
 - A source credential is intended for future write-only ingest authorization by matching
   project + source + credential hash + not revoked. No credential-based read RPC is added.
