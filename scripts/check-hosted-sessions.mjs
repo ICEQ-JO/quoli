@@ -295,6 +295,151 @@ function makeApi(state) {
         next_cursor: next,
       });
     }
+
+    const reviewKey = (req) =>
+      `${req.p_project_id}\0${req.p_source_id}\0${req.p_agent}\0${req.p_session_id}`;
+    const reviewCtx = (req) => ({
+      project_id: req.p_project_id,
+      source_id: req.p_source_id,
+      agent: req.p_agent,
+      session_id: req.p_session_id,
+    });
+    const currentRevision = (req) => {
+      const k = reviewKey(req);
+      const all = (state.eventsBySession[k] ?? []).slice();
+      return {
+        count: all.length,
+        max: all.length ? Math.max(...all.map((e) => e.source_sequence)) : null,
+      };
+    };
+    const reviewRow = (req) => {
+      const k = reviewKey(req);
+      const rev = currentRevision(req);
+      const stored = state.reviewByKey[k] ?? {
+        state_version: 0,
+        reviewed_event_count: null,
+        reviewed_max_source_sequence: null,
+        reviewed_at: null,
+      };
+      const is_reviewed =
+        stored.reviewed_event_count !== null &&
+        stored.reviewed_max_source_sequence !== null &&
+        stored.reviewed_event_count === rev.count &&
+        stored.reviewed_max_source_sequence === rev.max;
+      return {
+        schema_version: 1,
+        ...reviewCtx(req),
+        state_version: stored.state_version,
+        current_event_count: rev.count,
+        current_max_source_sequence: rev.max,
+        reviewed_event_count: stored.reviewed_event_count,
+        reviewed_max_source_sequence: stored.reviewed_max_source_sequence,
+        reviewed_at: stored.reviewed_at,
+        is_reviewed,
+      };
+    };
+
+    if (path.includes("/rest/v1/rpc/project_session_review_get")) {
+      const req = await route.request().postDataJSON();
+      state.reviewGetCalls.push(req);
+      if (
+        state.delayReviewGet &&
+        `${req.p_project_id}:${req.p_session_id}` === state.delayReviewGet.key
+      ) {
+        state.delayReviewGet.gate.started++;
+        await state.delayReviewGet.gate.promise;
+      }
+      if (typeof state.reviewGetResponse === "function")
+        return reply(200, state.reviewGetResponse(req));
+      if (state.reviewGetError)
+        return reply(
+          state.reviewGetError.status ?? 500,
+          state.reviewGetError.body ?? { message: "boom", code: state.reviewGetError.code },
+        );
+      return reply(200, state.reviewGetResponse ?? reviewRow(req));
+    }
+    if (path.includes("/rest/v1/rpc/project_session_review_finish")) {
+      const req = await route.request().postDataJSON();
+      state.reviewFinishCalls.push(req);
+      if (
+        state.delayReviewFinish &&
+        `${req.p_project_id}:${req.p_session_id}` === state.delayReviewFinish.key
+      ) {
+        state.delayReviewFinish.gate.started++;
+        await state.delayReviewFinish.gate.promise;
+      }
+      if (typeof state.reviewFinishResponse === "function")
+        return reply(200, state.reviewFinishResponse(req));
+      if (state.reviewFinishError)
+        return reply(
+          state.reviewFinishError.status ?? 400,
+          state.reviewFinishError.body ?? {
+            message: state.reviewFinishError.message ?? "boom",
+            code: state.reviewFinishError.code,
+          },
+        );
+      if (state.reviewFinishResponse) return reply(200, state.reviewFinishResponse);
+      const k = reviewKey(req);
+      const rev = currentRevision(req);
+      const stored = state.reviewByKey[k] ?? {
+        state_version: 0,
+        reviewed_event_count: null,
+        reviewed_max_source_sequence: null,
+        reviewed_at: null,
+      };
+      if (rev.count === 0) return reply(404, { message: "session not found", code: "P0002" });
+      if (req.p_expected_state_version !== stored.state_version)
+        return reply(409, { message: "stale review state", code: "40001" });
+      if (
+        req.p_expected_event_count !== rev.count ||
+        req.p_expected_max_source_sequence !== rev.max
+      )
+        return reply(409, { message: "stale evidence revision", code: "40001" });
+      const next = {
+        state_version: stored.state_version + 1,
+        reviewed_event_count: rev.count,
+        reviewed_max_source_sequence: rev.max,
+        reviewed_at: "2026-12-07T12:00:00Z",
+      };
+      state.reviewByKey[k] = next;
+      return reply(200, reviewRow(req));
+    }
+    if (path.includes("/rest/v1/rpc/project_session_review_undo")) {
+      const req = await route.request().postDataJSON();
+      state.reviewUndoCalls.push(req);
+      if (
+        state.delayReviewUndo &&
+        `${req.p_project_id}:${req.p_session_id}` === state.delayReviewUndo.key
+      ) {
+        state.delayReviewUndo.gate.started++;
+        await state.delayReviewUndo.gate.promise;
+      }
+      if (typeof state.reviewUndoResponse === "function")
+        return reply(200, state.reviewUndoResponse(req));
+      if (state.reviewUndoError)
+        return reply(
+          state.reviewUndoError.status ?? 400,
+          state.reviewUndoError.body ?? {
+            message: state.reviewUndoError.message ?? "boom",
+            code: state.reviewUndoError.code,
+          },
+        );
+      if (state.reviewUndoResponse) return reply(200, state.reviewUndoResponse);
+      const k = reviewKey(req);
+      const stored = state.reviewByKey[k];
+      if (!stored || (stored.reviewed_event_count == null && stored.state_version === 0))
+        return reply(404, { message: "review state not found", code: "P0002" });
+      if (req.p_expected_state_version !== stored.state_version)
+        return reply(409, { message: "stale review state", code: "40001" });
+      const next = {
+        state_version: stored.state_version + 1,
+        reviewed_event_count: null,
+        reviewed_max_source_sequence: null,
+        reviewed_at: null,
+      };
+      state.reviewByKey[k] = next;
+      return reply(200, reviewRow(req));
+    }
     if (path.startsWith("/rest/v1/")) return reply(200, []);
     return reply(404, { message: `unhandled ${path}` });
   };
@@ -498,6 +643,19 @@ function defaultState() {
     hostileSessionId,
     listCalls: [],
     eventCalls: [],
+    reviewGetCalls: [],
+    reviewFinishCalls: [],
+    reviewUndoCalls: [],
+    reviewByKey: {},
+    reviewGetResponse: null,
+    reviewFinishResponse: null,
+    reviewUndoResponse: null,
+    reviewGetError: null,
+    reviewFinishError: null,
+    reviewUndoError: null,
+    delayReviewGet: null,
+    delayReviewFinish: null,
+    delayReviewUndo: null,
     failRpc: null,
     statusRpc: null,
     listErrorProject: null,
@@ -540,6 +698,15 @@ async function main() {
     "mobile:overflow",
     "mobile:full-result-visible",
     "desktop:account-switch-clears",
+    "desktop:review-finish",
+    "desktop:review-reload-persists",
+    "desktop:review-undo",
+    "desktop:review-fresh-evidence-reopens",
+    "desktop:review-late-lower-seq-reopens",
+    "desktop:review-stale-40001-no-retry",
+    "desktop:review-malformed-recovery",
+    "desktop:review-stale-switch-safe",
+    "desktop:review-keyboard",
   ];
   for (const r of required) assert(results.includes(r), `missing ${r}`);
   console.log(`PASS: ${results.length} milestones (${required.length} required)`);
@@ -907,6 +1074,269 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
   record("desktop:empty-revoked-history-real");
 
+  // review: finish/reload/undo, fresh evidence, late lower-seq, replay stable, stale 40001, malformed/rejected recovery, delayed stale response
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "alpha-s",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Alpha session",
+      last_received_at: "2026-12-07T03:00:00.000001Z",
+      event_count: 2,
+    }),
+    sessionRow({
+      session_id: "beta-same",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Other session",
+      last_received_at: "2026-12-07T02:00:00.000001Z",
+      event_count: 1,
+    }),
+  ];
+  const revKey = `${ALPHA}\0${SRC_A}\0codex\0alpha-s`;
+  state.eventsBySession[revKey] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(900),
+      source_sequence: 900,
+      recorded_at: "2026-12-07T00:00:00Z",
+      received_at: "2026-12-07T00:00:01Z",
+      payload: { session_id: "alpha-s", hook_event_name: "UserPromptSubmit", prompt: "review me" },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(901),
+      source_sequence: 901,
+      recorded_at: "2026-12-07T00:00:02Z",
+      received_at: "2026-12-07T00:00:03Z",
+      payload: { session_id: "alpha-s", hook_event_name: "Stop", last_assistant_message: "done" },
+    }),
+  ];
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  state.reviewGetResponse = null;
+  state.reviewFinishResponse = null;
+  state.reviewUndoResponse = null;
+  state.reviewGetError = null;
+  state.reviewFinishError = null;
+  state.reviewUndoError = null;
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  record("desktop:review-unreviewed");
+
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  await page
+    .getByText("Marked reviewed for this stored evidence revision.", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  record("desktop:review-finish");
+
+  // reload keeps reviewed
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  record("desktop:review-reload-persists");
+
+  // undo
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.getByText("Review decision undone.", { exact: false }).waitFor({ timeout: 10_000 });
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  record("desktop:review-undo");
+
+  // mark reviewed then fresh evidence dirties on refresh
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.eventsBySession[revKey] = [
+    ...state.eventsBySession[revKey],
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(902),
+      source_sequence: 902,
+      recorded_at: "2026-12-07T00:00:04Z",
+      received_at: "2026-12-07T00:00:05Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "fresh evidence",
+      },
+    }),
+  ];
+  await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await page
+    .getByText("Review reopened (new evidence)", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  record("desktop:review-fresh-evidence-reopens");
+
+  // late lower-sequence accepted event also dirties (count changes)
+  state.reviewByKey[revKey] = {
+    state_version: state.reviewByKey[revKey].state_version + 1,
+    reviewed_event_count: 3,
+    reviewed_max_source_sequence: 902,
+    reviewed_at: "2026-12-07T12:01:00Z",
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.eventsBySession[revKey] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(899),
+      source_sequence: 899,
+      recorded_at: "2026-12-06T23:59:59Z",
+      received_at: "2026-12-07T00:00:06Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "late lower seq",
+      },
+    }),
+    ...state.eventsBySession[revKey],
+  ];
+  await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await page
+    .getByText("Review reopened (new evidence)", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  record("desktop:review-late-lower-seq-reopens");
+
+  // replay stable: refresh again without evidence change
+  const reviewCallsBefore = state.reviewGetCalls.length;
+  await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await page
+    .getByText("Review reopened (new evidence)", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  assert(state.reviewGetCalls.length - reviewCallsBefore >= 1);
+  record("desktop:review-replay-stable");
+
+  // stale 40001 finish: no auto-retry
+  state.reviewByKey[revKey] = {
+    state_version: 10,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  state.reviewFinishError = { status: 409, body: { message: "stale review state", code: "40001" } };
+  const finishBefore = state.reviewFinishCalls.length;
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await page
+    .getByText("Review state changed before this action was saved.", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(300);
+  assert.equal(state.reviewFinishCalls.length - finishBefore, 1);
+  state.reviewFinishError = null;
+  record("desktop:review-stale-40001-no-retry");
+
+  // rejected/malformed review get recovers
+  state.reviewGetResponse = () => ({ schema_version: 999 });
+  await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await page
+    .getByText("The project service returned an unexpected response.", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  state.reviewGetResponse = null;
+  await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  record("desktop:review-malformed-recovery");
+
+  // delayed stale mutation across session switch cannot apply
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  const otherRevKey = `${ALPHA}\0${SRC_A}\0codex\0beta-same`;
+  state.eventsBySession[otherRevKey] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "beta-same",
+      event_id: EVT(950),
+      source_sequence: 950,
+      recorded_at: "2026-12-07T00:00:00Z",
+      received_at: "2026-12-07T00:00:01Z",
+      payload: { session_id: "beta-same", hook_event_name: "UserPromptSubmit", prompt: "other" },
+    }),
+  ];
+  state.reviewByKey[otherRevKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Alpha session/ }).click();
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const gateFinish = makeGate();
+  state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinish };
+  await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await waitFor(() => gateFinish.started >= 1, "review finish delayed");
+  await page.getByRole("button", { name: /Other session/ }).click();
+  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  gateFinish.release();
+  await page.waitForTimeout(300);
+  // old delayed finish must not mark "other" reviewed and must not leak alpha's message
+  assert.equal(
+    await page.getByText("Marked reviewed for this stored evidence revision.").count(),
+    0,
+  );
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  state.delayReviewFinish = null;
+  record("desktop:review-stale-switch-safe");
+
+  // keyboard controls for review
+  state.reviewByKey[revKey] = {
+    state_version: 0,
+    reviewed_event_count: null,
+    reviewed_max_source_sequence: null,
+    reviewed_at: null,
+  };
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
+  const markBtn = page.getByRole("button", { name: "Mark reviewed", exact: true });
+  await markBtn.focus();
+  await page.keyboard.press("Enter");
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  const undoBtn = page.getByRole("button", { name: "Undo", exact: true });
+  await undoBtn.focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("Review decision undone.", { exact: false }).waitFor({ timeout: 10_000 });
+  record("desktop:review-keyboard");
+
   // wrong-row cursor is rejected by UI
   state.sessionsByProject[ALPHA] = [
     sessionRow({
@@ -1052,7 +1482,7 @@ async function runDesktop(browser, base, axeSource) {
   const serious = axe.filter((v) => v.impact === "serious" || v.impact === "critical");
   assert.deepEqual(serious, [], `axe: ${JSON.stringify(axe)}`);
   record("desktop:axe-scoped");
-  // final screenshot: populated selected activity with expanded long real tool response/failure
+  // final screenshot: populated selected activity with expanded long real tool response/failure + review status/actions
   state.sessionsByProject[ALPHA] = [
     sessionRow({
       session_id: "alpha-s",
@@ -1060,14 +1490,75 @@ async function runDesktop(browser, base, axeSource) {
       agent: "codex",
       prompt_hint: "Alpha session",
       last_received_at: "2026-12-07T03:00:00.000001Z",
+      event_count: 3,
+    }),
+  ];
+  state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(500),
+      source_sequence: 500,
+      recorded_at: "2026-12-07T00:00:00Z",
+      received_at: "2026-12-07T00:00:01Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "hello alpha-s",
+      },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(501),
+      source_sequence: 501,
+      recorded_at: "2026-12-07T00:00:02Z",
+      received_at: "2026-12-07T00:00:03Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_response: { stdout: LONG, stderr: "" },
+      },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "alpha-s",
+      event_id: EVT(502),
+      source_sequence: 502,
+      recorded_at: "2026-12-07T00:00:04Z",
+      received_at: "2026-12-07T00:00:05Z",
+      payload: {
+        session_id: "alpha-s",
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        error: "Command failed\nTRACE_TAIL",
+        is_interrupt: false,
+      },
     }),
   ];
   state.listResponse = null;
+  state.reviewByKey[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = {
+    state_version: 1,
+    reviewed_event_count: 3,
+    reviewed_max_source_sequence: 502,
+    reviewed_at: "2026-12-07T12:00:00Z",
+  };
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
   await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
   await page.getByText("Tool failure").first().waitFor({ timeout: 10_000 });
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Undo", exact: true }).waitFor({ timeout: 10_000 });
   const details = page.locator("summary", { hasText: "Full recorded details" });
   const count = await details.count();
   for (let i = 0; i < count; i++) await details.nth(i).click();
@@ -1206,11 +1697,21 @@ async function runMobile(browser, base) {
     return bad.slice(0, 10);
   });
   assert.deepEqual(overflow, [], `mobile overflow: ${JSON.stringify(overflow)}`);
-  // populated selected activity with expanded long real tool response/failure
+  // populated selected activity with expanded long real tool response/failure + review status/actions
+  state.reviewByKey[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = {
+    state_version: 1,
+    reviewed_event_count: 3,
+    reviewed_max_source_sequence: 502,
+    reviewed_at: "2026-12-07T12:00:00Z",
+  };
   await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
     waitUntil: "domcontentloaded",
   });
   await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
+  await page
+    .getByText("Reviewed at this evidence revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Undo", exact: true }).waitFor({ timeout: 10_000 });
   const detailsM = page.locator("summary", { hasText: "Full recorded details" });
   const countM = await detailsM.count();
   for (let i = 0; i < countM; i++) await detailsM.nth(i).click();
