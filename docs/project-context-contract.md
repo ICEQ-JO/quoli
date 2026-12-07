@@ -1,325 +1,392 @@
 # Project context contract (Phase 2 / #142)
 
-Date: 2026-12-07. Status: **implementation contract proposal (no code landed)**.
+Date: 2026-12-07. Status: **proposal + first-slice contract (no code landed)**.
 Issue: [#142](https://github.com/ICEQ-JO/quoli/issues/142). Depends on delivered
 control plane #138 and delivery #152/#153/#156; follows accepted direction in
 `docs/project-first-saas-plan.md` (read from `origin/ICEQ-JO/project-saas-research`).
 
-This defines the next durable hosted source/context artifact boundary before
-storage code is written. It is project-only, evidence-first, and bounded. It
-does not claim hosted Code/Routes/Database/Infra parity, real-provider deploy
-state, or that redacted source equals the original source.
+This defines the next durable hosted source/context boundary before storage code.
+It is project-only, evidence-first, bounded. It does not claim hosted
+Code/Routes/Database/Infra parity, real-provider deploy state, or that redacted
+content equals original source.
+
+## Status boundary (required)
+
+| Area | Status | Meaning |
+| --- | --- | --- |
+| Complete project-scoped Quoli SaaS + same OSS self-host, full project evidence in service | **Approved architecture direction** (owner 2026-12-07, recorded in research/vision) | Target; not delivered. |
+| Project control plane, delivery/ingest, evidence read, review state | **Delivered/contracted in repo** (see evidence) | Reuse these patterns; no new trust model. |
+| Revision identity vocabulary, artifact classes, redaction/storage principles in this doc | **Proposed** | Needs implementation issues/review before code. |
+| Slice A schema/RPC below | **First implementation increment (proposed, implementable)** | Smallest durable metadata slice; no file bytes, no UI. |
+| Object storage signed URLs, server-side byte verification, GC, context-ready publication | **Unsolved / explicit decision required** | Must not be implemented by guessing. |
+
+No product code, schema, UI, push, deploy, or GitHub issue/PR write was performed.
 
 ## Evidence inspected (this checkout)
 
 - Product/plan: `docs/vision.md`, `docs/mvp.md`, `docs/architecture.md`,
-  `docs/project-first-saas-plan.md` (accepted research branch, artifact sections),
+  `docs/project-first-saas-plan.md` (`origin/ICEQ-JO/project-saas-research`),
   `docs/project-service.md`, `docs/project-capture.md`, `docs/project-delivery.md`,
   `docs/project-evidence-read.md`.
 - Delivery/control plane: `shared/project-delivery.ts`, `server/project-capture.ts`,
-  `server/project-outbox.ts`, `server/project-link.ts`, `supabase/migrations/20261207090000_project_connections.sql`,
+  `server/project-outbox.ts`, `server/project-link.ts`,
+  `supabase/migrations/20261207090000_project_connections.sql`,
   `supabase/migrations/20261207100000_project_ingest.sql`,
   `supabase/migrations/20261207110000_project_evidence_read.sql`.
-- Local source readers (filesystem/Git dependent): `server/codegraph/build.ts`,
-  `server/codegraph/index.ts`, `server/codegraph/extract.ts`,
-  `server/codegraph/resolve.ts`, `server/codegraph/schema.ts`,
-  `server/codegraph/sql.ts`, `server/codegraph/stack.ts`,
-  `server/code.ts`, `server/infra.ts`, `server/gitstate.ts`, `server/codegraph.ts`.
-- Privacy boundary: `server/redact.ts` (secret-pattern mask; best effort).
+- Local source readers: `server/codegraph/build.ts`, `server/codegraph/index.ts`,
+  `server/codegraph/extract.ts`, `server/codegraph/resolve.ts`,
+  `server/codegraph/schema.ts`, `server/codegraph/sql.ts`, `server/codegraph/stack.ts`,
+  `server/code.ts`, `server/infra.ts`, `server/gitstate.ts`.
+- Privacy boundary: `server/redact.ts` (best-effort secret-pattern masking).
 
 No captured sessions, credential files, real user sources, or private fixtures were read.
 
-## 1) Revision identity (proposed)
+## 1) Revision identity (proposed vocabulary)
 
-Every admitted source/context artifact set is identified by an immutable
-**Source Revision** owned by one project source.
+A **source revision** is an immutable metadata record owned by one project source.
+It describes one admitted capture attempt for one checkout state.
 
-Required identity fields:
+Required identity/provenance fields:
 
-| Field | Meaning |
-| --- | --- |
-| `project_id`, `source_id` | Authorization scope (derived from verified source grant, never client-selected cross-project). |
-| `revision_id` | Server-stored UUID for this admitted revision record. |
-| `root_kind` | `git-checkout` (v1). |
-| `head_commit` | `git rev-parse HEAD` or `null` (no commits/unborn HEAD). |
-| `merge_base` | Optional; for later PR/compare use, `null` in v1. |
-| `tracked_manifest_hash` | SHA-256 over canonical tracked-file manifest (below). |
-| `worktree_hash` | SHA-256 over canonical worktree-state manifest including dirty/untracked/rename/delete state. |
-| `revision_digest` | SHA-256 over canonical revision envelope (`root_kind`, `head_commit`, `tracked_manifest_hash`, `worktree_hash`, policy version). Stable dedupe key candidate. |
-| `recorded_at` | Client capture time (ISO tz). |
-| `received_at` | Server receipt time. |
-| `policy_version` | Capture/redaction/exclusion policy version used. |
-
-Canonical tracked manifest entry (sorted by repo-relative POSIX path):
-
-```json
-{"path":"src/a.ts","kind":"tracked","blob_sha":"<git blob sha>","size_bytes":123,"mode":"100644"}
-```
-
-Canonical worktree manifest entry:
-
-```json
-{"path":"src/a.ts","state":"modified|added|deleted|renamed|untracked|typechange|conflicted","tracked_blob_sha":"...|null","content_sha256":"sha256:...|null","size_bytes":123,"old_path":"...|null"}
-```
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `project_id` | uuid | Project scope; server derives authority from verified credential/owner, not client-chosen cross-project access. |
+| `source_id` | uuid | Bound source; all reads/writes scoped by project+source. |
+| `revision_id` | uuid | Server-generated immutable row id. |
+| `revision_digest` | text | `sha256:` + 64 lowercase hex over canonical manifest JSON bytes (defined in Slice A). Dedupe/integrity only, not authorization. |
+| `root_kind` | text | `git-checkout` (v1). |
+| `head_commit` | text/null | `git rev-parse HEAD` output recorded by client, or null. Client provenance only unless server verifies separately. |
+| `worktree_state` | text | `clean`/`dirty`/`unknown` as recorded by client from local git status. |
+| `policy_version` | text | `project-context-manifest-v1`. |
+| `client_recorded_at` | timestamptz | Client capture time (explicit tz). |
+| `received_at` | timestamptz | Server receipt time. |
+| `client_sequence` | bigint | Monotonic per source client counter (>=1, safe integer). |
 
 Rules:
-- **Committed clean file** identity is `head_commit + blob_sha + path`.
-- **Dirty tracked file** is not identified by `head_commit` alone; `content_sha256`
-  and `worktree_hash` change. The artifact references the dirty content object.
-- **Untracked file** has `tracked_blob_sha=null`, `state=untracked`, content hash/object.
-- **Rename** keeps `old_path` and new `path`; do not count as delete+add without rename fact.
-- **Delete** is a manifest tombstone (`state=deleted`, no content object unless
-  deleted-content snapshot is explicitly included by policy; v1 records absence).
-- **Missing/unreadable/excluded/oversized** files are explicit manifest entries with
-  `state=excluded|missing|oversized|unreadable` and no fabricated content hash.
-- Hash is **dedupe/integrity**, not authorization. A hash match never grants read/write
-  across projects/sources. Storage keys are scoped by `project_id/source_id/revision_id`.
+- A revision row is **inventory metadata only** until content objects are verified by
+  a trusted runtime. It must not be named or treated as "ready for hosted lens parity".
+- Same `(project_id,source_id,revision_digest)` is an idempotent replay.
+- Same digest with different manifest bytes is impossible by definition; different
+  manifest bytes produce a different digest.
+- Latest selection is per source (`project_id`,`source_id`) by
+  `received_at desc, client_sequence desc, revision_id desc`; client clocks are not
+  authoritative ordering.
+- Cross-source isolation: a revision/read pointer is valid only for its
+  `(project_id,source_id)` pair. Project-level "latest" is ambiguous when multiple
+  sources exist and must not be exposed without explicit `source_id`.
 
-## 2) Artifact classes (proposed, versioned)
+## 2) First implementation increment (proposed): Slice A manifest metadata
 
-All artifacts are immutable objects addressed by content hash and scoped by project/source.
+User value: a connected project can durably publish and read back one bounded
+source-manifest metadata record for a selected checkout revision (inventory of
+admitted paths/omissions/counters), with no file bytes and no hosted lens behavior.
 
-| Artifact | Purpose | Produced from |
-| --- | --- | --- |
-| `source.manifest.v1` | Canonical file inventory + revision identity + coverage/counters. | Git status/ls-files + bounded file stats. |
-| `source.file.v1` | Redacted text content for admitted files (or explicit omission marker object). | Local file bytes after policy/redaction. |
-| `codegraph.facts.v1` | Normalized graph facts (files/symbols/edges/routes/tables/stack/coverage). | Existing `server/codegraph/*` pure extract/resolve logic over admitted file set. |
-| `infra.facts.v1` | Config-derived services/links/checks evidence (no live metrics). | Existing `server/infra.ts` detectors over admitted config files. |
-| `git.context.v1` | Bounded branch/remotes/commit metadata and selected commit/file diffs needed by Git lens. | Existing `server/gitstate.ts`-shaped data, captured at revision. |
+### A.1 Storage (exact schema intent)
 
-`codegraph.facts.v1` / `infra.facts.v1` may be omitted until their source artifacts exist.
-No artifact may claim completeness when manifest coverage is partial.
+Migration: `supabase/migrations/<timestamp>_project_context_manifest.sql`
+(one migration; additive).
 
-## 3) Manifest, provenance, and fact basis
+Table `public.project_context_revisions` (private, RLS enabled, no direct grants):
+- `project_id uuid not null references public.projects(id) on delete cascade`
+- `source_id uuid not null`
+- `revision_id uuid not null default gen_random_uuid()`
+- `revision_digest text not null` check `^sha256:[0-9a-f]{64}$`
+- `root_kind text not null` check in (`git-checkout`)
+- `head_commit text null` check null or `^[0-9a-f]{7,40}$`
+- `worktree_state text not null` check in (`clean`,`dirty`,`unknown`)
+- `policy_version text not null` check = `project-context-manifest-v1`
+- `manifest jsonb not null`
+- `file_count integer not null` 0..5000
+- `admitted_count integer not null` 0..5000
+- `omission_count integer not null` 0..5000
+- `total_bytes bigint not null` 0..536870912 (512 MiB declared upper bound for inventory accounting)
+- `client_recorded_at timestamptz not null`
+- `client_sequence bigint not null` check 1..9007199254740991
+- `received_at timestamptz not null default now()`
+- primary key `(project_id, source_id, revision_id)`
+- unique `(project_id, source_id, revision_digest)`
+- foreign key `(project_id, source_id)` to `public.project_sources(project_id, id)` (or equivalent enforced pair)
+- index `(project_id, source_id, received_at desc, client_sequence desc, revision_id desc)`
 
-Manifest (required) fields:
+No source credential hash/plaintext, no file content bytes, no public URLs.
 
+### A.2 Canonical manifest JSON (exact, no ellipsis)
+
+Manifest is canonicalized as UTF-8 JSON with object keys in the fixed order shown by
+the encoder and array order as specified below. `revision_digest` is SHA-256 of those
+canonical bytes.
+
+Top-level object (required keys only):
 ```json
 {
   "schema_version": 1,
-  "project_id": "uuid",
-  "source_id": "uuid",
-  "revision": { "revision_id": "uuid", "revision_digest": "sha256:...", "head_commit": "...|null", "worktree_hash": "sha256:..." },
-  "policy_version": "project-context-v1",
-  "files": [/* entries */],
-  "coverage": {
-    "file_count": 0, "admitted_count": 0, "excluded_count": 0, "oversized_count": 0,
-    "missing_count": 0, "unreadable_count": 0, "total_bytes": 0, "admitted_bytes": 0
-  },
-  "omissions": [{"path":"...","reason":"sensitive|oversized|binary|symlink|outside-root|unreadable"}],
-  "artifacts": [{"kind":"source.file.v1","path":"...","content_sha256":"sha256:...","storage_ref":"...","redacted":true}]
+  "policy_version": "project-context-manifest-v1",
+  "root_kind": "git-checkout",
+  "head_commit": "012abcd|null",
+  "worktree_state": "clean|dirty|unknown",
+  "files": [],
+  "omissions": []
 }
 ```
 
-Provenance rules:
-- Every derived fact carries `basis=derived`, `revision_id`, `revision_digest`, and
-  source `path`/line evidence where available.
-- Source text artifacts carry `basis=recorded` (captured file content) plus redaction
-  metadata (`redacted=true`, `policy_version`).
-- Missing/unknown remains `null`/omitted; never coerce to empty graph/file.
-- UI/API responses must label revision and coverage (`complete`/`partial`/`omitted`).
+`files[]` entries (sorted lexicographically by `path`, unique `path`), admitted inventory only:
+```json
+{"path":"src/a.ts","kind":"tracked","blob_sha":"012abcd...|null","size_bytes":123,"text":true}
+```
+- `path`: repo-relative POSIX, 1..512 chars, no `\`, no `..`, no leading `/`, no NUL/control chars.
+- `kind`: `tracked|untracked|modified|added|deleted|renamed|conflicted|typechange`.
+- `blob_sha`: git blob sha hex 7..40 or null. Client provenance only.
+- `size_bytes`: integer 0..524288 (512 KiB admitted-file bound for future content slices; inventory records observed size).
+- `text`: boolean; only `true` entries are eligible for future text-content admission.
 
-## 4) Authorization and private storage references
+`omissions[]` entries (sorted lexicographically by `path`, unique `path`):
+```json
+{"path":".env","reason":"sensitive_name|outside_root|symlink|binary|oversized|unreadable|git_metadata|excluded_policy"}
+```
+- No content, no content hash, no blob hash for sensitive/excluded entries.
+- `outside_root`/`symlink` reasons are **client-recorded provenance** after
+  client-side realpath/root checks; server validates path shape and reason enum but
+  cannot prove filesystem truth. The server must store these as client assertions.
 
-- **Authority** is the existing project-source grant model (#138): hashed `qp_`
-  credential, project/source bound, revocable, server-side verified. Content hashes
-  and object keys do not authorize access.
-- **Upload/read** uses owner/source-scoped server endpoints (RPC or edge function)
-  that mint short-lived signed upload/download URLs for Supabase private object
-  storage buckets. Clients never get broad bucket list/read rights.
-- **Storage ref** is an opaque server-issued reference (`bucket + project/source/revision/object key`)
-  stored in Postgres metadata; never a public URL. Refs are project-scoped.
-- **Revocation**: revoked source cannot upload new artifacts; existing artifacts remain
-  owner-readable unless explicitly deleted by owner action.
-- **No new credentials in payloads**. Source credential only authenticates transport.
+Bounds/counters:
+- `files.length` 0..5000; `omissions.length` 0..5000.
+- `file_count = files.length + omissions.length`; `admitted_count = files.length`; `omission_count = omissions.length`.
+- `total_bytes = sum(files.size_bytes) + sum(omission.size_bytes when present?)` — omission entries do not carry bytes; `total_bytes` is sum of admitted `files.size_bytes` only in Slice A and must equal submitted `total_bytes`.
+- Request JSON body <= 1 MiB (conservative; 5k small entries fit, larger manifests rejected with explicit error).
 
-## 5) Atomic publication / read consistency
+Sensitive-path rule (client capture, before hashing/listing sensitive bytes):
+- Paths matching sensitive policy (`.env*`, key/cert/credential names, `.git/`, etc.)
+  are recorded as omission `{path, reason:"sensitive_name"}` only.
+- Do not read, hash, upload, or persist raw bytes/blob hashes for sensitive-name
+  omissions. (A raw Git blob hash can act as an oracle for excluded content.)
+- For non-sensitive admitted files, client may use local git blob metadata as
+  provenance; server stores it as client-provided metadata.
 
-Use a two-phase publish:
+### A.3 RPC contracts (exact)
 
-1. Upload immutable objects (content-addressed). Re-uploads of identical scoped objects are idempotent.
-2. Call `project_context_publish` (name TBD) with manifest metadata + object refs +
-   expected `revision_digest`/source identity. Server validates auth/bounds, inserts
-   revision row + manifest/object rows in one transaction, then marks revision `ready`.
+Both follow existing conventions: SECURITY DEFINER, empty search_path, fully
+qualified names, revoked public/anon where appropriate, 40001/22023/28000/P0002
+style errors as already used.
 
-Visibility rules:
-- Readers see only `ready` revisions.
-- A failed/partial upload leaves no visible `ready` revision.
-- `latest_ready` pointer for `(project_id, source_id)` advances atomically after ready insert.
-- Reads resolve by explicit `revision_id` or `latest_ready`; never mix objects from
-  different revisions in one response.
-- Concurrent publishes: same digest => idempotent success; different digest => new
-  revision (append-only history), `latest_ready` moves to the committed publish.
+#### `project_context_publish_manifest(p_project_id uuid, p_source_id uuid, p_credential text, p_manifest jsonb, p_client_sequence bigint, p_client_recorded_at timestamptz) -> jsonb`
 
-## 6) Retry / replay / revoke / retention / size / coverage
+Auth: source credential path (anon/authenticated execute as existing ingest pattern;
+internal auth is credential hash match). Owner id is not accepted from client.
 
-- **Retry/replay**: object uploads keyed by scoped content hash are safe to retry.
-  Publish RPC is idempotent by `(project_id, source_id, revision_digest)`.
-- **Stale client**: publish with unknown/expired upload refs or missing objects fails
-  with a recoverable error; no partial ready state.
-- **Revoke**: after revoke, publish/read-upload-url endpoints deny new writes; already
-  admitted revisions remain readable by owner until deleted.
-- **Retention**: v1 keeps latest N ready revisions per source (suggest 20) and
-  revisions referenced by review/session evidence; deletion removes manifest rows then
-  unreferenced objects. (Exact N/GC job is implementation detail.)
-- **Size bounds (initial, conservative)**: max admitted file 512 KiB (matches codegraph
-  scan bound), max manifest entries 5,000 code files / 50,000 listed paths metadata,
-  max artifact payload per object 4 MiB, max publish request body small (refs/metadata only).
-  Oversized => omission record, not truncation-in-place.
-- **Coverage failure**: if limits are hit, publish can still succeed as `partial` with
-  explicit counters/omissions; downstream lenses show partial coverage and disable
-  claims requiring missing data.
+Validation:
+- project/source/credential active match; revoked source => 28000.
+- `p_manifest` required object, exact allowed keys/shape.
+- canonical digest computed server-side from `p_manifest`; client does not supply digest.
+- bounds/counters/path uniqueness/sort order/enum checks.
+- `p_client_recorded_at` valid timestamptz; `p_client_sequence` safe positive int.
 
-## 7) Redaction, exclusion, and boundary rules
+Behavior:
+- lock source/project row in existing order before insert (serialize with revoke/publish).
+- insert revision with `received_at=now()`.
+- same digest replay => return duplicate without new row.
+- different digest is a new row (append-only).
+- no "latest pointer" table required in Slice A; latest is query by order.
 
-Before persistence/transmission (client side) and again at server trust boundary:
+Success response:
+```json
+{"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision_id":"<uuid>","revision_digest":"sha256:<64>","status":"inventory_ready","duplicate":false}
+```
+Replay response: same shape with existing `revision_id` and `"duplicate":true`.
 
-- **Never admit**: `.env*`, private keys/certs (`*.pem`, `*.key`, `id_rsa*`), credential
-  files, secret stores, `.git` internals, binary blobs, files outside selected root,
-  symlink targets resolving outside root.
-- **Redact text** with existing `redact()` patterns before object upload as best-effort
-  defense; record `redacted=true`. Redaction may change bytes.
-- **Hash meaning**: `content_sha256` is the hash of the admitted/redacted bytes actually
-  stored (or of raw bytes only when policy explicitly marks `redacted=false`; default
-  is redacted). It is for dedupe/integrity/audit of stored artifact, **not** proof of
-  equality to original workspace file.
-- **No silent downgrade**: excluded/redacted/missing/oversized files cannot appear as
-  empty successful parses. Graph facts from partial input carry `truncated/coverage`.
-- **Selected root only**: reuse project-capture root validation (`validateRepo`, realpath,
-  git top-level). Nested independent repos/worktrees require explicit separate binding.
+Errors: invalid auth => 28000; malformed/bounds/sort/duplicate path/counter mismatch => 22023; missing project/source => P0002-equivalent generic not found.
 
-## 8) Reuse map (existing code)
+#### `project_context_read_manifest(p_project_id uuid, p_source_id uuid, p_revision_id uuid default null) -> jsonb`
 
-### Reusable now (pure/deterministic or contract-reusable)
+Auth: authenticated owner only (`auth.uid()` owns project). No source credential.
 
-| Existing | Reuse | Notes |
+Behavior:
+- missing/foreign project => generic `project not found`.
+- source must belong to project; missing/foreign => generic `source not found`.
+- if `p_revision_id` null: select latest by `received_at desc, client_sequence desc, revision_id desc` for that project+source.
+- if provided: select exact `(project_id,source_id,revision_id)`.
+
+Success response:
+```json
+{"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision":{ /* stored revision row fields */ },"manifest":{ /* stored manifest */ }}
+```
+No rows: `{"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision":null,"manifest":null}`.
+
+No file bytes, no storage refs.
+
+## 3) Future artifact/storage admission (proposed, NOT Slice A)
+
+Slices below are design targets only. They require a trusted admission runtime.
+
+### Storage/admission constraint (unsolved decision)
+
+The owner-approved direction requires redaction/exclusion before persistence/transmission.
+A direct browser/client upload to signed object-storage URLs does **not** satisfy
+"server verified before persistence" by itself because:
+- signed URL does not prove bytes were redacted/size-limited/hash-matched;
+- URL may remain usable until expiry even after source revocation;
+- object existence does not prove content safety;
+- client cannot mark its own object verified.
+
+A SQL RPC cannot mint Supabase Storage signed URLs. Any signed-URL design needs a
+trusted runtime with Storage API access (Supabase Edge Function or Quoli-hosted
+service role endpoint) and a verification step.
+
+**Smallest compliant alternative (proposed):** trusted admission endpoint (Edge
+Function/service role) receives bounded already-redacted bytes over HTTPS, validates
+project/source credential, path policy, size, digest, and text/redaction policy,
+then writes to private bucket and inserts metadata in one transaction. No client
+signed upload. This keeps bytes out of arbitrary public storage before verification.
+
+**If private quarantine signed uploads are chosen later** (contradiction to strict
+before-persistence rule): mark as explicit policy exception, quarantine bucket
+private/non-readable, server verifies and copies/promotes to admitted bucket, and
+unverified objects are deleted on expiry; never expose unverified bytes. This is not
+approved by this doc.
+
+## 4) Redaction, exclusion, and boundary rules
+
+- Client checks selected root with existing `validateRepo`/realpath/git-top-level
+  before capture (same boundary as project capture).
+- Sensitive/excluded paths are omitted before read/hash/persist; only omission reason
+  metadata is recorded.
+- `redact()` is best-effort defense for admitted text in future content slices; it
+  is not proof of complete secret removal.
+- Never admit `.env*`, key/cert/credential files, `.git` internals, binaries outside
+  allowlist, outside-root or symlink-escaping paths.
+- Manifest `outside_root/symlink` flags are client provenance, not server filesystem proof.
+- Unknown/missing/omitted values remain explicit; no empty file/graph masquerading.
+
+## 5) Reuse map (corrected)
+
+### Reusable now (existing seams)
+
+| Existing | Reuse | Evidence |
 | --- | --- | --- |
-| `server/project-link.ts` (`loadProjectLink`, `projectService`, `readProjectReply`) | Authenticated source/project binding and service endpoint resolution. | Already used by outbox/flush. |
-| `shared/project-delivery.ts` envelope style / `server/project-outbox.ts` patterns | Stable IDs, redaction-before-persist, root masking, bounded payloads, idempotent replay/audit fields. | Reuse patterns; do not overload event ingest table for source blobs. |
-| `server/redact.ts` | Best-effort secret masking for text artifacts. | Keep best-effort wording. |
-| `server/codegraph/extract.ts`, `resolve.ts`, `schema.ts`, `sql.ts`, `stack.ts` | Pure graph extraction/resolution from in-memory file text. | Can run over admitted artifact contents. |
-| `server/infra.ts` detectors (`parseCompose`, dockerfile/terraform/github-actions/package/ci parsing) | Reusable detection logic after file-content adapter. | Needs a content reader abstraction; current `files()` reads disk. |
-| `server/gitstate.ts` pure helpers (`describeRemote`, `reportedCommits`, `parseLimit`) | Reusable parsing/normalization. | Command execution parts need artifact input. |
-| `server/code.ts` pure helpers (`resolveImports`, status/diff parsing shapes) | Reusable for compatibility projections. | File listing/reading is local. |
-| Supabase migration/RPC conventions (#138/#153/#159) | SECURITY DEFINER, project lock/order, fail-closed validation, idempotent ack style. | Apply to publish/read RPCs. |
+| `server/project-link.ts` (`loadProjectLink`, `projectService`, `readProjectReply`) | project/source service resolution and credentialed requests | existing outbox/flush usage. |
+| `shared/project-delivery.ts` + `server/project-outbox.ts` patterns | stable IDs, bounds, idempotent replay, root masking/redaction-before-persist pattern | existing delivery contract. |
+| `server/redact.ts` | best-effort secret masking | existing implementation. |
+| `server/codegraph/extract.ts`, `resolve.ts`, `schema.ts`, `sql.ts`, `stack.ts` | pure graph extraction/resolution from in-memory file text | codegraph modules. |
+| `server/infra.ts` `detectInfra({list,read})` | portable infra detection seam (caller supplies file list/read). | `detectInfra` exported at `server/infra.ts:340`. |
+| `server/codegraph/stack.ts` `detectStack(files, read)` | portable stack/manifest detection. | reader argument in API. |
+| `server/gitstate.ts` `describeRemote`, `reportedCommits`, `parseLimit` | pure parsing helpers. | exported functions. |
+| `server/code.ts` `resolveImports` | pure import resolution helper. | exported function. |
+| Supabase RPC conventions from #138/#153/#159 | SECURITY DEFINER, explicit grants, fail-closed validation, idempotent replay. | migrations/docs. |
 
-### Filesystem/Git-dependent (need artifact adapters)
+### Filesystem/Git/command dependent (need adapters)
 
 | Existing | Local assumption | Adapter needed |
 | --- | --- | --- |
-| `server/codegraph/build.ts` (`git`, `dirtyPaths`, `statSync`, `readText`, `realpathSync`, cache on disk) | Live checkout, git CLI, local cache files. | `RevisionSource` adapter providing manifest entries + file bytes + revision metadata; cache keyed by `revision_digest`. |
-| `server/codegraph/index.ts` (`locations`, worker) | Local grammar/runtime files and worker. | Same worker can run if fed artifact content; runtime/grammar packaging unchanged. |
-| `server/code.ts` (`codeMap`, `gitStatus`, `diffStat`) | `git ls-files/status/diff`, local reads. | Build from manifest + file artifacts; status/diff from `git.context.v1`. |
-| `server/infra.ts` (`files()`, `dockerMetrics`) | Walk/read local repo, run Docker CLI. | Config artifacts only; Docker metrics remain local-only/unavailable in hosted view. |
-| `server/gitstate.ts` (`git`, `commitDetail`, `lastFetch`) | Git CLI over checkout. | Read from `git.context.v1`/commit artifacts; no live git on hosted server. |
-| `server/ingest.ts` (`git()`, repo root/transcript discovery) | Local git/transcript paths. | Not used for source artifact publication; keep capture boundary separate. |
+| `server/codegraph/build.ts` | git CLI, `statSync/readFileSync/realpathSync`, local cache dir. | manifest+content source adapter and digest-keyed cache. |
+| `server/code.ts` | git ls-files/status/diff and local reads. | manifest/file artifacts + git-context artifact. |
+| `server/infra.ts` `files()` / `dockerMetrics()` | local walk/read, Docker CLI. | `detectInfra` already accepts list/read for config facts; docker metrics remain local runtime only. |
+| `server/gitstate.ts` git/commit reads | local git CLI + filesystem. | bounded git-context artifact reader. |
+| `server/ingest.ts` | local repo/transcript paths. | out of scope for source artifact publication. |
 
-## 9) Small synthetic measurement (feasible)
+No generic abstraction is required before Slice A.
 
-Temporary local repo generated from synthetic text only (no private project copy),
-measured 2026-12-07 on this Linux container with Node 22 using existing
-`buildCodeGraph` and repo WASM grammars:
+## 6) Synthetic measurement (supporting-agent observation, rerunnable)
 
-- Fixture: 80 TS modules + 1 route + 1 query + 1 SQL schema + 1 dirty tracked edit +
-  1 untracked TS file, plus excluded `node_modules/pkg/index.ts`, an outside-root
-  symlink, and a `.env` file.
-- Result: 84 files, 82 symbols, 161 edges, 2 tables, 0 routes detected, truncated=false.
-- Serialized graph JSON: 35,672 bytes.
-- Timing: first build 188 ms (`parsed=83,cached=0,skipped=1`); second build 58 ms.
-- Boundary observations: `node_modules` excluded, outside symlink not included, `.env`
-  not included by codegraph scan (extension not selected) — confirms need for explicit
-  sensitive-path exclusion in source-manifest policy, not reliance on graph file filters.
+Status: **supporting-agent observation** from 2026-12-07 in this Linux container;
+not independently rerun by primary reviewer in this turn. Tiny codegraph scan
+behavior does **not** prove future source-artifact exclusion/redaction safety.
 
-This is a tiny synthetic bound, not a real-repo performance claim. It supports that
-manifest/graph facts for a small revision are compact and that cache/revision identity
-must distinguish dirty/untracked state.
+Environment observed:
+- Node: `v22.22.3` (`node -v`)
+- Repo: `/tmp/opencode/quoli-hosted-sessions` (this checkout)
+- Grammar/runtime packages: `node_modules/.pnpm/web-tree-sitter@0.27.1/node_modules/web-tree-sitter/web-tree-sitter.wasm`, `node_modules/.pnpm/@vscode+tree-sitter-wasm@0.3.1/node_modules/@vscode/tree-sitter-wasm/wasm/`
 
-## 10) Proposed M-sized implementation slices
+Rerun command (regenerates temp fixtures; no private project copy):
 
-### Slice A (first, smallest durable artifact read/write) — "Project context manifest publish/read"
+```bash
+cd /tmp/opencode/quoli-hosted-sessions
+node --import tsx - <<'TS'
+import {mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os'; import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {buildCodeGraph} from './server/codegraph/build.ts';
+const root = mkdtempSync(join(tmpdir(),'quoli-cg-'));
+const outside = mkdtempSync(join(tmpdir(),'quoli-out-'));
+const cacheDir = mkdtempSync(join(tmpdir(),'quoli-cg-cache-'));
+try {
+  const run=(a:string[])=>execFileSync('git',a,{cwd:root,stdio:'ignore'});
+  run(['init']); run(['config','user.email','t@example.test']); run(['config','user.name','T']);
+  mkdirSync(join(root,'src/api'),{recursive:true}); mkdirSync(join(root,'src/db'),{recursive:true});
+  mkdirSync(join(root,'node_modules/pkg'),{recursive:true});
+  writeFileSync(join(root,'node_modules/pkg/index.ts'),'export const secret = 1;\n');
+  writeFileSync(join(root,'.env'),'SECRET=abc\n');
+  writeFileSync(join(root,'src/db/schema.sql'),`CREATE TABLE users(id integer primary key, email text not null);
+CREATE TABLE posts(id integer primary key, user_id integer references users(id), title text);\n`);
+  for(let i=0;i<80;i++){ const imp=i>0?`import { fn${i-1} } from "./m${i-1}.ts";\n`:''; const call=i>0?`  return fn${i-1}();\n`:'  return 1;\n';
+    writeFileSync(join(root,`src/api/m${i}.ts`),`${imp}export function fn${i}(){\n${call}}\n`); }
+  writeFileSync(join(root,'src/api/route.ts'),`import { fn79 } from "./m79.ts";\nexport async function handler(req: Request){ const id=req.url; await fetch('/api/users/' + id); return fn79(); }\n`);
+  writeFileSync(join(root,'src/db/query.ts'),`export async function load(db:any){ return db.query("select * from users where id = $1"); }\n`);
+  writeFileSync(join(outside,'secret.ts'),'export const leaked = "x";\n');
+  try{ symlinkSync(join(outside,'secret.ts'), join(root,'src/api/leak.ts')); }catch{}
+  run(['add','.']); run(['commit','-m','init']);
+  writeFileSync(join(root,'src/api/m0.ts'),`export function fn0(){ return 2; }\n`);
+  writeFileSync(join(root,'src/api/untracked.ts'),`export const x = 1;\n`);
+  const grammarDir = join(process.cwd(),'node_modules/.pnpm/@vscode+tree-sitter-wasm@0.3.1/node_modules/@vscode/tree-sitter-wasm/wasm');
+  const runtimeWasm = join(process.cwd(),'node_modules/.pnpm/web-tree-sitter@0.27.1/node_modules/web-tree-sitter/web-tree-sitter.wasm');
+  const t0=Date.now(); const graph=await buildCodeGraph({root,projectId:'p1',cacheDir,grammarDir,runtimeWasm}); const ms=Date.now()-t0;
+  const t1=Date.now(); const graph2=await buildCodeGraph({root,projectId:'p1',cacheDir,grammarDir,runtimeWasm}); const ms2=Date.now()-t1;
+  console.log(JSON.stringify({ms,ms2,bytes:Buffer.byteLength(JSON.stringify(graph)),files:graph.files.length,symbols:graph.symbols.length,edges:graph.edges.length,tables:graph.tables.length,truncated:graph.truncated,stats:graph.stats,hasNodeModules:graph.files.some((f:any)=>f.path.includes('node_modules')),hasSymlinkLeak:graph.files.some((f:any)=>f.path.includes('leak')),hasEnv:graph.files.some((f:any)=>f.path.endsWith('.env'))}));
+} finally { rmSync(root,{recursive:true,force:true}); rmSync(outside,{recursive:true,force:true}); rmSync(cacheDir,{recursive:true,force:true}); }
+TS
+```
 
-User value: a connected project can durably publish one admitted source manifest for a
-selected checkout revision and read it back by owner auth; no hosted lens behavior yet.
+Observed output (supporting agent):
 
-Owned files (exact):
-- `supabase/migrations/<ts>_project_context_manifest.sql`
-- `supabase/tests/project_context_manifest.test.sql`
-- `scripts/test-project-context-manifest.sh`
-- `docs/project-context-contract.md` (update delivered behavior/limits)
+```json
+{"ms":188,"ms2":58,"bytes":35672,"files":84,"symbols":82,"edges":161,"tables":2,"truncated":false,"stats":{"files":84,"symbols":82,"imports":80,"calls":80,"possibleCalls":0,"parsed":83,"cached":0,"skipped":1,"ms":187},"hasNodeModules":false,"hasSymlinkLeak":false,"hasEnv":false}
+```
 
-RPC contracts (proposed):
-- `project_context_publish_manifest(p_project_id uuid, p_source_id uuid, p_credential text, p_manifest jsonb)`
-  - auth: source credential (same as ingest) for write; project/source bound.
-  - validates schema/policy, revision digest, bounds, path safety, omission metadata.
-  - idempotent on same `(project_id,source_id,revision_digest)`.
-  - returns `{schema_version:1,project_id,source_id,revision_id,revision_digest,status:"ready"|"duplicate"}`.
-- `project_context_read_manifest(p_project_id uuid, p_revision_id uuid default null)`
-  - auth: owner (`auth.uid()`), no source credential.
-  - returns latest ready or specific revision manifest metadata (no raw file bytes yet).
+Interpretation (bounded): small graph facts are compact; dirty/untracked revision state
+must be modeled. The `.env` absence here only shows current codegraph extension
+filtering, not a safe source-artifact exclusion policy.
 
-Dependencies: #138, #152 contract conventions.
-Non-goals: object storage upload, file bytes, graph facts, UI, git diff artifacts.
-Acceptance/tests: pgTAP for owner isolation, credential auth, bad paths/symlink/outside-root
-markers rejected as admitted content, idempotent replay, conflict on same digest with
-different manifest, ready-only reads, revoked source cannot publish.
-Privacy: no secrets/paths outside root admitted; manifest stores omission reasons, not
-excluded file contents.
+## 7) Bounded implementation slices (proposed)
 
-### Slice B — "Bounded source file artifact admission"
+### Slice A — Manifest metadata publish/read (first)
+User value: owner can read a bounded admitted-manifest inventory for a connected
+source revision; source can publish idempotently.
+Owned files: `supabase/migrations/<ts>_project_context_manifest.sql`,
+`supabase/tests/project_context_manifest.test.sql`,
+`scripts/test-project-context-manifest.sh`,
+`docs/project-context-contract.md` (update delivered behavior).
+Contract: A.3 RPCs exactly.
+Non-goals: bytes, storage objects, UI, graph, git context.
+Acceptance: pgTAP for auth isolation, revoke blocks publish, idempotent replay,
+counter/sort/path validation, sensitive omission has no hash/content, latest by
+received_at/client_sequence, explicit source required.
 
-User value: admitted redacted source/config files for a ready manifest revision can be
-uploaded and read back consistently for hosted analysis.
+### Slice B — Trusted redacted text admission runtime
+User value: small admitted text files for a manifest revision can be stored and
+read back with server-verified redaction/size/hash before durable admission.
+Owned files: `supabase/migrations/<ts>_project_context_files.sql`,
+`supabase/tests/project_context_files.test.sql`,
+`scripts/test-project-context-files.sh`,
+`supabase/functions/project-context-admit/index.ts` (or equivalent trusted runtime),
+`server/project-context-admit.ts` (client caller), `tests/project-context-admit.test.ts`,
+`docs/project-context.md`.
+Contract: trusted runtime endpoint accepts bounded JSON `{project_id,source_id,credential,revision_id,revision_digest,path,content_text,client_content_sha256}`; server validates credential/revocation/path membership in manifest, size <=512KiB, UTF-8 text, applies `redact()` server-side, computes stored hash, stores bytes/metadata atomically, returns `{status:"admitted"|"duplicate",stored_sha256,...}`. No signed client upload URLs. No client "verified" flag.
+Dependency: Slice A. Non-goals: UI, graph, binaries, git commits, background daemon.
 
-Owned files:
-- `supabase/migrations/<ts>_project_context_objects.sql`
-- `supabase/tests/project_context_objects.test.sql`
-- `scripts/test-project-context-objects.sh`
-- `server/project-context.ts` (client-side packer/uploader; bounded)
-- `server/project-context-cli.ts` (explicit `project context publish <repo>` command)
-- `tests/project-context.test.ts`
-- `docs/project-context.md`
+### Slice C — Artifact-backed codegraph read (no UI)
+User value: server can produce codegraph facts from admitted manifest+file records for
+an explicit revision, proving hosted read path without local checkout.
+Owned files: `server/codegraph/artifact-source.ts`,
+`server/codegraph/build.ts` (adapter input), `server/codegraph/index.ts`,
+`tests/codegraph-artifact.test.ts`, `docs/code-journey.md`.
+Contract: input is explicit `(project_id,source_id,revision_id)` plus admitted file
+contents from DB/storage; output is existing `CodeGraph` shape with
+`truncated/coverage` set from manifest omissions. No Docker/Git CLI/filesystem reads.
+Dependency: Slices A+B. Non-goals: web UI, Infra/Git lens parity, live metrics.
 
-Contracts:
-- `project_context_begin_upload(p_project_id uuid, p_source_id uuid, p_credential text, p_revision_digest text, p_objects jsonb)`
-  - returns signed upload refs for missing objects only.
-- `project_context_publish_revision(p_project_id uuid, p_source_id uuid, p_credential text, p_revision jsonb)`
-  - verifies objects exist, manifest/object refs match digest/bounds, atomically marks ready.
-- `project_context_read_file(p_project_id uuid, p_revision_id uuid, p_path text)` (owner-only)
-  - returns admitted redacted text or explicit omission/not-admitted status.
+## 8) Boundaries / remaining parity
 
-Dependencies: Slice A.
-Non-goals: codegraph/infra facts, UI lenses, background daemon, automatic full-repo scan.
-Acceptance/tests: synthetic repo fixture upload; dirty/untracked/delete/rename represented;
-outside-root/symlink/sensitive paths excluded; redaction before upload; replay safe;
-partial-manifest publish allowed with explicit omissions; revoked source blocked.
-Privacy: private bucket, scoped refs, no public URLs, no credential in logs.
-
-### Slice C — "Code graph facts from admitted artifacts"
-
-User value: hosted Code lens can load a bounded graph for an admitted ready revision
-without local filesystem access.
-
-Owned files:
-- `server/codegraph/artifact-source.ts` (adapter implementing manifest+content reads)
-- `server/codegraph/build.ts` (accept source adapter / revision digest cache key)
-- `server/codegraph/index.ts` / `worker.ts` (wire adapter mode)
-- `server/routes/project-codegraph.ts` or existing route wiring (owner-auth, revision id)
-- `web/src/api.ts` + `web/src/lenses/code/*` (read hosted artifact graph when in hosted mode)
-- `tests/codegraph-artifact.test.ts`
-- `docs/code-journey.md` (limits/provenance update)
-
-Dependencies: Slices A+B.
-Non-goals: Infra live metrics, Git PR/CI, real-time reindex daemon, SQL execution.
-Acceptance/tests: same synthetic fixture graph produced from artifacts equals local
-fixture graph for admitted files; omitted files produce partial coverage, not empty
-success; revision id stable; no local path reads in hosted mode.
-Privacy: graph facts derived only from admitted redacted artifacts.
-
-## Boundaries / remaining parity
-
-- This contract does **not** make hosted Code/Routes/Database/Infra complete. It defines
-  how source/context becomes durable input.
+- Hosted Code/Routes/Database/Infra lenses remain incomplete until artifact-backed
+  read APIs and UI are delivered against admitted revisions.
 - Docker/runtime metrics remain local-only until an explicit runtime-ingest contract exists.
-- Git lens needs `git.context.v1` artifacts (branch/commit/diff snapshots) before hosted parity.
-- Search/index freshness, large-repo chunking, binary/generated asset policy, and deletion GC
-  need follow-up issues after Slice A proves the storage contract.
+- Git lens needs a separate bounded git-context artifact contract.
+- Deletion/GC, large-repo chunking, binary policy, and storage runtime choice remain
+  unsolved decisions.
