@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateRepo } from "./connect.ts";
+import { TARGETS, validateRepo } from "./connect.ts";
 import { home } from "./db.ts";
 
 export interface ProjectCapturePolicy {
@@ -34,23 +35,9 @@ export interface ProjectSetupDoctor {
 const here = dirname(fileURLToPath(import.meta.url));
 export const projectHookScript = join(here, "project-hook.mjs");
 const SETTINGS = join(".claude", "settings.local.json");
-const MARK = "project-hook.mjs";
-const EVENTS = [
-  "SessionStart",
-  "UserPromptSubmit",
-  "PreToolUse",
-  "PostToolUse",
-  "PostToolUseFailure",
-  "SubagentStart",
-  "SubagentStop",
-  "Stop",
-  "SessionEnd",
-  "InstructionsLoaded",
-  "PreCompact",
-  "PostCompact",
-  "UserPromptExpansion",
-  "PostModelSwitch",
-];
+// Precise ownership marker (unreleased v1). Unrelated commands must not match.
+export const PROJECT_HOOK_MARK = "--quoli-project-capture-v1";
+const EVENTS = TARGETS["claude-code"].events;
 
 export const projectPolicyFile = (root: string) =>
   join(home(), "project-capture", `${createHash("sha256").update(root).digest("hex")}.json`);
@@ -106,6 +93,10 @@ export function loadProjectPolicy(root: string): ProjectCapturePolicy | null {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 function readSettings(file: string): { settings: Record<string, unknown>; existed: boolean } {
   if (!existsSync(file)) return { settings: {}, existed: false };
   let raw: string;
@@ -114,23 +105,94 @@ function readSettings(file: string): { settings: Record<string, unknown>; existe
   } catch (error) {
     throw new Error(`Cannot read ${file}: ${(error as Error).message}`);
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-      throw new Error("settings must be a JSON object");
-    return { settings: parsed as Record<string, unknown>, existed: true };
+    parsed = JSON.parse(raw);
   } catch (error) {
     throw new Error(
       `Malformed Claude settings (${file}); refusing to modify: ${(error as Error).message}`,
     );
   }
+  if (!isPlainObject(parsed))
+    throw new Error(
+      `Malformed Claude settings (${file}); refusing to modify: settings must be a JSON object`,
+    );
+  validateHooksShape(parsed.hooks, file);
+  return { settings: parsed, existed: true };
 }
 
-const isProjectHook = (group: { hooks?: { command?: string }[] }) =>
-  group.hooks?.some((h) => (h.command ?? "").includes(MARK)) ?? false;
+function validateHooksShape(hooks: unknown, file: string) {
+  if (hooks === undefined) return;
+  if (!isPlainObject(hooks))
+    throw new Error(
+      `Malformed Claude settings (${file}); refusing to modify: hooks must be an object`,
+    );
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups))
+      throw new Error(
+        `Malformed Claude settings (${file}); refusing to modify: hooks.${event} must be an array`,
+      );
+    for (const group of groups) {
+      if (!isPlainObject(group))
+        throw new Error(
+          `Malformed Claude settings (${file}); refusing to modify: hook group must be an object`,
+        );
+      if (group.hooks !== undefined) {
+        if (!Array.isArray(group.hooks))
+          throw new Error(
+            `Malformed Claude settings (${file}); refusing to modify: group.hooks must be an array`,
+          );
+        for (const hook of group.hooks) {
+          if (!isPlainObject(hook))
+            throw new Error(
+              `Malformed Claude settings (${file}); refusing to modify: hook entry must be an object`,
+            );
+        }
+      }
+    }
+  }
+}
+
+type HookEntry = Record<string, unknown> & { command?: string };
+type HookGroup = Record<string, unknown> & { hooks?: HookEntry[] };
+
+function isOwnedHook(hook: unknown): boolean {
+  return (
+    isPlainObject(hook) &&
+    typeof hook.command === "string" &&
+    hook.command.includes(PROJECT_HOOK_MARK)
+  );
+}
+
+function stripOwnedHooks(groups: unknown[]): HookGroup[] {
+  const out: HookGroup[] = [];
+  for (const group of groups) {
+    if (!isPlainObject(group)) continue; // validated earlier; defensive
+    if (!Array.isArray(group.hooks)) {
+      out.push(group as HookGroup);
+      continue;
+    }
+    const kept = (group.hooks as unknown[]).filter((h) => !isOwnedHook(h));
+    if (kept.length === 0) continue;
+    out.push({ ...(group as HookGroup), hooks: kept as HookEntry[] });
+  }
+  return out;
+}
+
+function shQuote(s: string): string {
+  if (s.includes("\0") || s.includes("\r") || s.includes("\n")) throw new Error("Unsafe path");
+  if (process.platform === "win32") {
+    if (/["%!`]/.test(s))
+      throw new Error(
+        "Path contains characters that cannot be safely quoted for Windows shell hooks",
+      );
+    return `"${s}"`;
+  }
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
 
 function commandForProject(policyFile: string) {
-  return `"${process.execPath}" "${projectHookScript}" "${policyFile}"`;
+  return `${shQuote(process.execPath)} ${shQuote(projectHookScript)} ${PROJECT_HOOK_MARK} ${shQuote(policyFile)}`;
 }
 
 function buildSettings(
@@ -139,21 +201,21 @@ function buildSettings(
   remove: boolean,
 ): Record<string, unknown> {
   const settings = { ...existing };
-  const hooks: Record<string, unknown> = { ...((settings.hooks as Record<string, unknown>) ?? {}) };
+  const hooks: Record<string, unknown> = isPlainObject(settings.hooks)
+    ? { ...(settings.hooks as Record<string, unknown>) }
+    : {};
   const handler = { type: "command", command: commandForProject(policyFile) };
   for (const event of EVENTS) {
-    const groups = Array.isArray(hooks[event])
-      ? (hooks[event] as { hooks?: { command?: string }[] }[])
-      : [];
-    const kept = groups.filter((g) => !isProjectHook(g));
+    const groups = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
+    const kept = stripOwnedHooks(groups);
     const next = remove ? kept : [...kept, { hooks: [handler] }];
     if (next.length === 0) delete hooks[event];
     else hooks[event] = next;
   }
-  // Remove our hook from any non-standard events (stale/hand-edited config).
+  // Remove owned hooks from any non-standard events (stale/hand-edited config).
   for (const [event, groups] of Object.entries(hooks)) {
     if (EVENTS.includes(event) || !Array.isArray(groups)) continue;
-    const kept = (groups as { hooks?: { command?: string }[] }[]).filter((g) => !isProjectHook(g));
+    const kept = stripOwnedHooks(groups as unknown[]);
     if (kept.length === 0) delete hooks[event];
     else hooks[event] = kept;
   }
@@ -162,11 +224,45 @@ function buildSettings(
   return settings;
 }
 
+function assertSafeSettingsPath(root: string) {
+  // Refuse to create/replace files through a .claude dir symlinked outside the repo.
+  const claudeDir = join(root, ".claude");
+  let cur = claudeDir;
+  while (true) {
+    try {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        const target = realpathSync.native(cur);
+        const r = realpathSync.native(root);
+        if (!(target === r || target.startsWith(r.endsWith("/") ? r : `${r}/`)))
+          throw new Error(
+            `Refusing to write Claude settings through symlink outside checkout: ${cur}`,
+          );
+      }
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        const parent = dirname(cur);
+        if (parent === cur) return;
+        cur = parent;
+        continue;
+      }
+      if (error instanceof Error && error.message.startsWith("Refusing to write")) throw error;
+      return; // unreadable; write will fail later with a normal error
+    }
+  }
+}
+
 function atomicWriteJson(file: string, value: unknown, mode = 0o600) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode });
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode });
+    renameSync(tmp, file);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 function writeSettingsFile(file: string, settings: Record<string, unknown>) {
@@ -176,8 +272,13 @@ function writeSettingsFile(file: string, settings: Record<string, unknown>) {
   }
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
+    renameSync(tmp, file);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 function uninstallSettings(file: string): { changed: boolean } {
@@ -199,6 +300,7 @@ export function installProjectCapture(
   const policy: ProjectCapturePolicy = { version: 1, root, port };
   const pFile = projectPolicyFile(root);
   const sFile = join(root, SETTINGS);
+  assertSafeSettingsPath(root);
 
   // Reject malformed settings before any mutation.
   const { settings } = readSettings(sFile);
@@ -224,6 +326,7 @@ export function removeProjectCapture(rootInput: string): { root: string; removed
   const root = assertProjectRoot(rootInput);
   const pFile = projectPolicyFile(root);
   const sFile = join(root, SETTINGS);
+  assertSafeSettingsPath(root);
   const { changed } = uninstallSettings(sFile);
   const hadPolicy = existsSync(pFile);
   if (hadPolicy) rmSync(pFile, { force: true });
@@ -250,29 +353,37 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
 
   try {
     const { settings } = readSettings(sFile);
-    const hooks = (settings.hooks as Record<string, unknown>) ?? {};
-    const commands: string[] = [];
-    for (const groups of Object.values(hooks)) {
-      if (!Array.isArray(groups)) continue;
-      for (const g of groups as { hooks?: { command?: string }[] }[]) {
-        if (!isProjectHook(g)) continue;
-        for (const h of g.hooks ?? []) if (h.command) commands.push(h.command);
+    const hooks = isPlainObject(settings.hooks) ? (settings.hooks as Record<string, unknown>) : {};
+    const commandsByEvent = new Map<string, string[]>();
+    for (const event of EVENTS) {
+      const groups = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
+      const cmds: string[] = [];
+      for (const g of groups) {
+        if (!isPlainObject(g) || !Array.isArray(g.hooks)) continue;
+        for (const h of g.hooks as unknown[]) {
+          if (isOwnedHook(h)) cmds.push(String((h as HookEntry).command));
+        }
       }
+      commandsByEvent.set(event, cmds);
     }
-    if (commands.length > 0) {
+    const all = [...commandsByEvent.values()].flat();
+    if (all.length > 0) {
       installed = true;
-      hookCommand = commands[0] ?? null;
+      hookCommand = all[0] ?? null;
       const expected = policy ? commandForProject(pFile) : null;
-      if (expected && commands.some((c) => c !== expected))
+      if (expected && all.some((c) => c !== expected))
         errors.push("installed hook command does not match the policy");
       if (!policy) errors.push("hook is installed but policy file is missing or invalid");
-      if (commands.length !== EVENTS.length)
-        errors.push("hook is not installed on every expected Claude event");
+      for (const event of EVENTS) {
+        const n = commandsByEvent.get(event)?.length ?? 0;
+        if (n !== 1) errors.push(`hook coverage is wrong for ${event} (${n} installed)`);
+      }
+      if (!existsSync(projectHookScript)) errors.push("project hook script is missing");
     } else if (policy) {
       errors.push("policy file exists but Claude hook is not installed");
     }
   } catch (error) {
-    errors.push((error as Error).message);
+    errors.push(error instanceof Error ? error.message : "Could not read Claude settings");
   }
 
   return {
@@ -292,23 +403,31 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
 
 export async function projectSetupCli(args: string[]): Promise<number> {
   const sub = args[0];
-  const remove = args.includes("--remove");
-  const pathArg = args.find(
-    (a) => a !== "setup" && a !== "doctor" && a !== "remove" && a !== "--remove",
-  );
-  if ((sub !== "setup" && sub !== "doctor" && sub !== "remove") || !pathArg) {
+  const unknown = args.filter((a) => a.startsWith("-") && a !== "--remove");
+  const positionals = args.filter((a) => !a.startsWith("-"));
+  const pathArg = positionals[1];
+  const extra = positionals.slice(2);
+  if (
+    (sub !== "setup" && sub !== "doctor" && sub !== "remove") ||
+    unknown.length > 0 ||
+    extra.length > 0 ||
+    !pathArg ||
+    (sub !== "setup" && args.includes("--remove"))
+  ) {
     console.error("Usage: quoli project setup <path-to-repo> [--remove]");
     console.error("       quoli project doctor <path-to-repo>");
     console.error("       quoli project remove <path-to-repo>");
     return 1;
   }
+  const remove = sub === "remove" || args.includes("--remove");
   try {
     const root = assertProjectRoot(resolve(pathArg));
     if (sub === "doctor") {
-      console.log(JSON.stringify(doctorProjectCapture(root), null, 2));
-      return 0;
+      const doc = doctorProjectCapture(root);
+      console.log(JSON.stringify(doc, null, 2));
+      return doc.installed && doc.errors.length === 0 ? 0 : 1;
     }
-    if (sub === "remove" || remove) {
+    if (remove) {
       const out = removeProjectCapture(root);
       console.log(
         out.removed

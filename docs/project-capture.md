@@ -12,8 +12,9 @@ It is not a claim that hosted capture, cloud delivery, or real-user capture work
   not edited here).
 - `server/project-hook.mjs` is a standalone Claude Code hook script. It reads a
   per-project policy file, fails closed, then forwards a redacted + sealed event to the
-  local Quoli ingest endpoint (`/ingest?agent=claude-code`). It never spools and never
-  uploads anywhere else.
+  local Quoli ingest endpoint (`/ingest?agent=claude-code`). It redacts common secret
+  patterns before sealing (same contract as `server/redact.ts`), bounds stdin to 2MB,
+  uses `redirect: "error"`, and never spools or uploads anywhere else.
 
 ## Install shape
 
@@ -22,10 +23,14 @@ It is not a claim that hosted capture, cloud delivery, or real-user capture work
   private policy file under `QUOLI_HOME/project-capture/<sha256(root)>.json`.
 - No machine-wide hooks, no auto-login items, no scan-all fallback, no cloud uploads.
 - Existing global/local Quoli hook entries and other Claude hooks/settings are preserved.
-- Malformed Claude settings are rejected before mutation; if settings write fails after
-  policy write, the policy is rolled back.
-- Install is idempotent (one project-hook entry per Claude event). Remove deletes only
-  Quoli project-hook entries and the policy file.
+- Malformed Claude settings (including malformed hooks shapes) are rejected before
+  mutation; if settings write fails after policy write, the policy is rolled back and temp
+  files are cleaned. A `.claude` path symlinked outside the selected checkout is rejected
+  before writing settings.
+- Install is idempotent (one owned project-hook entry per Claude event). Remove strips
+  only owned hook entries (preserving group metadata and unrelated hooks) and removes the
+  policy file. Ownership uses a precise marker (`--quoli-project-capture-v1`), not a
+  substring match.
 
 ## Fail-closed rules (hook)
 
@@ -37,7 +42,8 @@ The hook exits 0 before sending/queuing when:
 - cwd realpath is outside the enrolled root;
 - the git checkout containing cwd is not the exact enrolled root (rejects nested
   independent repos and separately enrolled worktrees);
-- local Quoli token is missing.
+- local Quoli token is missing (token location is bound to the installation's policy
+  directory, not runtime `QUOLI_HOME`).
 
 A legitimate subdirectory and a symlink alias of the same checkout are accepted.
 
@@ -76,7 +82,11 @@ paths, hook command, configuration errors, and `eventEvidence`. Evidence is expl
 - No real Claude Code runtime was exercised; contract was checked against official docs
   (hooks) but live Claude hook delivery is unverified here.
 - No cloud delivery, no grant exchange, no ingest persistence beyond the local sealed
-  transport contract.
+  transport contract. No disk spool in this increment; offline loss is possible when Quoli
+  is not running (#140 supplies durability later).
+- Redaction is best-effort secret-pattern masking before seal; it is not a proof that no
+  sensitive data remains.
 - Separate worktrees require explicit setup per checkout (by design).
-- Windows permission semantics for policy/settings files are not validated here.
+- Windows shell quoting is rejected for unsafe path characters; Windows permission semantics
+  are not validated here.
 - The hook uses `git` on PATH; missing/broken git fails closed.

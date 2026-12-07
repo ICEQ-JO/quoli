@@ -17,10 +17,13 @@ import { test } from "node:test";
 import {
   doctorProjectCapture,
   installProjectCapture,
+  PROJECT_HOOK_MARK,
   projectHookScript,
   projectPolicyFile,
+  projectSetupCli,
   removeProjectCapture,
 } from "../server/project-setup.ts";
+import { unseal } from "../server/token.ts";
 
 function mk(prefix: string) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -286,6 +289,321 @@ test("doctor reports config errors and setup rejects malformed settings before m
     writeFileSync(projectPolicyFile(root), "{broken");
     const doc2 = doctorProjectCapture(root);
     assert.ok(doc2.errors.some((e) => e.includes("policy")));
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("install/remove preserves mixed groups and rejects marker-like unrelated commands", async () => {
+  const homeDir = mk("quoli-home-");
+  const root = initRepo("quoli-proj-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    const settings = {
+      hooks: {
+        Stop: [
+          {
+            matcher: "keep-group",
+            hooks: [
+              { type: "command", command: "echo keep-me" },
+              { type: "command", command: "echo project-hook.mjs" },
+              { type: "http", url: "http://127.0.0.1:9" },
+            ],
+          },
+        ],
+        PreToolUse: [
+          { hooks: [{ type: "command", command: "echo unrelated-marker-like project-hook.mjs" }] },
+        ],
+      },
+    };
+    writeFileSync(join(root, ".claude", "settings.local.json"), JSON.stringify(settings, null, 2));
+    installProjectCapture(root);
+    const after = JSON.parse(readFileSync(join(root, ".claude", "settings.local.json"), "utf8"));
+    const stop = after.hooks.Stop as any[];
+    const mixed = stop.find((g: any) => g.matcher === "keep-group");
+    assert.equal(mixed.matcher, "keep-group");
+    assert.ok(mixed.hooks.some((h: any) => h.command === "echo keep-me"));
+    assert.ok(mixed.hooks.some((h: any) => h.command === "echo project-hook.mjs"));
+    assert.ok(mixed.hooks.some((h: any) => h.type === "http"));
+    // owned hook added (separate group) and not confused with substring match
+    assert.ok(
+      stop.some((g: any) =>
+        g.hooks?.some(
+          (h: any) => typeof h.command === "string" && h.command.includes(PROJECT_HOOK_MARK),
+        ),
+      ),
+    );
+
+    // unrelated event hook without marker survives
+    const pre = after.hooks.PreToolUse as any[];
+    assert.ok(
+      pre.some((g: any) =>
+        g.hooks.some((h: any) => h.command === "echo unrelated-marker-like project-hook.mjs"),
+      ),
+    );
+
+    removeProjectCapture(root);
+    const removed = JSON.parse(readFileSync(join(root, ".claude", "settings.local.json"), "utf8"));
+    const stop2 = removed.hooks.Stop as any[];
+    const mixed2 = stop2.find((g: any) => g.matcher === "keep-group");
+    assert.ok(mixed2.hooks.some((h: any) => h.command === "echo keep-me"));
+    assert.ok(mixed2.hooks.some((h: any) => h.command === "echo project-hook.mjs"));
+    assert.ok(mixed2.hooks.some((h: any) => h.type === "http"));
+    assert.ok(
+      !stop2.some((g: any) =>
+        g.hooks?.some(
+          (h: any) => typeof h.command === "string" && h.command.includes(PROJECT_HOOK_MARK),
+        ),
+      ),
+    );
+    const pre2 = removed.hooks.PreToolUse as any[];
+    assert.ok(
+      pre2.some((g: any) =>
+        g.hooks.some((h: any) => h.command === "echo unrelated-marker-like project-hook.mjs"),
+      ),
+    );
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hook redacts secrets before seal and leaves ordinary fields intact", async () => {
+  const homeDir = mk("quoli-home-");
+  const root = initRepo("quoli-proj-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    await withSink(async (sink) => {
+      process.env.QUOLI_PORT = String(sink.port);
+      installProjectCapture(root);
+      const token = "a".repeat(40);
+      writeFileSync(join(homeDir, "token"), token + "\n");
+      const policyFile = projectPolicyFile(root);
+      const secret = "sk-abcdefghijklmnopqrstuvwxyz1234567890";
+      const ok = await runHook(
+        policyFile,
+        { cwd: root, hook_event_name: "PreToolUse", tool_input: { cmd: `curl -H ${secret}` } },
+        {},
+      );
+      assert.equal(ok.status, 0);
+      assert.equal(sink.bodies.length, 1);
+      const sealed = JSON.parse(sink.bodies[0]).sealed;
+      const opened = unseal(sealed, token);
+      assert.ok(opened);
+      const event = JSON.parse(opened as string);
+      assert.equal(event.tool_input.cmd.includes(secret), false);
+      assert.ok(event.tool_input.cmd.includes("[redacted]"));
+      assert.equal(event.hook_event_name, "PreToolUse");
+      assert.equal(event.cwd, root);
+    });
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    delete process.env.QUOLI_PORT;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects malformed hooks shapes and symlinked .claude dir without mutating external target", async () => {
+  const homeDir = mk("quoli-home-");
+  const root = initRepo("quoli-proj-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    const bads = [
+      { hooks: [] },
+      { hooks: "x" },
+      { hooks: { Stop: "nope" } },
+      { hooks: { Stop: [1] } },
+      { hooks: { Stop: [{ hooks: "nope" }] } },
+      { hooks: { Stop: [{ hooks: [1] }] } },
+    ];
+    for (const bad of bads) {
+      writeFileSync(join(root, ".claude", "settings.local.json"), JSON.stringify(bad));
+      assert.throws(() => installProjectCapture(root), /Malformed Claude settings/);
+      assert.equal(existsSync(projectPolicyFile(root)), false);
+      assert.deepEqual(
+        JSON.parse(readFileSync(join(root, ".claude", "settings.local.json"), "utf8")),
+        bad,
+      );
+    }
+
+    // symlinked .claude dir pointing outside checkout
+    const outside = mk("outside-");
+    const outsideSettings = join(outside, "settings.local.json");
+    writeFileSync(outsideSettings, JSON.stringify({ keep: true }, null, 2));
+    rmSync(join(root, ".claude"), { recursive: true, force: true });
+    symlinkSync(outside, join(root, ".claude"));
+    assert.throws(() => installProjectCapture(root), /symlink outside checkout/);
+    assert.deepEqual(JSON.parse(readFileSync(outsideSettings, "utf8")), { keep: true });
+    assert.equal(existsSync(projectPolicyFile(root)), false);
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("generated command is shell-safe and runs via shell with spaces/apostrophe/$() in path", async () => {
+  if (process.platform === "win32") return; // POSIX quoting path; Windows limitation documented
+  const canary = join(tmpdir(), `quoli-canary-${process.pid}-${Date.now()}`);
+  rmSync(canary, { force: true });
+  const homeDir = join(mk("quoli-home-"), "home with space'and$(touch " + canary + ")chars");
+  mkdirSync(homeDir, { recursive: true });
+  const root = initRepo("quoli proj spaces ");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    await withSink(async (sink) => {
+      process.env.QUOLI_PORT = String(sink.port);
+      installProjectCapture(root);
+      writeFileSync(join(homeDir, "token"), "a".repeat(40) + "\n");
+      const doc = doctorProjectCapture(root);
+      assert.ok(doc.hookCommand);
+      // invoke the ACTUAL generated command through a shell
+      const payload = JSON.stringify({ cwd: root, hook_event_name: "PreToolUse" });
+      const r = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
+        const child = spawn("sh", ["-lc", doc.hookCommand as string], {
+          env: { ...process.env, QUOLI_HOME: "/tmp/definitely-not-this-home" },
+          stdio: ["pipe", "ignore", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.on("data", (c) => (stderr += String(c)));
+        child.on("close", (status) => resolve({ status, stderr }));
+        child.stdin.end(payload);
+      });
+      assert.equal(r.status, 0);
+      assert.equal(existsSync(canary), false);
+      assert.equal(sink.bodies.length, 1);
+    });
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    delete process.env.QUOLI_PORT;
+    rmSync(canary, { force: true });
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hook uses installation token location, not runtime QUOLI_HOME; oversized stdin dropped", async () => {
+  const homeDir = mk("quoli-home-");
+  const otherHome = mk("quoli-other-home-");
+  const root = initRepo("quoli-proj-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    await withSink(async (sink) => {
+      process.env.QUOLI_PORT = String(sink.port);
+      installProjectCapture(root);
+      writeFileSync(join(homeDir, "token"), "a".repeat(40) + "\n");
+      writeFileSync(join(otherHome, "token"), "b".repeat(40) + "\n");
+      const policyFile = projectPolicyFile(root);
+
+      // runtime QUOLI_HOME points somewhere else: should still work (token bound to policy dir)
+      const ok = await runHook(
+        policyFile,
+        { cwd: root, hook_event_name: "PreToolUse" },
+        { QUOLI_HOME: otherHome },
+      );
+      assert.equal(ok.status, 0);
+      assert.equal(sink.bodies.length, 1);
+
+      // absent runtime QUOLI_HOME: still works
+      const ok2 = await new Promise<{ status: number | null }>((resolve) => {
+        const env = { ...process.env };
+        delete env.QUOLI_HOME;
+        const child = spawn(process.execPath, [projectHookScript, policyFile], {
+          env,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        child.on("close", (status) => resolve({ status }));
+        child.stdin.end(JSON.stringify({ cwd: root, hook_event_name: "PreToolUse" }));
+      });
+      assert.equal(ok2.status, 0);
+      assert.equal(sink.bodies.length, 2);
+
+      // oversized stdin is dropped before send
+      const big = await new Promise<{ status: number | null }>((resolve) => {
+        const child = spawn(process.execPath, [projectHookScript, policyFile], {
+          env: { ...process.env, QUOLI_HOME: otherHome },
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        child.on("close", (status) => resolve({ status }));
+        child.stdin.write('{"cwd":"' + root + '","pad":"');
+        child.stdin.write("x".repeat(2 * 1024 * 1024 + 100));
+        child.stdin.end('"}');
+      });
+      assert.equal(big.status, 0);
+      assert.equal(sink.bodies.length, 2);
+    });
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    delete process.env.QUOLI_PORT;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(otherHome, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor checks per-event coverage and CLI rejects bad args / non-healthy doctor", async () => {
+  const homeDir = mk("quoli-home-");
+  const root = initRepo("quoli-proj-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    // unknown arg rejected
+    assert.equal(await projectSetupCli(["setup", root, "--wat"]), 1);
+    // doctor not installed => non-zero but structured
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => logs.push(a.join(" "));
+    try {
+      const code = await projectSetupCli(["doctor", root]);
+      assert.equal(code, 1);
+      const doc = JSON.parse(logs[logs.length - 1]);
+      assert.equal(doc.installed, false);
+      assert.equal(doc.eventEvidence.spoolPresent, false);
+      assert.ok(String(doc.eventEvidence.note).includes("No event evidence"));
+    } finally {
+      console.log = orig;
+    }
+
+    installProjectCapture(root);
+    // break coverage: move two owned hooks to one event, remove another
+    const sFile = join(root, ".claude", "settings.local.json");
+    const settings = JSON.parse(readFileSync(sFile, "utf8"));
+    const stopHooks = settings.hooks.Stop;
+    const preHooks = settings.hooks.PreToolUse;
+    // duplicate Stop's owned hook into Stop and remove PreToolUse owned hook
+    settings.hooks.Stop = [
+      ...stopHooks,
+      ...stopHooks.filter((g: any) =>
+        g.hooks?.some((h: any) => String(h.command).includes(PROJECT_HOOK_MARK)),
+      ),
+    ];
+    settings.hooks.PreToolUse = (preHooks as any[])
+      .map((g: any) => ({
+        ...g,
+        hooks: (g.hooks ?? []).filter((h: any) => !String(h.command).includes(PROJECT_HOOK_MARK)),
+      }))
+      .filter((g: any) => g.hooks.length > 0);
+    writeFileSync(sFile, JSON.stringify(settings, null, 2));
+    const doc = doctorProjectCapture(root);
+    assert.ok(doc.errors.some((e) => e.includes("hook coverage is wrong for Stop")));
+    assert.ok(doc.errors.some((e) => e.includes("hook coverage is wrong for PreToolUse")));
   } finally {
     if (prevHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = prevHome;

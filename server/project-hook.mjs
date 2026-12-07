@@ -5,9 +5,17 @@
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
+const MAX_BODY = 2 * 1024 * 1024;
+const SECRETS = [
+  /sk-[A-Za-z0-9_-]{20,}/g,
+  /(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+];
+const redact = (t) => SECRETS.reduce((s, re) => s.replace(re, "[redacted]"), t);
 const seal = (text, token) => {
   const key = createHash("sha256").update(`quoli-seal:${token}`).digest();
   const iv = randomBytes(12);
@@ -26,13 +34,12 @@ const readToken = (file) => {
   }
 };
 
-const chunks = [];
-for await (const chunk of process.stdin) chunks.push(chunk);
-const body = Buffer.concat(chunks);
-
 try {
-  const policyFile = process.argv[2];
+  const args = process.argv.slice(2);
+  const markAt = args.indexOf("--quoli-project-capture-v1");
+  const policyFile = markAt >= 0 ? args[markAt + 1] : args[0];
   if (typeof policyFile !== "string" || !policyFile) process.exit(0);
+
   const policy = JSON.parse(readFileSync(policyFile, "utf8"));
   if (policy?.version !== 1 || typeof policy.root !== "string" || !isAbsolute(policy.root))
     process.exit(0);
@@ -42,6 +49,8 @@ try {
   // The enrolled root must still be a real git checkout top level.
   if (gitTop(root) !== root) process.exit(0);
 
+  const body = await readBounded(process.stdin, MAX_BODY);
+  if (body === null) process.exit(0);
   let event;
   try {
     event = JSON.parse(body.toString("utf8"));
@@ -56,21 +65,49 @@ try {
   // the same enrolled root.
   if (gitTop(realCwd) !== root) process.exit(0);
 
-  const quoliHome = process.env.QUOLI_HOME ?? join(homedir(), ".quoli");
+  // Bind token to the installation's policy location, not runtime QUOLI_HOME.
+  const quoliHome = dirname(dirname(policyFile));
   const token = readToken(join(quoliHome, "token"));
   if (!token) process.exit(0);
-  const res = await fetch(`http://127.0.0.1:${policy.port}/ingest?agent=claude-code`, {
+  await fetch(`http://127.0.0.1:${policy.port}/ingest?agent=claude-code`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: seal(body.toString("utf8"), token),
+    body: seal(redact(body.toString("utf8")), token),
     signal: AbortSignal.timeout(1500),
-  });
-  // Refused/failed: drop. This hook is project-scoped and must not spool globally.
-  void res;
+    redirect: "error",
+  }).catch(() => {});
 } catch {
   // fail closed
 }
 process.exit(0);
+
+function readBounded(stream, max) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      try {
+        stream.destroy();
+      } catch {}
+      resolve(value);
+    };
+    stream.on("data", (chunk) => {
+      if (done) return;
+      size += chunk.length;
+      if (size > max) {
+        finish(null);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on("end", () => finish(Buffer.concat(chunks)));
+    stream.on("error", () => finish(null));
+    stream.resume();
+  });
+}
 
 function real(p) {
   try {
