@@ -74,9 +74,11 @@ create function public.project_create(p_name text, p_consent text)
 returns table (project_id uuid, name text, consent text, created_at timestamptz)
 language plpgsql security definer set search_path = '' as $$
 declare
+  v_owner uuid := auth.uid();
   v_name text := btrim(coalesce(p_name, ''));
+  v_count integer;
 begin
-  if auth.uid() is null then
+  if v_owner is null then
     raise exception 'sign in first' using errcode = '28000';
   end if;
   if p_consent is distinct from 'full-project-v1' then
@@ -88,9 +90,16 @@ begin
   if v_name ~ '[[:cntrl:]]' then
     raise exception 'project name contains control characters' using errcode = '22023';
   end if;
+
+  perform pg_advisory_xact_lock(hashtext('quoli_project_owner'), hashtext(v_owner::text));
+  select count(*) into v_count from public.projects where owner_id = v_owner;
+  if v_count >= 20 then
+    raise exception 'too many projects for this account; delete one first' using errcode = '54000';
+  end if;
+
   return query
   insert into public.projects (owner_id, name, consent)
-  values (auth.uid(), v_name, p_consent)
+  values (v_owner, v_name, p_consent)
   returning public.projects.id, public.projects.name, public.projects.consent, public.projects.created_at;
 end;
 $$;
@@ -114,7 +123,8 @@ begin
   end if;
   select * into v_project
   from public.projects
-  where id = p_project_id and owner_id = v_owner;
+  where id = p_project_id and owner_id = v_owner
+  for update;
   if v_project.id is null then
     raise exception 'project not found' using errcode = 'P0002';
   end if;
@@ -123,7 +133,7 @@ begin
   end if;
 
   delete from public.project_setup_codes
-  where expires_at < now();
+  where project_id = p_project_id and expires_at < now();
 
   select count(*) into v_pending
   from public.project_setup_codes
@@ -159,14 +169,17 @@ create function public.project_setup_cancel(p_project_id uuid)
 returns integer language plpgsql security definer set search_path = '' as $$
 declare
   v_owner uuid := auth.uid();
+  v_project_id uuid;
   v_count integer;
 begin
   if v_owner is null then
     raise exception 'sign in first' using errcode = '28000';
   end if;
-  if not exists (
-    select 1 from public.projects where id = p_project_id and owner_id = v_owner
-  ) then
+  select id into v_project_id
+  from public.projects
+  where id = p_project_id and owner_id = v_owner
+  for update;
+  if v_project_id is null then
     raise exception 'project not found' using errcode = 'P0002';
   end if;
   delete from public.project_setup_codes
@@ -183,6 +196,7 @@ create function public.project_exchange(p_project_id uuid, p_code text, p_consen
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_code_hash text;
+  v_match record;
   v_code_row record;
   v_project_name text;
   v_credential text;
@@ -198,6 +212,29 @@ begin
 
   v_code_hash := encode(extensions.digest(p_code, 'sha256'), 'hex');
 
+  -- Verify a live matching code before taking a project lock, so anonymous callers
+  -- with wrong/guessed codes cannot lock unrelated projects.
+  select project_id, owner_id
+  into v_match
+  from public.project_setup_codes
+  where code_hash = v_code_hash
+    and project_id = p_project_id
+    and consent = p_consent
+    and expires_at >= now();
+  if v_match.project_id is null then
+    raise exception 'setup code is invalid, expired, or was already used' using errcode = 'P0002';
+  end if;
+
+  -- Serialize source admission/cap checks on the owning project row.
+  select p.name into v_project_name
+  from public.projects p
+  where p.id = v_match.project_id
+    and p.owner_id = v_match.owner_id
+  for update;
+  if v_project_name is null then
+    raise exception 'setup code is invalid, expired, or was already used' using errcode = 'P0002';
+  end if;
+
   delete from public.project_setup_codes
   where code_hash = v_code_hash
     and project_id = p_project_id
@@ -209,19 +246,19 @@ begin
     raise exception 'setup code is invalid, expired, or was already used' using errcode = 'P0002';
   end if;
 
-  select name into v_project_name
-  from public.projects
-  where id = v_code_row.project_id
-    and owner_id = v_code_row.owner_id;
-  if v_project_name is null then
-    raise exception 'setup code is invalid, expired, or was already used' using errcode = 'P0002';
-  end if;
-
   select count(*) into v_active_sources
   from public.project_sources
   where project_id = v_code_row.project_id and revoked_at is null;
   if v_active_sources >= 25 then
     raise exception 'too many connected sources for this project; revoke one first'
+      using errcode = '54000';
+  end if;
+
+  select count(*) into v_active_sources
+  from public.project_sources
+  where project_id = v_code_row.project_id;
+  if v_active_sources >= 100 then
+    raise exception 'too many source records for this project; contact support'
       using errcode = '54000';
   end if;
 
@@ -244,14 +281,17 @@ create function public.project_source_revoke(p_project_id uuid, p_source_id uuid
 returns boolean language plpgsql security definer set search_path = '' as $$
 declare
   v_owner uuid := auth.uid();
+  v_project_id uuid;
   v_revoked boolean;
 begin
   if v_owner is null then
     raise exception 'sign in first' using errcode = '28000';
   end if;
-  if not exists (
-    select 1 from public.projects where id = p_project_id and owner_id = v_owner
-  ) then
+  select id into v_project_id
+  from public.projects
+  where id = p_project_id and owner_id = v_owner
+  for update;
+  if v_project_id is null then
     raise exception 'project not found' using errcode = 'P0002';
   end if;
   update public.project_sources

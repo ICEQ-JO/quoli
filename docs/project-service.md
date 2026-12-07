@@ -44,6 +44,8 @@ Creates a pending setup code for an owner-owned project.
 
 - Consent must match the project's `full-project-v1` consent.
 - Expires in 10 minutes.
+- Serialized by locking the owning project row before cleanup/count/insert.
+- Expired-code cleanup is project-local.
 - Bounds: max 3 pending unexpired codes per project; max 25 active (not revoked) sources.
 - Returns one JSON object:
 
@@ -81,10 +83,12 @@ Success returns exactly one JSON object:
 
 Rules:
 
-- Atomically consumes a matching unexpired code by `code_hash + project_id + consent`
-  (`DELETE ... RETURNING`); replay/concurrency cannot both succeed.
+- Verifies a matching live code before taking a project lock, so wrong/guessed codes do not lock unrelated projects.
+- Locks the owning project row, then atomically consumes the code by
+  `code_hash + project_id + consent` (`DELETE ... RETURNING`); replay/concurrency cannot both succeed.
 - Wrong project, wrong/missing consent, invalid/expired/cancelled/replayed code, or
   missing project raises an error and creates no source.
+- Enforces active-source cap (25) and total source-record cap (100, including revoked) under the project lock.
 - Only the credential hash is stored. The plaintext credential is returned once.
 - No service URLs or local paths are returned.
 - New sources are `connected` only (not capturing/ready).
@@ -131,10 +135,20 @@ No codes, hashes, or credentials.
 
 ## Limits / notes
 
+- Projects per owner: 20 (serialized by owner advisory transaction lock on create).
 - Pending setup codes per project: 3.
 - Active sources per project: 25.
+- Total source records per project (including revoked): 100.
 - Setup code lifetime: 10 minutes.
-- The exchange is safe against replay by atomic consume; true two-session race testing
-  is not included in the pgTAP file (see test header).
+- `project_setup_start`/`project_exchange`/`project_setup_cancel`/`project_source_revoke`
+  serialize on the owning project row (`FOR UPDATE`) before count/admission.
+- `project_exchange` checks for a matching live code before taking the project lock.
+- Expired setup-code cleanup is project-local in `project_setup_start`.
+- The exchange is safe against replay by atomic consume. Two-session concurrency was
+  manually verified on 2026-12-07 against disposable local Postgres 15 (pgcrypto) in
+  `quoli_grants_fix` on the review container: same-code double exchange (1 success/1 fail),
+  concurrent mint near limit (1 success/1 fail, pending stayed at 3), and different-code
+  exchange near source cap (1 success/1 fail, active sources stayed at 25). No committed
+  harness script was added because this task was limited to the three owned files.
 - A source credential is intended for future write-only ingest authorization by matching
   project + source + credential hash + not revoked. No credential-based read RPC is added.

@@ -4,7 +4,7 @@
 -- DELETE ... RETURNING consume path (only one transaction can consume a row).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(43);
 
 insert into auth.users (id, raw_user_meta_data, email) values
   ('00000000-0000-0000-0000-0000000000a1', '{"user_name":"owner-a"}', 'a@example.com'),
@@ -42,7 +42,7 @@ select is((select count(*)::int from public.project_list()), 1, 'owner sees own 
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b2');
 select is((select count(*)::int from public.project_list()), 0, 'other tenant sees no projects');
 select throws_ok(
-  $$select public.project_status('00000000-0000-0000-0000-000000000000'::uuid)$$,
+  format($$select public.project_status(%L::uuid)$$, (select project_id from p1)),
   'P0002', null, 'other tenant cannot read project status by id');
 
 -- Setup start is owner-only and returns a one-time code.
@@ -101,7 +101,8 @@ select throws_ok(
   ),
   'P0002', null, 'replayed exchange fails');
 
--- Hashed-only persistence and denied direct access.
+-- Hashed-only persistence (privileged check) and denied direct access.
+reset role;
 select is(
   (select count(*)::int from public.project_setup_codes
    where code_hash = encode(extensions.digest((select payload ->> 'code' from code1), 'sha256'), 'hex')),
@@ -118,6 +119,7 @@ select is(
   0,
   'plaintext credential is not stored');
 
+select pg_temp.as_anon();
 select throws_ok('select * from public.projects', '42501', null, 'projects table not directly readable');
 select throws_ok('select * from public.project_setup_codes', '42501', null, 'setup codes table not directly readable');
 select throws_ok('select * from public.project_sources', '42501', null, 'sources table not directly readable');
@@ -144,7 +146,8 @@ create temp table code3 on commit drop as
 grant select on code3 to anon, authenticated;
 reset role;
 update public.project_setup_codes
-set expires_at = now() - interval '1 minute'
+set created_at = now() - interval '20 minutes',
+    expires_at = now() - interval '1 minute'
 where code_hash = encode(extensions.digest((select payload ->> 'code' from code3), 'sha256'), 'hex');
 select pg_temp.as_anon();
 select throws_ok(
@@ -182,16 +185,37 @@ select throws_ok(
     (select payload ->> 'source_id' from ex1)
   ),
   'P0002', null, 'other tenant cannot revoke source');
+select throws_ok(
+  format($$select public.project_setup_cancel(%L::uuid)$$, (select project_id from p1)),
+  'P0002', null, 'other tenant cannot cancel setup');
+
+select pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
+select throws_ok(
+  $$select public.project_status('00000000-0000-0000-0000-000000000000'::uuid)$$,
+  'P0002', null, 'owner gets not found for missing project');
+select throws_ok(
+  format($$select public.project_source_revoke(%L::uuid, '00000000-0000-0000-0000-000000000000'::uuid)$$, (select project_id from p1)),
+  'P0002', null, 'owner gets not found for missing source');
 
 -- Anonymous cannot use owner RPCs.
 select pg_temp.as_anon();
-select throws_ok($$select * from public.project_create('X', 'full-project-v1')$$, '28000', null, 'anon cannot create project');
+select throws_ok($$select * from public.project_create('X', 'full-project-v1')$$, '42501', null, 'anon cannot create project');
 select throws_ok(
   format($$select public.project_setup_start(%L::uuid, 'full-project-v1')$$, (select project_id from p1)),
-  '28000', null, 'anon cannot start setup');
+  '42501', null, 'anon cannot start setup');
 select throws_ok(
   $$select * from public.project_list()$$,
-  '28000', null, 'anon cannot list projects');
+  '42501', null, 'anon cannot list projects');
+select throws_ok(
+  format($$select public.project_status(%L::uuid)$$, (select project_id from p1)),
+  '42501', null, 'anon cannot read project status');
+select throws_ok(
+  format($$select public.project_setup_cancel(%L::uuid)$$, (select project_id from p1)),
+  '42501', null, 'anon cannot cancel setup');
+select throws_ok(
+  format($$select public.project_source_revoke(%L::uuid, %L::uuid)$$, (select project_id from p1), (select payload ->> 'source_id' from ex1)),
+  '42501', null, 'anon cannot revoke source');
 
+reset role;
 select * from finish();
 rollback;
