@@ -180,35 +180,20 @@ function jwt(sub, role = "authenticated", extra = {}) {
   return `${header}.${payload}.${sig}`;
 }
 async function httpJson(url, { method = "GET", headers = {}, body, timeout = 15_000 } = {}) {
-  // Node fetch keep-alive exhausted PostgREST's default DB pool in this many-request harness
-  // (reproduced: a later RPC hung at 15s while direct psql succeeded). Use one-shot
-  // connections so each request releases its server-side slot; transport errors fail the check.
-  const data = body === undefined ? undefined : JSON.stringify(body);
-  const u = new URL(url);
-  return await new Promise((resolve, reject) => {
-    const req = httpRequest(
-      u,
-      { method, headers: { connection: "close", ...headers }, timeout, agent: false },
-      (res) => {
-        let text = "";
-        res.setEncoding("utf8");
-        res.on("data", (c) => (text += c));
-        res.on("end", () => {
-          let json = null;
-          try {
-            json = text ? JSON.parse(text) : null;
-          } catch {
-            json = null;
-          }
-          resolve({ status: res.statusCode, text, json, headers: res.headers });
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error(`http timeout ${method} ${u.pathname}`)));
-    req.on("error", reject);
-    if (data) req.write(data);
-    req.end();
+  const res = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(timeout),
   });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, text, json, headers: res.headers };
 }
 function authHeaders(token) {
   return {
@@ -551,7 +536,7 @@ function startRestProxy(targetPort) {
         : raw === "/rest/v1"
           ? "/"
           : raw;
-      const headers = { ...req.headers, host: `127.0.0.1:${targetPort}`, connection: "close" };
+      const headers = { ...req.headers, host: `127.0.0.1:${targetPort}` };
       const proxy = httpRequest(
         {
           hostname: "127.0.0.1",
@@ -560,7 +545,6 @@ function startRestProxy(targetPort) {
           method: req.method,
           headers,
           timeout: 20_000,
-          agent: false,
         },
         (up) => {
           res.writeHead(up.statusCode || 502, up.headers);
