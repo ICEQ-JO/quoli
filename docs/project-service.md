@@ -144,11 +144,15 @@ No codes, hashes, or credentials.
   serialize on the owning project row (`FOR UPDATE`) before count/admission.
 - `project_exchange` checks for a matching live code before taking the project lock.
 - Expired setup-code cleanup is project-local in `project_setup_start`.
-- The exchange is safe against replay by atomic consume. Two-session concurrency was
-  manually verified on 2026-12-07 against disposable local Postgres 15 (pgcrypto) in
-  `quoli_grants_fix` on the review container: same-code double exchange (1 success/1 fail),
-  concurrent mint near limit (1 success/1 fail, pending stayed at 3), and different-code
-  exchange near source cap (1 success/1 fail, active sources stayed at 25). No committed
-  harness script was added because this task was limited to the three owned files.
+- The exchange is safe against replay by atomic consume. Reproducible local verification:
+  `scripts/test-project-connections.sh` (requires `docker`, `timeout`, and a Postgres
+  container with `pgcrypto` + `pgtap` such as `quoli-saas-review-db`; defaults
+  `QUOLI_PG_CONTAINER=quoli-saas-review-db`, `QUOLI_TEST_DB=quoli_project_connections_test`).
+  It creates a fresh disposable DB, bootstraps minimal auth/extensions shims, applies the
+  migration, runs the full 43-assertion pgTAP file, then runs three real two-session races
+  with explicit assertions (same-code double exchange: 1 success/1 expected failure, 1 source
+  row; concurrent mint near limit: 1 success/1 expected failure, 3 pending codes;
+  different-code exchange near source cap: 1 success/1 expected failure, 25 active sources).
+  The script exits nonzero on any mismatch and drops only the test DB it created.
 - A source credential is intended for future write-only ingest authorization by matching
   project + source + credential hash + not revoked. No credential-based read RPC is added.
