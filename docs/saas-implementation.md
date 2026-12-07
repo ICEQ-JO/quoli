@@ -22,9 +22,11 @@ it does not declare the proposed SaaS shipped.
 | [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
 | [#159](https://github.com/ICEQ-JO/quoli/issues/159) | Bounded owner-only evidence reads (part of #141) | Reviewed: 70 SQL checks, failure canaries and concurrent append/fresh traversal passed on disposable Postgres; hosted session projection/UI remains |
 | [#164](https://github.com/ICEQ-JO/quoli/issues/164) | Stored session index and scoped reads (part of #141) | Supporting implementation in progress; namespaced identity, rebuildable projection and bounded owner queries required |
+| [#167](https://github.com/ICEQ-JO/quoli/issues/167) | Hosted session browser and recorded activity (part of #141) | Supporting UI implementation in progress against fixed scoped-read contracts; full hosted lens parity remains separate |
 | [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Depends on ingest/review |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
 | [#144](https://github.com/ICEQ-JO/quoli/issues/144) | Analytics and durable user state | Depends on review/lenses |
+| [#166](https://github.com/ICEQ-JO/quoli/issues/166) | Durable session review decisions (part of #141/#144) | Reviewed backend: 76 SQL assertions, observed ingest/finish blocking in both orders, stale-state and late-event guards passed; UI/gateway proof remains |
 | [#145](https://github.com/ICEQ-JO/quoli/issues/145) | Agent profiles and source lifecycle | Depends on capture/ingest/context |
 | [#146](https://github.com/ICEQ-JO/quoli/issues/146) | Explicit legacy migration | Depends on parity/lifecycle |
 | [#147](https://github.com/ICEQ-JO/quoli/issues/147) | Complete self-host deployment/restore | Depends on parity/migration |

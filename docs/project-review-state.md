@@ -132,6 +132,12 @@ created.
 
 ## Not claimed / not included
 
+Coordinator verification reran the final harness after reviewing the lock tests:
+76/76 SQL assertions, all three failure canaries, observed blocking in both
+ingest/finish orders, replay stability and concurrent finish/undo passed.
+Every child exit and expected SQL error was asserted. Evidence remains synthetic
+disposable-local Postgres; no browser or deployed service was used.
+
 - No browser UI, per-file marks, analytics, session rename, team sharing, or
   source snapshots.
 - No deployment, real Supabase/PostgREST verification, or real private session

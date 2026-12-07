@@ -443,6 +443,17 @@ are checked with synthetic JWT identities. This closes the fake-transport gap fo
 that local path; it does not verify Supabase Auth, owner-read HTTP, real Claude
 or a deployed service. No production data or migration was used.
 
+Phase 1.5/5 [#166](https://github.com/ICEQ-JO/quoli/issues/166) adds
+[durable session review decisions](project-review-state.md). Owner-only
+get/finish/undo RPCs namespace state by project/source/agent/session and anchor
+review to accepted event count plus maximum source sequence. Late lower-sequence
+evidence reopens review; replay does not. Expected state versions and undo
+tombstones prevent delayed browser actions overwriting newer decisions. Mutations
+serialize on the project row in ingest's lock order. Coordinator validation passed
+76 SQL assertions and actual observed-blocking races on disposable Postgres.
+This records a human review decision, never feature correctness. Browser wiring,
+per-file marks and Supabase gateway validation remain open.
+
 ## Public domain migration — Phase 1.5 #132
 
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads
