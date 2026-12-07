@@ -70,6 +70,8 @@ function run(args, input, env = baseEnv, shell = false) {
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 let queue;
+let watcher;
+let watcherExit;
 try {
   execFileSync("git", ["init", "-q", root]);
   process.env.QUOLI_HOME = installHome;
@@ -141,6 +143,40 @@ try {
   assert.equal(requests[0].p_batch.events[0].event_id, event.event_id);
   assert.equal(requests[0].p_batch.events[0].source_sequence, event.sequence);
   assert.equal(existsSync(marker), false, "project command attempted mutable external fetch");
+  await new Promise((r) => server.close(r));
+  const watchedId = queue.enqueue({
+    session_id: "synthetic-idle",
+    hook_event_name: "UserPromptSubmit",
+    cwd: root,
+    prompt: "synthetic idle retry",
+  });
+  watcher = spawn(process.execPath, [cli, "project", "watch", root], {
+    env: baseEnv,
+    stdio: "ignore",
+  });
+  watcherExit = new Promise((resolve, reject) => {
+    watcher.on("error", reject);
+    watcher.on("close", (code, signal) => resolve({ code, signal }));
+  });
+  const offlineDeadline = Date.now() + 5000;
+  while (!queue.status().lastError && Date.now() < offlineDeadline) await pause(50);
+  assert.equal(queue.status().lastError, "network");
+  assert.equal(queue.status().pendingForSource, 1);
+  await new Promise((r) => server.listen(port, "127.0.0.1", r));
+  const watchDeadline = Date.now() + 15000;
+  while (queue.status().pendingForSource && Date.now() < watchDeadline) await pause(50);
+  assert.equal(queue.status().pendingForSource, 0, "packaged watch failed to retry idle evidence");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].p_batch.events[0].event_id, watchedId);
+  await pause(4200);
+  assert.equal(watcher.exitCode, null, "packaged foreground watch exited while idle");
+  watcher.kill("SIGTERM");
+  const stopTimeout = setTimeout(() => watcher?.kill("SIGKILL"), 12000);
+  const stopped = await watcherExit;
+  clearTimeout(stopTimeout);
+  assert.deepEqual(stopped, { code: 0, signal: null });
+  watcher = undefined;
+  assert.equal(existsSync(marker), false, "watch attempted mutable external fetch");
   const remove = await run([cli, "project", "remove", root]);
   assert.equal(remove.status, 0);
   assert(existsSync(projectLinkFile(root)));
@@ -153,7 +189,7 @@ try {
   );
   assert.equal(oldHook.status, 0);
   assert.equal(queue.status().pending, 0);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
   console.log(
     JSON.stringify({
       ok: true,
@@ -163,11 +199,18 @@ try {
       agent: "claude-code",
       redacted: true,
       sameUuidAcknowledged: true,
+      packagedIdleRetry: true,
       mutableFetches: 0,
       removeRetainedEvidence: true,
     }),
   );
 } finally {
+  if (watcher) {
+    watcher.kill("SIGTERM");
+    const killer = setTimeout(() => watcher?.kill("SIGKILL"), 12000);
+    await watcherExit;
+    clearTimeout(killer);
+  }
   queue?.close();
   if (server.listening) {
     server.closeAllConnections();

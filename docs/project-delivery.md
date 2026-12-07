@@ -5,7 +5,8 @@ new project events. It does not scan prior history. [#156](https://github.com/IC
 adds an explicit `project setup <repo> --delivery` opt-in that admits new Claude hook
 events into this outbox after a valid matching full-project-v1 project binding exists.
 The hook schedules one detached bounded flush after durable admission; if no new events
-occur while offline, run `quoli project flush <repo>` manually or wait for a later event.
+occur while offline, run `quoli project flush <repo>` manually, keep the explicit
+[foreground delivery runner](project-delivery-runner.md) running, or wait for a later event.
 This is not an end-to-end SaaS claim and does not enable periodic/autostart retries.
 
 `quoli project delivery <absolute-repo-path>` prints structured queue status.
@@ -83,8 +84,9 @@ loss, malformed/partial responses, source changes, bounded admission, concurrent
 consumers/producers and unrelated/nested checkout rejection. These fake-transport
 tests do not establish receiver idempotency alone; the SQL checks below verify the
 receiver separately against Postgres. No real sessions are uploaded. Explicit Claude
-hook admission is available through `project setup <repo> --delivery`; periodic idle
-draining, source recovery UI and full Supabase/runtime acceptance remain open.
+hook admission is available through `project setup <repo> --delivery`; an explicit
+foreground `project watch <repo>` retries while idle. Managed background lifecycle,
+source recovery UI and full Supabase/runtime acceptance remain open.
 
 ## Project receiver (Phase 5 #153)
 

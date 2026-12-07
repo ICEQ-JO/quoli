@@ -412,8 +412,16 @@ redacted record before scheduling one bounded network attempt and needs no local
 receiver/token in delivery mode. Queue presence/read failures appear in doctor;
 configuration success does not prove delivered evidence. Coordinator tests on
 Node24 passed 370 application checks and a packaged offline/cross-home/retry smoke.
-No machine-wide runtime or periodic idle retry is installed by this increment;
-an offline idle backlog needs a manual flush or later event.
+No machine-wide runtime or automatic background process is installed. Phase 3/5
+[#161](https://github.com/ICEQ-JO/quoli/issues/161) adds explicit foreground
+`project watch <repo>`: it validates the delivery policy and complete binding before
+each attempt, respects persisted backoff/leases and drains idle offline records
+after connectivity returns. Removal, changed authority or blocked delivery stops
+the runner. Keep it running for idle retries; otherwise use manual flush or a later
+event. Signals stop idle waits immediately; an already in-flight request can take
+up to the existing 10-second timeout. Node24 validation passed all 376 application
+tests and copied-package offline/retry/idle-lifetime checks. Managed background
+lifecycle and real hosted runtime behavior remain open.
 
 ## Public domain migration — Phase 1.5 #132
 
