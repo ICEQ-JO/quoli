@@ -134,6 +134,7 @@ export function ClassApp() {
           <p className="notice">Quoli accounts are not set up for this site yet.</p>
         ) : !ready ? null : session ? (
           <SignedIn
+            key={session.user.id}
             client={client}
             session={session}
             pending={pending}

@@ -228,12 +228,19 @@ function makeApi(state) {
       const base = state.authResponse ?? authState();
       return reply(200, { ...base, user });
     }
+    if (state.counts) {
+      const key =
+        ["/rest/v1/rpc/my_account", "/rest/v1/rpc/project_list", "/rest/v1/classes"].find(
+          (p) => path.includes(p) || path.startsWith(p),
+        ) ?? null;
+      if (key) state.counts[key] = (state.counts[key] ?? 0) + 1;
+    }
     if (path.includes("/rest/v1/rpc/my_account"))
-      return reply(200, { computers: 0, lastUploadAt: null, sessions: 0 });
+      return reply(200, state.account ?? { computers: 0, lastUploadAt: null, sessions: 0 });
     if (path.includes("/rest/v1/rpc/link_age")) return reply(200, null);
     if (path.startsWith("/rest/v1/session_summaries")) return reply(200, []);
-    if (path.startsWith("/rest/v1/class_members")) return reply(200, []);
-    if (path.startsWith("/rest/v1/classes")) return reply(200, []);
+    if (path.startsWith("/rest/v1/class_members")) return reply(200, state.members ?? []);
+    if (path.startsWith("/rest/v1/classes")) return reply(200, state.classes ?? []);
     if (path.includes("/rest/v1/rpc/project_list")) {
       if (state.listError) {
         expectStatusPath("project_list");
@@ -1062,6 +1069,14 @@ async function runAccountSwitch(browser, base) {
     localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(state));
   }, authState());
   const mintGate = makeGate();
+  const oldTeam = {
+    id: "class-old-private",
+    name: "PRIVATE-OLD-TEAM-NAME",
+    invite_code: "OLD-CODE",
+    owner: "owner-someone-else",
+    created_at: "2026-12-01T00:00:00Z",
+    members_see_live: false,
+  };
   const state = {
     allowOrigin: new URL(base).origin,
     projects: [{ project_id: ALPHA_ID, name: "alpha", created_at: "2026-12-07T12:00:00Z" }],
@@ -1085,6 +1100,10 @@ async function runAccountSwitch(browser, base) {
     delayMsGlobal: null,
     user: authState().user,
     authResponse: authState(),
+    classes: [oldTeam],
+    account: { computers: 0, lastUploadAt: null, sessions: 0 },
+    members: [],
+    counts: {},
   };
   await context.route("**/*", makeApi(state));
   const page = await context.newPage();
@@ -1094,6 +1113,17 @@ async function runAccountSwitch(browser, base) {
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 20_000 });
+  await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).waitFor({ timeout: 10_000 });
+  record("account-switch:old-joined-team-visible-before-switch");
+
+  // Synthetic stale form value (never a real code) to prove the account subtree remounts.
+  await page.getByLabel("Invite code", { exact: true }).fill("OLD-STALE-VALUE");
+  assert.equal(
+    await page.getByLabel("Invite code", { exact: true }).inputValue(),
+    "OLD-STALE-VALUE",
+  );
+  record("account-switch:old-form-value-present-before-switch");
+
   await page
     .getByLabel("I understand and want to connect this project to the selected service.")
     .check();
@@ -1114,13 +1144,19 @@ async function runAccountSwitch(browser, base) {
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
   await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "account-switch delayed mint started");
 
-  // Switch fixture to a different user with no old projects/codes.
+  const classesBefore = state.counts["/rest/v1/classes"] ?? 0;
+  const accountBefore = state.counts["/rest/v1/rpc/my_account"] ?? 0;
+  const projectListBefore = state.counts["/rest/v1/rpc/project_list"] ?? 0;
+
+  // Switch fixture to a different user with no old projects/codes/classes/account data.
   const user2 = authStateFor("user-2", "other@example.test", 2);
   state.user = user2.user;
   state.authResponse = user2;
   state.projects = [];
   state.sources = [];
   state.pending = [];
+  state.classes = [];
+  state.account = { computers: 0, lastUploadAt: null, sessions: 0 };
 
   // Real client's onAuthStateChange path: BroadcastChannel message on the SDK's
   // storageKey channel (supabase-js v2/auth-js GoTrueClient listens and calls
@@ -1134,12 +1170,26 @@ async function runAccountSwitch(browser, base) {
     bc.close();
   }, user2);
 
-  // Prompt disappears and app shows the new account (no old projects/codes).
+  // Prompt disappears and app shows the new account (no old projects/codes/team/form value).
   await page.getByText("other@example.test", { exact: true }).waitFor({ timeout: 10_000 });
   await page.locator(".class-codebox").waitFor({ state: "detached", timeout: 10_000 });
   assert.equal(await page.locator(".class-instruction").count(), 0);
   await page.getByText("No projects yet.", { exact: true }).waitFor({ timeout: 10_000 });
   assert.equal(await page.locator(".class-project-item", { hasText: /^alpha/ }).count(), 0);
+  assert.equal(await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).count(), 0);
+  await waitFor(
+    () => (state.counts["/rest/v1/classes"] ?? 0) > classesBefore,
+    "account-switch class refetch under user-2",
+  );
+  await waitFor(
+    () => (state.counts["/rest/v1/rpc/my_account"] ?? 0) > accountBefore,
+    "account-switch account refetch under user-2",
+  );
+  await waitFor(
+    () => (state.counts["/rest/v1/rpc/project_list"] ?? 0) > projectListBefore,
+    "account-switch project list refetch under user-2",
+  );
+  assert.equal(await page.getByLabel("Invite code", { exact: true }).inputValue(), "");
   record("account-switch:prompt-cleared-and-user2-visible");
 
   // Old delayed mint response cannot restore the prompt.
@@ -1149,6 +1199,8 @@ async function runAccountSwitch(browser, base) {
   assert.equal(await page.locator(".class-instruction").count(), 0);
   assert.equal(await page.getByText("No projects yet.", { exact: true }).count(), 1);
   assert.equal(await page.locator(".class-project-item", { hasText: /^alpha/ }).count(), 0);
+  assert.equal(await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("Invite code", { exact: true }).inputValue(), "");
   record("account-switch:delayed-old-mint-not-restored");
 
   await context.close();
