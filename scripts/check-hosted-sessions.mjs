@@ -612,6 +612,21 @@ async function runDesktop(browser, base, axeSource) {
     .locator(".class-session-detail")
     .getByText("Page 2", { exact: false })
     .waitFor({ timeout: 10_000 });
+  // Next->Previous->Next (events)
+  await page
+    .locator(".class-session-detail")
+    .getByRole("button", { name: "Previous", exact: true })
+    .click();
+  await page.getByText("hello same").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-session-detail")
+    .getByRole("button", { name: "Next", exact: true })
+    .click();
+  await page
+    .locator(".class-session-detail")
+    .getByText("Page 2", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  record("desktop:event-forward-back-forward");
   // refresh restarts from beginning
   const evKey = `${ALPHA}\0${SRC_A}\0codex\0same`;
   const prev = state.eventsBySession[evKey];
@@ -690,6 +705,18 @@ async function runDesktop(browser, base, axeSource) {
     .getByRole("button", { name: "Next", exact: true })
     .click();
   await page.getByText("Page2 row").waitFor({ timeout: 10_000 });
+  // Next->Previous->Next (list)
+  await page
+    .locator(".class-sessions > .class-project-actions")
+    .getByRole("button", { name: "Previous", exact: true })
+    .click();
+  await page.getByText("Page1 row").waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-sessions > .class-project-actions")
+    .getByRole("button", { name: "Next", exact: true })
+    .click();
+  await page.getByText("Page2 row").waitFor({ timeout: 10_000 });
+  record("desktop:list-forward-back-forward");
   // refresh returns to beginning
   await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
   await page.getByText("Page1 row").waitFor({ timeout: 10_000 });
@@ -1180,7 +1207,9 @@ async function runMobile(browser, base) {
   });
   assert.deepEqual(overflow, [], `mobile overflow: ${JSON.stringify(overflow)}`);
   // populated selected activity with expanded long real tool response/failure
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
+    waitUntil: "domcontentloaded",
+  });
   await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
   const detailsM = page.locator("summary", { hasText: "Full recorded details" });
   const countM = await detailsM.count();

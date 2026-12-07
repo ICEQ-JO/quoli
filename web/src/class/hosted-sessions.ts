@@ -229,7 +229,10 @@ export function parseSessionListPage(
   const next = value.next_cursor === null ? null : parseSessionListCursor(value.next_cursor);
   if (value.next_cursor !== null && !next) return null;
   const last = sessions.at(-1) ?? null;
-  if (next && (!last || !sameSession(next, last) || next.last_received_at !== last.last_received_at))
+  if (
+    next &&
+    (!last || !sameSession(next, last) || next.last_received_at !== last.last_received_at)
+  )
     return null; // cursor must be last row (identity + timestamp)
   if (!sessionsOrdered(sessions)) return null;
   if (opts.after) {
