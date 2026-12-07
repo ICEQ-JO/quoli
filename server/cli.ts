@@ -139,6 +139,10 @@ if (cmd === "project") {
     const { projectWatchCli } = await import("./project-delivery-runner.ts");
     process.exit(await projectWatchCli(rest));
   }
+  if (rest[0] === "context") {
+    const { projectContextCli } = await import("./project-context-delivery.ts");
+    process.exit(await projectContextCli(rest.slice(1)));
+  }
   if (rest[0] === "link") {
     const { projectLinkCli } = await import("./project-link.ts");
     process.exit(await projectLinkCli(rest));
@@ -196,6 +200,7 @@ if (cmd === "project") {
   ${Q} stop          stop the background Quoli until the next login
   ${Q} connect       link this computer to your Quoli account (again, with --again)
   ${Q} project link  experimental hosted project grant setup (no capture/upload yet)
+  ${Q} project context publish <repo>  publish bounded project inventory metadata
   ${Q} project setup <repo>   install project-only Claude hooks (local preview)
   ${Q} project doctor <repo>  inspect project hook configuration
   ${Q} project remove <repo>  remove only the project capture integration
