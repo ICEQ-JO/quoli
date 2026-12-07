@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
-import { AGENT_KINDS, type AgentKind } from "../shared/model.ts";
+import { basename, dirname, isAbsolute } from "node:path";
 import { loadProjectLink } from "./project-link.ts";
 import { ProjectOutbox } from "./project-outbox.ts";
 import { loadProjectPolicy, projectPolicyFile } from "./project-setup.ts";
@@ -45,6 +44,13 @@ export async function projectRecordCli(args: string[]): Promise<number> {
   try {
     const policyFile = arg("--policy", args);
     if (typeof policyFile !== "string" || !policyFile || !isAbsolute(policyFile)) return 1;
+    // Bind to the installation's home derived from the canonical policy location.
+    const captureDir = dirname(policyFile);
+    if (basename(captureDir) !== "project-capture") return 1;
+    const quoliHome = dirname(captureDir);
+    if (!quoliHome) return 1;
+    process.env.QUOLI_HOME = quoliHome;
+
     let rootValue: unknown;
     try {
       rootValue = (JSON.parse(readFileSync(policyFile, "utf8")) as { root?: unknown })?.root;
@@ -66,15 +72,10 @@ export async function projectRecordCli(args: string[]): Promise<number> {
       return 1;
     }
     if (!event || typeof event !== "object" || Array.isArray(event)) return 1;
-    const record = event as Record<string, unknown>;
-    const agentValue = record.agent;
-    const agent: AgentKind =
-      typeof agentValue === "string" && (AGENT_KINDS as readonly string[]).includes(agentValue)
-        ? (agentValue as AgentKind)
-        : "claude-code";
     const outbox = new ProjectOutbox(policy.root);
     try {
-      outbox.enqueue(record, agent);
+      // Agent provenance is fixed by this Claude-only integration; payload fields are untrusted.
+      outbox.enqueue(event as Record<string, unknown>, "claude-code");
     } finally {
       outbox.close();
     }

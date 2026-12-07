@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -36,7 +36,39 @@ function initRepo(prefix: string) {
   return root;
 }
 const cliSource = fileURLToPath(new URL("../server/cli.ts", import.meta.url));
-const cli = () => ({ script: cliSource, execArgv: ["--import", import.meta.resolve("tsx")] });
+
+function run(
+  cmd: string,
+  args: string[],
+  opts: {
+    env?: Record<string, string | undefined>;
+    input?: string;
+    timeout?: number;
+    cwd?: string;
+  },
+) {
+  return new Promise<{ status: number | null; stdout: string; stderr: string; ms: number }>(
+    (resolve) => {
+      const started = Date.now();
+      const child = spawn(cmd, args, {
+        cwd: opts.cwd,
+        env: { ...process.env, ...opts.env },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c) => (stdout += String(c)));
+      child.stderr.on("data", (c) => (stderr += String(c)));
+      const timer = setTimeout(() => child.kill("SIGKILL"), opts.timeout ?? 20000);
+      child.on("close", (status) => {
+        clearTimeout(timer);
+        resolve({ status, stdout, stderr, ms: Date.now() - started });
+      });
+      if (opts.input !== undefined) child.stdin.end(opts.input);
+      else child.stdin.end();
+    },
+  );
+}
 
 async function withReceiver(
   fn: (ctx: {
@@ -44,43 +76,55 @@ async function withReceiver(
     bodies: unknown[];
     requests: string[];
     setHang: (v: boolean) => void;
+    close: () => Promise<void>;
   }) => Promise<void>,
-  opts: { hang?: boolean } = {},
 ) {
   const bodies: unknown[] = [];
   const requests: string[] = [];
-  let hang = !!opts.hang;
+  let hang = false;
+  const sockets = new Set<import("node:net").Socket>();
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(Buffer.from(c)));
     req.on("end", () => {
       const raw = Buffer.concat(chunks).toString("utf8");
+      let body: unknown = raw;
       try {
-        bodies.push(JSON.parse(raw));
-      } catch {
-        bodies.push(raw);
-      }
-      if (hang) return; // never respond
+        body = JSON.parse(raw);
+      } catch {}
+      bodies.push(body);
+      if (hang) return;
       res.setHeader("content-type", "application/json");
+      const b = body as {
+        p_project_id?: string;
+        p_source_id?: string;
+        p_batch?: { events?: { event_id: string }[] };
+      };
       res.end(
         JSON.stringify({
           schema_version: 1,
-          project_id: (JSON.parse(raw) as any).p_project_id,
-          source_id: (JSON.parse(raw) as any).p_source_id,
-          acknowledged: ((JSON.parse(raw) as any).p_batch?.events ?? []).map(
-            (e: any) => e.event_id,
-          ),
+          project_id: b.p_project_id,
+          source_id: b.p_source_id,
+          acknowledged: (b.p_batch?.events ?? []).map((e) => e.event_id),
         }),
       );
     });
   });
+  server.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+  });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as { port: number }).port;
-  try {
-    await fn({ port, bodies, requests, setHang: (v) => (hang = v) });
-  } finally {
+  const close = async () => {
+    for (const s of sockets) s.destroy();
     await new Promise<void>((r) => server.close(() => r()));
+  };
+  try {
+    await fn({ port, bodies, requests, setHang: (v) => (hang = v), close });
+  } finally {
+    await close();
   }
 }
 
@@ -103,17 +147,11 @@ async function link(root: string, port: number) {
   );
 }
 
-function runHook(policyFile: string, event: unknown, env: Record<string, string> = {}) {
-  return new Promise<{ status: number | null; stderr: string; ms: number }>((resolve) => {
-    const started = Date.now();
-    const child = spawn(process.execPath, [projectHookScript, policyFile], {
-      env: { ...process.env, ...env },
-      stdio: ["pipe", "ignore", "pipe"],
-    });
-    let stderr = "";
-    child.stderr.on("data", (c) => (stderr += String(c)));
-    child.on("close", (status) => resolve({ status, stderr, ms: Date.now() - started }));
-    child.stdin.end(JSON.stringify(event));
+function runHook(policyFile: string, event: unknown, env: Record<string, string | undefined> = {}) {
+  return run(process.execPath, [projectHookScript, policyFile], {
+    env: { ...process.env, ...env },
+    input: JSON.stringify(event),
+    timeout: 20000,
   });
 }
 
@@ -123,13 +161,24 @@ function installDelivery(root: string, homeDir: string, port = 4400) {
   process.env.QUOLI_HOME = homeDir;
   process.env.QUOLI_PORT = String(port);
   try {
-    return installProjectCapture(root, { delivery: true, cli: cli() });
+    return installProjectCapture(root, { delivery: true });
   } finally {
     if (prevHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = prevHome;
     if (prevPort === undefined) delete process.env.QUOLI_PORT;
     else process.env.QUOLI_PORT = prevPort;
   }
+}
+
+async function flushCli(root: string, homeDir: string, timeout = 20000) {
+  return run(
+    process.execPath,
+    ["--import", import.meta.resolve("tsx"), cliSource, "project", "flush", root],
+    {
+      env: { ...process.env, QUOLI_HOME: homeDir, QUOLI_NO_UPDATE_CHECK: "1" },
+      timeout,
+    },
+  );
 }
 
 test("delivery setup fails before mutation when unlinked", async () => {
@@ -139,7 +188,7 @@ test("delivery setup fails before mutation when unlinked", async () => {
   process.env.QUOLI_HOME = homeDir;
   try {
     assert.throws(
-      () => installProjectCapture(root, { delivery: true, cli: cli() }),
+      () => installProjectCapture(root, { delivery: true }),
       /No valid project connection/,
     );
     assert.equal(existsSync(projectPolicyFile(root)), false);
@@ -177,11 +226,12 @@ test("delivery hook queues with no token/receiver and masks secrets before DB wr
     assert.equal(res.stderr, "");
     const db = new ProjectOutbox(root);
     try {
-      const row = db.db.prepare("SELECT payload FROM pending").get() as
-        | { payload: string }
+      const row = db.db.prepare("SELECT payload, agent FROM pending").get() as
+        | { payload: string; agent: string }
         | undefined;
       assert.ok(row);
       const payload = JSON.parse(row.payload);
+      assert.equal(row.agent, "claude-code");
       assert.equal(payload.cwd, ".");
       assert.equal(payload.transcript_path, undefined);
       assert.equal(payload.prompt, "[redacted] [redacted] [redacted]");
@@ -235,7 +285,6 @@ test("delivery hook rejects wrong repo/nested/worktree/missing cwd and missing/c
     }
     assert.equal(pending(), 0);
 
-    // missing/corrupt policy
     await runHook(
       join(homeDir, "missing.json"),
       { session_id: "s", hook_event_name: "PreToolUse", cwd: root },
@@ -249,7 +298,6 @@ test("delivery hook rejects wrong repo/nested/worktree/missing cwd and missing/c
     );
     assert.equal(pending(), 0);
 
-    // missing binding fails closed (no new durable rows)
     rmSync(projectLinkFile(root));
     const before = pending();
     const res = await runHook(
@@ -279,12 +327,12 @@ test("corrupt mode cannot enable upload and remove retains prior queue", async (
       await link(root, port);
     });
     const out = installDelivery(root, homeDir, 59997);
-    // admit one event
-    await runHook(
+    const r = await runHook(
       out.policyFile,
       { session_id: "s1", hook_event_name: "PreToolUse", cwd: root },
       { QUOLI_HOME: homeDir },
     );
+    assert.equal(r.status, 0);
     const before = new ProjectOutbox(root);
     let seq: number;
     try {
@@ -294,7 +342,6 @@ test("corrupt mode cannot enable upload and remove retains prior queue", async (
       before.close();
     }
 
-    // corrupt mode
     const policy = JSON.parse(readFileSync(out.policyFile, "utf8"));
     policy.mode = "upload";
     writeFileSync(out.policyFile, JSON.stringify(policy));
@@ -305,7 +352,6 @@ test("corrupt mode cannot enable upload and remove retains prior queue", async (
     );
     assert.equal(res.status, 0);
 
-    // remove stops future admission but retains rows
     removeProjectCapture(root);
     const after = new ProjectOutbox(root);
     try {
@@ -314,10 +360,96 @@ test("corrupt mode cannot enable upload and remove retains prior queue", async (
     } finally {
       after.close();
     }
-
-    // no hook installed anymore, so running old policy path after remove is irrelevant; but remove kept queue file
     assert.equal(existsSync(projectLinkFile(root).replace(/\.json$/, ".outbox.db")), true);
     assert.equal(existsSync(projectLinkFile(root)), true);
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hook uses installation home and enqueues claude-code despite forged agent", async () => {
+  const homeDir = mk("quoli-home-");
+  const otherHome = mk("quoli-other-home-");
+  const root = initRepo("quoli-home-bind-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  try {
+    await withReceiver(async ({ port }) => {
+      await link(root, port);
+    });
+    const out = installDelivery(root, homeDir, 59996);
+
+    // Runtime QUOLI_HOME is deliberately different and must not be used.
+    const res = await runHook(
+      out.policyFile,
+      {
+        session_id: "s1",
+        hook_event_name: "UserPromptSubmit",
+        cwd: root,
+        agent: "pi",
+        prompt: "secret sk-abcdefghijklmnopqrstuvwxyz123456",
+      },
+      { QUOLI_HOME: otherHome, HOME: otherHome },
+    );
+    assert.equal(res.status, 0);
+
+    const db = new ProjectOutbox(root);
+    try {
+      const row = db.db.prepare("SELECT event_id, agent, payload FROM pending").get() as
+        | { event_id: string; agent: string; payload: string }
+        | undefined;
+      assert.ok(row);
+      assert.equal(row.agent, "claude-code");
+      const payload = JSON.parse(row.payload);
+      assert.equal(payload.agent, "pi"); // untrusted payload field preserved, not used as provenance
+      assert.equal(payload.prompt, "secret [redacted]");
+    } finally {
+      db.close();
+    }
+
+    // No queue created under the wrong home.
+    assert.equal(existsSync(join(otherHome, "project-connections")), false);
+  } finally {
+    if (prevHome === undefined) delete process.env.QUOLI_HOME;
+    else process.env.QUOLI_HOME = prevHome;
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(otherHome, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("malformed delivery policy cannot execute arbitrary CLI command", async () => {
+  const homeDir = mk("quoli-home-");
+  const root = initRepo("quoli-canary-");
+  const prevHome = process.env.QUOLI_HOME;
+  process.env.QUOLI_HOME = homeDir;
+  const canary = join(homeDir, "canary");
+  try {
+    await withReceiver(async ({ port }) => {
+      await link(root, port);
+    });
+    const out = installDelivery(root, homeDir, 59995);
+    // corrupt policy with an old/malicious cli shape
+    const policy = JSON.parse(readFileSync(out.policyFile, "utf8"));
+    policy.cli = {
+      script: process.execPath,
+      execArgv: ["-e", `require('fs').writeFileSync(${JSON.stringify(canary)},'x')`],
+    };
+    writeFileSync(out.policyFile, JSON.stringify(policy));
+
+    const res = await runHook(
+      out.policyFile,
+      { session_id: "s1", hook_event_name: "PreToolUse", cwd: root },
+      { QUOLI_HOME: homeDir },
+    );
+    assert.equal(res.status, 0);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(existsSync(canary), false);
+
+    // malicious cli field is ignored (hook derives CLI from its own location)
   } finally {
     if (prevHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = prevHome;
@@ -333,48 +465,73 @@ test("manual flush delivers stable UUID after offline admission and shell-specia
   const prevHome = process.env.QUOLI_HOME;
   process.env.QUOLI_HOME = homeDir;
   try {
-    await withReceiver(async ({ port, bodies }) => {
-      await link(root, port);
-      const out = installDelivery(root, homeDir, port);
-      const res = await runHook(
-        out.policyFile,
-        { session_id: "s1", hook_event_name: "UserPromptSubmit", cwd: root },
-        { QUOLI_HOME: homeDir },
-      );
-      assert.equal(res.status, 0);
-      // may have been flushed by detached child; but ensure delivery eventually possible
+    // Link points at a closed port so hook admission succeeds but detached flush fails.
+    const deadServer = createServer(() => {});
+    await new Promise<void>((r) => deadServer.listen(0, "127.0.0.1", r));
+    const deadPort = (deadServer.address() as { port: number }).port;
+    await link(root, deadPort);
+    await new Promise<void>((r) => deadServer.close(() => r()));
+
+    const out = installDelivery(root, homeDir, deadPort);
+    const hookRes = await runHook(
+      out.policyFile,
+      { session_id: "s1", hook_event_name: "UserPromptSubmit", cwd: root },
+      { QUOLI_HOME: homeDir },
+    );
+    assert.equal(hookRes.status, 0);
+
+    // Wait for detached flush to fail (network) so we can prove retry retains row.
+    const deadline = Date.now() + 8000;
+    let id: string | undefined;
+    let lastError: string | null = null;
+    while (Date.now() < deadline) {
       const db = new ProjectOutbox(root);
-      let id: string | undefined;
       try {
-        id = db.db.prepare("SELECT event_id FROM pending").get()?.event_id as string | undefined;
+        const row = db.db.prepare("SELECT event_id FROM pending ORDER BY sequence LIMIT 1").get() as
+          | { event_id: string }
+          | undefined;
+        const st = db.status();
+        id = typeof row?.event_id === "string" ? row.event_id : undefined;
+        lastError = typeof st.lastError === "string" ? st.lastError : null;
+        if (id && lastError === "network") break;
       } finally {
         db.close();
       }
-      // if detached flush already delivered, that's fine - it means flush worked. If not, do manual flush.
-      if (id) {
-        const flush = spawnSync(
-          process.execPath,
-          ["--import", import.meta.resolve("tsx"), cliSource, "project", "flush", root],
-          {
-            env: { ...process.env, QUOLI_HOME: homeDir, QUOLI_NO_UPDATE_CHECK: "1" },
-            encoding: "utf8",
-            timeout: 20000,
-          },
-        );
-        assert.equal(flush.status, 0, flush.stderr || flush.stdout);
-      }
-      // give a moment for any in-flight detached flush to finish
-      await new Promise((r) => setTimeout(r, 300));
-      const db2 = new ProjectOutbox(root);
-      try {
-        assert.equal(db2.status().pending, 0);
-      } finally {
-        db2.close();
-      }
-      assert.ok(bodies.length >= 1);
-      const batch = (bodies[0] as any).p_batch;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(id);
+    assert.equal(lastError, "network");
+
+    // Clear retry so manual flush can prove stable redelivery; row must remain.
+    const db0 = new ProjectOutbox(root);
+    try {
+      assert.equal(db0.status().pending, 1);
+      db0.db.prepare("UPDATE delivery SET retry_at=0, lease_until=0, lease=NULL").run();
+    } finally {
+      db0.close();
+    }
+
+    await withReceiver(async ({ port, bodies }) => {
+      // Point binding at the real receiver.
+      const linkFile = projectLinkFile(root);
+      const linkObj = JSON.parse(readFileSync(linkFile, "utf8"));
+      linkObj.service = { url: `http://127.0.0.1:${port}`, publishableKey: "public-synthetic" };
+      writeFileSync(linkFile, JSON.stringify(linkObj));
+
+      const flush = await flushCli(root, homeDir);
+      assert.equal(flush.status, 0, flush.stderr || flush.stdout);
+      const status = JSON.parse(flush.stdout.trim());
+      assert.equal(status.pending, 0);
+      assert.equal(status.blocked, false);
+      assert.equal(bodies.length, 1);
+      const batch = (
+        bodies[0] as {
+          p_batch: { events: Array<{ event_id: string; payload: Record<string, unknown> }> };
+        }
+      ).p_batch;
+      assert.equal(batch.events.length, 1);
+      assert.equal(batch.events[0].event_id, id);
       assert.equal(batch.events[0].payload.cwd, ".");
-      assert.equal(batch.events[0].agent, "claude-code");
     });
   } finally {
     if (prevHome === undefined) delete process.env.QUOLI_HOME;
@@ -389,13 +546,17 @@ test("hook does not wait for a slow flush endpoint", async () => {
   const root = initRepo("quoli-proj-");
   const prevHome = process.env.QUOLI_HOME;
   process.env.QUOLI_HOME = homeDir;
+  const sockets = new Set<import("node:net").Socket>();
   const hangServer = createServer(() => {
     /* never respond */
+  });
+  hangServer.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
   });
   await new Promise<void>((r) => hangServer.listen(0, "127.0.0.1", r));
   const hangPort = (hangServer.address() as { port: number }).port;
   try {
-    // Link with a normal receiver, then point the saved binding at the hanging server.
     await withReceiver(async ({ port }) => {
       await link(root, port);
     });
@@ -420,7 +581,10 @@ test("hook does not wait for a slow flush endpoint", async () => {
       db.close();
     }
   } finally {
+    for (const s of sockets) s.destroy();
     await new Promise<void>((r) => hangServer.close(() => r()));
+    // give detached flush child time to exit after socket destruction
+    await new Promise((r) => setTimeout(r, 300));
     if (prevHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = prevHome;
     rmSync(homeDir, { recursive: true, force: true });

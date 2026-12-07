@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Project-only Claude Code hook. Reads a per-project policy file, fails closed on any
 // mismatch. Local mode forwards a redacted+sealed event to the local Quoli ingest.
-// Delivery mode durably admits the event to the project outbox, then schedules one detached
-// flush. Never prints to stdout (hook decisions) and always exits 0.
+// Delivery mode durably admits the event to the project outbox through the known CLI entry
+// beside this hook, then schedules one detached flush. Never prints to stdout and exits 0.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const MAX_BODY = 2 * 1024 * 1024;
 const SECRETS = [
@@ -40,7 +42,7 @@ try {
   const args = process.argv.slice(2);
   const markAt = args.indexOf("--quoli-project-capture-v1");
   const policyFile = markAt >= 0 ? args[markAt + 1] : args[0];
-  if (typeof policyFile !== "string" || !policyFile) process.exit(0);
+  if (typeof policyFile !== "string" || !policyFile || !isAbsolute(policyFile)) process.exit(0);
 
   const policy = JSON.parse(readFileSync(policyFile, "utf8"));
   if (policy?.version !== 1 || typeof policy.root !== "string" || !isAbsolute(policy.root))
@@ -48,7 +50,6 @@ try {
   if (!Number.isInteger(policy.port) || policy.port <= 0 || policy.port > 65535) process.exit(0);
   const mode = policy.mode === undefined ? "local" : policy.mode;
   if (mode !== "local" && mode !== "delivery") process.exit(0);
-  if (mode === "delivery" && !validCli(policy.cli)) process.exit(0);
   const root = real(policy.root);
   if (!root) process.exit(0);
   // The enrolled root must still be a real git checkout top level.
@@ -70,14 +71,17 @@ try {
   // the same enrolled root.
   if (gitTop(realCwd) !== root) process.exit(0);
 
+  // Bind to the installation's policy location, not runtime QUOLI_HOME.
+  const quoliHome = dirname(dirname(policyFile));
+
   if (mode === "delivery") {
-    const recorded = runRecord(policy, policyFile, body);
-    if (recorded) scheduleFlush(policy);
+    const cli = cliArgs();
+    if (!cli) process.exit(0);
+    const recorded = runRecord(cli, quoliHome, policyFile, body);
+    if (recorded) scheduleFlush(cli, quoliHome, policy.root);
     process.exit(0);
   }
 
-  // Bind token to the installation's policy location, not runtime QUOLI_HOME.
-  const quoliHome = dirname(dirname(policyFile));
   const token = readToken(join(quoliHome, "token"));
   if (!token) process.exit(0);
   await fetch(`http://127.0.0.1:${policy.port}/ingest?agent=claude-code`, {
@@ -92,40 +96,46 @@ try {
 }
 process.exit(0);
 
-function validCli(cli) {
-  return (
-    !!cli &&
-    typeof cli === "object" &&
-    !Array.isArray(cli) &&
-    typeof cli.script === "string" &&
-    isAbsolute(cli.script) &&
-    cli.script.length <= 4096 &&
-    Array.isArray(cli.execArgv) &&
-    cli.execArgv.length <= 64 &&
-    cli.execArgv.every((x) => typeof x === "string" && x.length <= 4096)
-  );
+function cliArgs() {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const mjs = join(here, "cli.mjs");
+    if (existsSync(mjs)) return [mjs];
+    const ts = join(here, "cli.ts");
+    if (existsSync(ts)) {
+      const req = createRequire(import.meta.url);
+      const tsx = req.resolve("tsx");
+      if (typeof tsx !== "string" || !tsx) return null;
+      return ["--import", tsx, ts];
+    }
+  } catch {}
+  return null;
 }
 
-function runRecord(policy, policyFile, body) {
+function runRecord(cli, quoliHome, policyFile, body) {
   try {
-    const r = spawnSync(
-      process.execPath,
-      [...policy.cli.execArgv, policy.cli.script, "project", "record", "--policy", policyFile],
-      { input: body, stdio: ["pipe", "ignore", "ignore"], timeout: 5000, windowsHide: true },
-    );
+    const r = spawnSync(process.execPath, [...cli, "project", "record", "--policy", policyFile], {
+      input: body,
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 5000,
+      windowsHide: true,
+      env: { ...process.env, QUOLI_HOME: quoliHome },
+    });
     return r.status === 0 && !r.error;
   } catch {
     return false;
   }
 }
 
-function scheduleFlush(policy) {
+function scheduleFlush(cli, quoliHome, root) {
   try {
-    const child = spawn(
-      process.execPath,
-      [...policy.cli.execArgv, policy.cli.script, "project", "flush", policy.root],
-      { stdio: "ignore", detached: true, windowsHide: true, timeout: 15000 },
-    );
+    const child = spawn(process.execPath, [...cli, "project", "flush", root], {
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+      timeout: 15000,
+      env: { ...process.env, QUOLI_HOME: quoliHome },
+    });
     child.on("error", () => {});
     child.unref();
   } catch {

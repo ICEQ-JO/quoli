@@ -14,6 +14,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { linkProject, PROJECT_CONSENT, projectLinkFile } from "../server/project-link.ts";
 import {
   doctorProjectCapture,
   installProjectCapture,
@@ -23,7 +24,6 @@ import {
   projectSetupCli,
   removeProjectCapture,
 } from "../server/project-setup.ts";
-import { linkProject, PROJECT_CONSENT, projectLinkFile } from "../server/project-link.ts";
 import { unseal } from "../server/token.ts";
 
 interface TestHook {
@@ -313,7 +313,10 @@ test("project setup --delivery requires a valid binding and records mode", async
   const prevHome = process.env.QUOLI_HOME;
   process.env.QUOLI_HOME = homeDir;
   try {
-    assert.throws(() => installProjectCapture(root, { delivery: true }), /No valid project connection/);
+    assert.throws(
+      () => installProjectCapture(root, { delivery: true }),
+      /No valid project connection/,
+    );
     assert.equal(existsSync(projectPolicyFile(root)), false);
 
     await linkProject(
@@ -335,8 +338,7 @@ test("project setup --delivery requires a valid binding and records mode", async
 
     const out = installProjectCapture(root, { delivery: true });
     assert.equal(out.policy.mode, "delivery");
-    assert.equal(typeof out.policy.cli?.script, "string");
-    assert.ok(Array.isArray(out.policy.cli?.execArgv));
+    assert.equal(out.policy.version, 1);
 
     const doc = doctorProjectCapture(root);
     assert.equal(doc.installed, true);
@@ -644,7 +646,7 @@ test("doctor checks per-event coverage and CLI rejects bad args / non-healthy do
       const doc = JSON.parse(logs[logs.length - 1]);
       assert.equal(doc.installed, false);
       assert.equal(doc.eventEvidence.spoolPresent, false);
-      assert.ok(String(doc.eventEvidence.note).includes("No event evidence"));
+      assert.ok(String(doc.eventEvidence.note).includes("does not prove"));
     } finally {
       console.log = orig;
     }

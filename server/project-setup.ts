@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { TARGETS, validateRepo } from "./connect.ts";
@@ -24,7 +24,6 @@ export interface ProjectCapturePolicy {
   root: string;
   port: number;
   mode?: ProjectCaptureMode;
-  cli?: { script: string; execArgv: string[] };
 }
 
 export interface ProjectSetupDoctor {
@@ -36,7 +35,7 @@ export interface ProjectSetupDoctor {
   policy: ProjectCapturePolicy | null;
   errors: string[];
   hookCommand: string | null;
-  eventEvidence: { spoolPresent: false; note: string };
+  eventEvidence: { spoolPresent: boolean; note: string };
   delivery?: {
     connected: boolean;
     pending?: number;
@@ -102,33 +101,12 @@ function validPolicy(value: unknown, root: string): value is ProjectCapturePolic
   const mode = v.mode === undefined ? "local" : v.mode;
   if (mode !== "local" && mode !== "delivery") return false;
   if (v.mode !== undefined && typeof v.mode !== "string") return false;
-  if (mode === "delivery") {
-    const cli = v.cli;
-    if (!cli || typeof cli !== "object" || Array.isArray(cli)) return false;
-    const c = cli as Record<string, unknown>;
-    if (typeof c.script !== "string" || !isAbsolute(c.script) || c.script.length > 4096)
-      return false;
-    if (!Array.isArray(c.execArgv) || c.execArgv.length > 64) return false;
-    if (c.execArgv.some((x) => typeof x !== "string" || (x as string).length > 4096)) return false;
-  }
   return true;
 }
 
 export function policyMode(policy: ProjectCapturePolicy | null): ProjectCaptureMode | null {
   if (!policy) return null;
   return policy.mode === "delivery" ? "delivery" : "local";
-}
-
-function cliInvocation(): { script: string; execArgv: string[] } {
-  const script = process.argv[1];
-  if (typeof script !== "string" || !script)
-    throw new Error("Cannot determine CLI entry for project capture");
-  const resolved = resolve(script);
-  if (!isAbsolute(resolved)) throw new Error("Cannot determine CLI entry for project capture");
-  return {
-    script: resolved,
-    execArgv: process.execArgv.filter((a): a is string => typeof a === "string"),
-  };
 }
 
 export function loadProjectPolicy(root: string): ProjectCapturePolicy | null {
@@ -340,7 +318,7 @@ function uninstallSettings(file: string): { changed: boolean } {
 
 export function installProjectCapture(
   rootInput: string,
-  opts: { port?: number; delivery?: boolean; cli?: { script: string; execArgv: string[] } } = {},
+  opts: { port?: number; delivery?: boolean } = {},
 ): { root: string; policyFile: string; settingsFile: string; policy: ProjectCapturePolicy } {
   const root = assertProjectRoot(rootInput);
   if (opts.delivery && !loadProjectLink(root))
@@ -349,7 +327,7 @@ export function installProjectCapture(
     );
   const port = portNumber(opts.port);
   const policy: ProjectCapturePolicy = opts.delivery
-    ? { version: 1, root, port, mode: "delivery", cli: opts.cli ?? cliInvocation() }
+    ? { version: 1, root, port, mode: "delivery" }
     : { version: 1, root, port, mode: "local" };
   const pFile = projectPolicyFile(root);
   const sFile = join(root, SETTINGS);
@@ -388,7 +366,7 @@ export function removeProjectCapture(rootInput: string): { root: string; removed
 
 function readOutboxStatus(root: string, link: { projectId: string; sourceId: string } | null) {
   const file = projectLinkFile(root).replace(/\.json$/, ".outbox.db");
-  if (!existsSync(file)) return undefined;
+  if (!existsSync(file)) return { present: false as const };
   try {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
@@ -413,6 +391,7 @@ function readOutboxStatus(root: string, link: { projectId: string; sourceId: str
             | undefined)
         : undefined;
       return {
+        present: true as const,
         pending: Number(total?.n ?? 0),
         pendingForSource: Number(current?.n ?? 0),
         bytes: Number(total?.bytes ?? 0),
@@ -425,7 +404,7 @@ function readOutboxStatus(root: string, link: { projectId: string; sourceId: str
       db.close();
     }
   } catch {
-    return undefined;
+    return { present: true as const, error: "outbox exists but could not be read" as const };
   }
 }
 
@@ -451,8 +430,6 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
   const link = loadProjectLink(root);
   if (mode === "delivery" && !link)
     errors.push("delivery mode requires a valid project connection for this checkout");
-  if (mode === "delivery" && policy?.cli?.script && !existsSync(policy.cli.script))
-    errors.push("delivery mode CLI entry is missing; reinstall project capture");
 
   try {
     const { settings } = readSettings(sFile);
@@ -489,8 +466,27 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
     errors.push(error instanceof Error ? error.message : "Could not read Claude settings");
   }
 
+  const queueFile = projectLinkFile(root).replace(/\.json$/, ".outbox.db");
+  const queuePresent = existsSync(queueFile);
+  const outbox = mode === "delivery" ? readOutboxStatus(root, link) : undefined;
+  if (outbox && "error" in outbox) errors.push("outbox exists but could not be read");
   const delivery =
-    mode === "delivery" ? { connected: !!link, ...readOutboxStatus(root, link) } : undefined;
+    mode === "delivery"
+      ? {
+          connected: !!link,
+          ...(outbox && !("error" in outbox) && outbox.present
+            ? {
+                pending: outbox.pending,
+                pendingForSource: outbox.pendingForSource,
+                bytes: outbox.bytes,
+                gaps: outbox.gaps,
+                blocked: outbox.blocked,
+                lastError: outbox.lastError,
+                retryAt: outbox.retryAt,
+              }
+            : {}),
+        }
+      : undefined;
 
   return {
     root,
@@ -502,8 +498,10 @@ export function doctorProjectCapture(rootInput: string): ProjectSetupDoctor {
     errors,
     hookCommand,
     eventEvidence: {
-      spoolPresent: false,
-      note: "No event evidence is checked by doctor. A present hook/policy does not prove live capture or cloud delivery.",
+      spoolPresent: queuePresent,
+      note: queuePresent
+        ? "Local outbox exists; counters do not prove acknowledged delivery or complete capture."
+        : "No local outbox is present. A present hook/policy does not prove live capture or cloud delivery.",
     },
     ...(delivery ? { delivery } : {}),
   };
