@@ -7,6 +7,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  type Stats,
 } from "node:fs";
 import { isAbsolute, relative } from "node:path";
 import {
@@ -22,6 +23,7 @@ import {
   type ProjectContextOmission,
   type ProjectContextOmissionReason,
   type ProjectContextWorktreeState,
+  projectContextManifestBytes,
 } from "../shared/project-context.ts";
 import { validateRepo } from "./connect.ts";
 import { nativePath } from "./paths.ts";
@@ -239,10 +241,6 @@ function parseStage(tokens: string[]): Map<string, StageEntry[]> {
   return out;
 }
 
-function kindFor(status: StatusKind): ProjectContextFileKind {
-  return status;
-}
-
 function fail(reason: string): never {
   throw new Error(reason);
 }
@@ -257,7 +255,30 @@ function normalizeGitPath(s: string): { path: string; nestedRepo: boolean } {
   return { path: s, nestedRepo: false };
 }
 
-function parentInsideRoot(root: string, abs: string, nestedRepoDirs: Set<string>): boolean {
+function sameIdentity(a: Stats, b: Stats): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.mode === b.mode &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs
+  );
+}
+
+function observe(path: string, st: Stats, observed: Map<string, Stats>): void {
+  const previous = observed.get(path);
+  if (previous && !sameIdentity(previous, st))
+    fail("Checkout changed during capture; retry the publish");
+  observed.set(path, st);
+}
+
+function parentInsideRoot(
+  root: string,
+  abs: string,
+  nestedRepoDirs: Set<string>,
+  observed: Map<string, Stats>,
+): boolean {
   // Walk parent segments and ensure no symlink escapes root and no nested git boundary exists.
   const rel = relative(root, abs);
   if (!rel || rel === "." || isAbsolute(rel) || rel.split(/[\\/]/)[0] === "..") return false;
@@ -276,6 +297,7 @@ function parentInsideRoot(root: string, abs: string, nestedRepoDirs: Set<string>
     }
     if (st.isSymbolicLink()) return false;
     if (!st.isDirectory()) return false;
+    observe(cur, st, observed);
     let real: string;
     try {
       real = realpathSync.native(cur);
@@ -297,20 +319,26 @@ function parentInsideRoot(root: string, abs: string, nestedRepoDirs: Set<string>
   return true;
 }
 
-function readBoundedRegularFile(abs: string, size: number): Buffer | null {
+function readBoundedRegularFile(
+  abs: string,
+  expected: Stats,
+  checkBoundary: () => boolean,
+): Buffer | null {
   // Fail closed when O_NOFOLLOW is unavailable.
   const O_NOFOLLOW = constants.O_NOFOLLOW;
   if (O_NOFOLLOW === undefined) return null;
   let fd: number;
   try {
-    fd = openSync(abs, constants.O_RDONLY | O_NOFOLLOW);
+    fd = openSync(abs, constants.O_RDONLY | O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return null;
   }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return null;
-    if (st.size !== size) return null;
+    if (!sameIdentity(st, expected)) fail("Checkout changed during capture; retry the publish");
+    // shortcut: path APIs cannot defeat hostile ancestor swaps; use descriptor-relative opens if that threat must be supported.
+    if (!checkBoundary()) fail("Checkout changed during capture; retry the publish");
     if (st.size > PROJECT_CONTEXT_MAX_FILE_BYTES) return null;
     const buf = Buffer.allocUnsafe(st.size);
     let off = 0;
@@ -321,16 +349,20 @@ function readBoundedRegularFile(abs: string, size: number): Buffer | null {
     }
     if (off !== st.size) return null;
     const st2 = fstatSync(fd);
-    if (st2.size !== st.size || st2.mtimeMs !== st.mtimeMs) return null;
-    if (st2.dev !== st.dev || (st.ino !== 0 && st2.ino !== st.ino)) return null;
+    if (!sameIdentity(st2, st)) fail("Checkout changed during capture; retry the publish");
     return buf;
   } finally {
     closeSync(fd);
   }
 }
 
-export function captureProjectContext(rootInput: string): CapturedContext {
+export function captureProjectContext(
+  rootInput: string,
+  hooks: { afterProbe?: (path: string) => void } = {},
+): CapturedContext {
   const root = canonicalRoot(rootInput);
+  const observed = new Map<string, Stats>();
+  observe(root, lstatSync(root), observed);
   const recordedAt = new Date().toISOString();
   const head = gitText(root, ["rev-parse", "HEAD"]) || null;
   if (head !== null && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head))
@@ -432,7 +464,7 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     }
 
     const stEntry = status.get(path);
-    const kind: ProjectContextFileKind = stEntry ? kindFor(stEntry.kind) : "tracked";
+    const kind: ProjectContextFileKind = stEntry ? stEntry.kind : "tracked";
     const oldPath = stEntry?.kind === "renamed" ? (stEntry.oldPath ?? null) : null;
     if (oldPath !== null) {
       if (!validPathShape(oldPath) || redactionChanges(oldPath))
@@ -457,7 +489,7 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       addOmission(path, "outside_root");
       continue;
     }
-    if (!parentInsideRoot(root, abs, nestedRepoDirs)) {
+    if (!parentInsideRoot(root, abs, nestedRepoDirs, observed)) {
       addOmission(path, "outside_root");
       continue;
     }
@@ -509,12 +541,15 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       continue;
     }
 
-    const content = readBoundedRegularFile(abs, lst.size);
+    const content = readBoundedRegularFile(abs, lst, () => {
+      observe(root, lstatSync(root), observed);
+      return (
+        realpathSync.native(root) === root &&
+        parentInsideRoot(root, abs, nestedRepoDirs, observed) &&
+        realpathSync.native(abs) === real
+      );
+    });
     if (content === null) {
-      // Unsupported/no-follow boundary or changed/unreadable.
-      // Fail closed only for no-follow unsupported? readBoundedRegularFile returns null for many cases.
-      // Distinguish unreadable vs unsupported by checking O_NOFOLLOW availability.
-      const constants = (require("node:fs") as typeof import("node:fs")).constants;
       if (constants.O_NOFOLLOW === undefined)
         fail("Checkout cannot be captured safely on this platform");
       addOmission(path, "unreadable");
@@ -527,7 +562,7 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     } catch {
       fail("Checkout changed during capture; retry the publish");
     }
-    if (lst2.size !== lst.size || lst2.mtimeMs !== lst.mtimeMs || !lst2.isFile())
+    if (!sameIdentity(lst2, lst) || !lst2.isFile())
       fail("Checkout changed during capture; retry the publish");
     let real2: string;
     try {
@@ -536,6 +571,8 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       fail("Checkout changed during capture; retry the publish");
     }
     if (real2 !== real) fail("Checkout changed during capture; retry the publish");
+    observe(abs, lst2, observed);
+    hooks.afterProbe?.(path);
 
     if (content.length > PROJECT_CONTEXT_MAX_FILE_BYTES) {
       addOmission(path, "oversized");
@@ -551,16 +588,6 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     const stageEntries = stage.get(path) ?? [];
     if (kind === "tracked" && stageEntries.length === 1 && stageEntries[0].stage === 0) {
       blob_sha = stageEntries[0].oid;
-    } else if (
-      kind !== "untracked" &&
-      kind !== "added" &&
-      stageEntries.length === 1 &&
-      stageEntries[0].stage === 0 &&
-      stEntry?.kind === undefined
-    ) {
-      blob_sha = stageEntries[0].oid;
-    } else {
-      blob_sha = null;
     }
 
     totalBytes += content.length;
@@ -568,9 +595,6 @@ export function captureProjectContext(rootInput: string): CapturedContext {
       fail("Checkout inventory exceeds the supported limit");
     addFile({ path, kind, blob_sha, size_bytes: content.length, text: true, old_path: oldPath });
   }
-
-  // Deleted paths from status that may not be in candidates (should be rare) - already handled.
-  // Keep no second pass.
 
   files.sort((a, b) => cmpUtf8(a.path, b.path));
   omissions.sort((a, b) => cmpUtf8(a.path, b.path));
@@ -598,14 +622,7 @@ export function captureProjectContext(rootInput: string): CapturedContext {
 
   const count = manifest.files.length + manifest.omissions.length;
   if (count > PROJECT_CONTEXT_MAX_FILES) fail("Checkout inventory exceeds the supported limit");
-  const json = JSON.stringify(manifest);
-  const jsonBytes = Buffer.byteLength(json, "utf8");
-  // Conservative for jsonb::text spacing overhead (server adds spaces after ':' and ',').
-  const conservative = jsonBytes + count * 4 + 16;
-  if (
-    jsonBytes > PROJECT_CONTEXT_MAX_MANIFEST_BYTES ||
-    conservative > PROJECT_CONTEXT_MAX_MANIFEST_BYTES
-  ) {
+  if (projectContextManifestBytes(manifest) > PROJECT_CONTEXT_MAX_MANIFEST_BYTES) {
     fail("Checkout inventory exceeds the supported limit");
   }
   for (const f of manifest.files) {
@@ -642,6 +659,23 @@ export function captureProjectContext(rootInput: string): CapturedContext {
     Buffer.concat(trackedRaw.map((b) => Buffer.concat([b, Buffer.from([0])]))).toString("hex")
   ) {
     fail("Checkout changed during capture; retry the publish");
+  }
+
+  const stageRaw2 = gitNulBuffers(root, ["ls-files", "-s", "-z"]);
+  if (
+    !stageRaw2 ||
+    stageRaw2.length !== stageRaw.length ||
+    stageRaw2.some((entry, i) => !entry.equals(stageRaw[i]))
+  )
+    fail("Checkout changed during capture; retry the publish");
+  for (const [path, st] of observed) {
+    let current: Stats;
+    try {
+      current = lstatSync(path);
+    } catch {
+      fail("Checkout changed during capture; retry the publish");
+    }
+    if (!sameIdentity(st, current)) fail("Checkout changed during capture; retry the publish");
   }
 
   return { manifest, recordedAt };

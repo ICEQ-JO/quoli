@@ -6,6 +6,15 @@ export const PROJECT_CONTEXT_MAX_FILE_BYTES = 512 * 1024;
 export const PROJECT_CONTEXT_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 export const PROJECT_CONTEXT_STATUS = "inventory_ready" as const;
 
+// PostgreSQL jsonb adds separator spaces; keep admission below its encoded limit.
+export function projectContextManifestBytes(manifest: ProjectContextManifest): number {
+  return (
+    new TextEncoder().encode(JSON.stringify(manifest)).length +
+    (manifest.files.length + manifest.omissions.length) * 20 +
+    64
+  );
+}
+
 export type ProjectContextWorktreeState = "clean" | "dirty" | "unknown";
 export type ProjectContextFileKind =
   | "tracked"

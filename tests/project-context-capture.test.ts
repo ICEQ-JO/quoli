@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,14 +72,108 @@ test("capture omits symlinks/nested repos and does not read symlink target bytes
   }
 });
 
-test("capture detects observable git mutation during scan window is bounded by final check", () => {
-  // Not a timing race; we verify final check catches changed head/status by mutating before capture?
-  // Instead assert explicit failure on changed repo state helper via direct mutation between calls is not promised.
-  // Minimal deterministic check: capture fails when path is invalid.
+test("capture rejects a dirty file changed after probing even when size, mtime and Git status stay equal", () => {
   const f = repo();
   try {
-    writeFileSync(join(f.root, "bad\nname.txt"), "x\n");
+    const file = join(f.root, "a.txt");
+    writeFileSync(file, "dirty-one\n");
+    const before = statSync(file);
+    let probed = false;
+    assert.throws(
+      () =>
+        captureProjectContext(f.root, {
+          afterProbe(path) {
+            if (path === "a.txt") {
+              probed = true;
+              writeFileSync(file, "dirty-two\n");
+              utimesSync(file, before.atime, before.mtime);
+            }
+          },
+        }),
+      /Checkout changed during capture/,
+    );
+    assert.equal(probed, true);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("capture rejects index mutation after probing", () => {
+  const f = repo();
+  try {
+    assert.throws(
+      () =>
+        captureProjectContext(f.root, {
+          afterProbe() {
+            git(f.root, ["update-index", "--chmod=+x", "a.txt"]);
+          },
+        }),
+      /Checkout changed during capture/,
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("capture rejects invalid UTF8 names and omits invalid UTF8 content", () => {
+  const f = repo();
+  try {
+    writeFileSync(join(f.root, "binary.txt"), Buffer.from([0xc3, 0x28]));
+    assert.equal(
+      captureProjectContext(f.root).manifest.omissions.find((o) => o.path === "binary.txt")?.reason,
+      "binary",
+    );
+    const invalid = Buffer.concat([Buffer.from(`${f.root}/invalid-`), Buffer.from([0xff])]);
+    writeFileSync(invalid, "synthetic");
     assert.throws(() => captureProjectContext(f.root), /cannot be represented safely/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("capture counts Unicode codepoints through the 512-character nested path boundary", () => {
+  const f = repo();
+  try {
+    const segments = Array(12).fill("😀".repeat(40));
+    const dir = join(f.root, ...segments);
+    mkdirSync(dir, { recursive: true });
+    const relative = [...segments, "x".repeat(20)].join("/");
+    assert.equal([...relative].length, 512);
+    writeFileSync(join(f.root, relative), "x");
+    assert.ok(captureProjectContext(f.root).manifest.files.some((file) => file.path === relative));
+    writeFileSync(join(dir, "x".repeat(21)), "x");
+    assert.throws(() => captureProjectContext(f.root), /cannot be represented safely/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("capture enforces admitted file size and 5000-entry boundaries", () => {
+  const f = repo();
+  try {
+    writeFileSync(join(f.root, "at-limit.txt"), Buffer.alloc(512 * 1024, 97));
+    writeFileSync(join(f.root, "too-large.txt"), Buffer.alloc(512 * 1024 + 1, 97));
+    const c = captureProjectContext(f.root).manifest;
+    assert.equal(c.files.find((file) => file.path === "at-limit.txt")?.size_bytes, 512 * 1024);
+    assert.equal(c.omissions.find((file) => file.path === "too-large.txt")?.reason, "oversized");
+    rmSync(join(f.root, "at-limit.txt"));
+    rmSync(join(f.root, "too-large.txt"));
+    for (let i = 0; i < 4999; i++)
+      writeFileSync(join(f.root, `f${i.toString().padStart(4, "0")}`), "");
+    assert.equal(captureProjectContext(f.root).manifest.files.length, 5000);
+    writeFileSync(join(f.root, "one-too-many"), "");
+    assert.throws(() => captureProjectContext(f.root), /exceeds the supported limit/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("capture rejects a manifest above its encoded byte budget", () => {
+  const f = repo();
+  try {
+    for (let i = 0; i < 3500; i++)
+      writeFileSync(join(f.root, `${i.toString().padStart(4, "0")}${"x".repeat(235)}`), "");
+    assert.throws(() => captureProjectContext(f.root), /exceeds the supported limit/);
   } finally {
     f.cleanup();
   }

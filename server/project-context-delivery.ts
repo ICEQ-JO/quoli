@@ -6,11 +6,10 @@ import {
   PROJECT_CONTEXT_STATUS,
   type ProjectContextManifest,
   type ProjectContextPublishReply,
+  projectContextManifestBytes,
 } from "../shared/project-context.ts";
 import { validateRepo } from "./connect.ts";
-import { nativePath } from "./paths.ts";
 import { captureProjectContext } from "./project-context-capture.ts";
-import { redact } from "./redact.ts";
 import {
   loadProjectLink,
   type ProjectLink,
@@ -18,6 +17,7 @@ import {
   projectService,
   readProjectReply,
 } from "./project-link.ts";
+import { redact } from "./redact.ts";
 
 type Failure = "network" | "service" | "protocol" | "authorization" | "schema" | "conflict";
 
@@ -60,12 +60,10 @@ function validSequence(value: unknown): value is number {
 }
 
 function manifestWithinBudget(text: string, manifest: ProjectContextManifest): boolean {
-  const bytes = Buffer.byteLength(text, "utf8");
-  if (bytes > 1024 * 1024) return false;
-  const entries = manifest.files.length + manifest.omissions.length;
-  // Conservative jsonb::text spacing overhead over compact JSON.
-  const overhead = entries * 20 + 64;
-  return bytes + overhead <= 1024 * 1024;
+  return (
+    Buffer.byteLength(text, "utf8") <= 1024 * 1024 &&
+    projectContextManifestBytes(manifest) <= 1024 * 1024
+  );
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -75,16 +73,43 @@ function isReply(value: unknown, link: ProjectLink): value is ProjectContextPubl
   if (v.schema_version !== 1) return false;
   if (v.project_id !== link.projectId || v.source_id !== link.sourceId) return false;
   if (typeof v.revision_id !== "string" || !UUID.test(v.revision_id)) return false;
-  if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest)) return false;
+  if (typeof v.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(v.revision_digest))
+    return false;
   if (v.status !== PROJECT_CONTEXT_STATUS) return false;
   if (typeof v.duplicate !== "boolean") return false;
   const keys = Object.keys(v).sort();
-  const expected = ["duplicate","project_id","revision_digest","revision_id","schema_version","source_id","status"];
-  if (keys.length !== expected.length || keys.some((k,i)=>k!==expected[i])) return false;
+  const expected = [
+    "duplicate",
+    "project_id",
+    "revision_digest",
+    "revision_id",
+    "schema_version",
+    "source_id",
+    "status",
+  ];
+  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
   return true;
 }
-const FILE_KIND = new Set(["tracked","untracked","modified","added","deleted","renamed","conflicted","typechange"]);
-const OMISSION_REASON = new Set(["sensitive_name","outside_root","symlink","binary","oversized","unreadable","git_metadata","excluded_policy"]);
+const FILE_KIND = new Set([
+  "tracked",
+  "untracked",
+  "modified",
+  "added",
+  "deleted",
+  "renamed",
+  "conflicted",
+  "typechange",
+]);
+const OMISSION_REASON = new Set([
+  "sensitive_name",
+  "outside_root",
+  "symlink",
+  "binary",
+  "oversized",
+  "unreadable",
+  "git_metadata",
+  "excluded_policy",
+]);
 
 function redactionStable(path: string): boolean {
   // Use existing redact helper; reject secret-shaped values that redact would mask.
