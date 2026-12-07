@@ -72,6 +72,7 @@ Observed (nonsecret, this run):
 - `npx biome check scripts/check-project-gateway.mjs docs/project-gateway-check.md` exited 0.
 - `pnpm pack:release` exited 0 (release built).
 - Full harness exited 0 and printed cleanup verified (`gateway-check: cleanup verified (owned resources removed)`).
+- Coordinator rerun initially hit a transient SQLite lock while inspecting the detached offline flush. The read-only inspection now uses a 500ms busy timeout and retries only SQLITE_BUSY/SQLITE_LOCKED within the existing 25s deadline, always closing its connection. The coordinator rerun passed the entire gateway matrix and cleanup. Error diagnostics retain the original failing phase.
 - `QUOLI_GWCHECK_FAIL_AFTER=start-postgres ... node scripts/check-project-gateway.mjs` exited 1 with `deliberate fail-after:start-postgres`; no `quoli.gwcheck.run` Docker containers/networks remained after the run.
 - Gateway ready on loopback proxy; unsafe-override/canary self-tests passed.
 - Owner create/start over HTTP; foreign/anon owner RPC denials (500/P0002, 401/42501); copied-release `project link`; replay rejected (500/P0002); copied-release `project setup --delivery`.

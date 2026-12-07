@@ -669,7 +669,7 @@ async function main() {
     resources: { network: net, postgres: pgName, postgrest: apiName },
   };
 
-  try {
+  {
     mark("create-network");
     docker(["network", "create", "--label", `${OWNED_LABEL}=${runId}`, net], { timeout: 30_000 });
     maybeFailAfter("create-network");
@@ -948,17 +948,23 @@ async function main() {
     let settled = null;
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
-      outbox?.close();
-      outbox = new DatabaseSync(outboxPath, { readOnly: true });
-      const pending = Number(outbox.prepare("SELECT COUNT(*) AS n FROM pending").get().n);
-      const delivery = outbox
-        .prepare("SELECT error, blocked, lease, retry_at FROM delivery LIMIT 1")
-        .get();
-      outbox.close();
-      outbox = undefined;
-      if (pending === 1 && delivery && delivery.error && !delivery.lease) {
-        settled = { pending, delivery };
-        break;
+      try {
+        outbox = new DatabaseSync(outboxPath, { readOnly: true });
+        outbox.exec("PRAGMA busy_timeout=500");
+        const pending = Number(outbox.prepare("SELECT COUNT(*) AS n FROM pending").get().n);
+        const delivery = outbox
+          .prepare("SELECT error, blocked, lease, retry_at FROM delivery LIMIT 1")
+          .get();
+        if (pending === 1 && delivery && delivery.error && !delivery.lease) {
+          settled = { pending, delivery };
+          break;
+        }
+      } catch (error) {
+        // Detached delivery may briefly hold SQLite while the harness inspects it.
+        if (error?.errcode !== 5 && error?.errcode !== 6) throw error;
+      } finally {
+        outbox?.close();
+        outbox = undefined;
       }
       await delay(200);
     }
@@ -2200,8 +2206,6 @@ async function main() {
     };
     assertNoSecrets(JSON.stringify(report), "final report");
     console.log(JSON.stringify(report, null, 2));
-  } finally {
-    mark("cleanup");
   }
 }
 
