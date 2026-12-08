@@ -215,15 +215,7 @@ async function buildGraphFromSource(
   src: SourceInput,
   grammarDir: string,
   runtimeWasm: string,
-): Promise<
-  CodeGraph & {
-    _parsed: number;
-    _cached: number;
-    _skipped: number;
-    _candidates: number;
-    _sqlCandidates: number;
-  }
-> {
+): Promise<CodeGraph> {
   const started = Date.now();
   const candidates = src.listed.filter(
     (p) => BY_EXT[extname(p).toLowerCase()] && !IGNORED_DIR.test(p) && !SKIPPED_NAME.test(p),
@@ -415,11 +407,6 @@ async function buildGraphFromSource(
       skipped,
       ms: Date.now() - started,
     },
-    _parsed: parsed,
-    _cached: cached,
-    _skipped: skipped,
-    _candidates: candidates.length,
-    _sqlCandidates: sqlCandidates.length,
   };
 }
 
@@ -463,13 +450,7 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
     o.runtimeWasm,
   );
   // strip internal counters
-  const { _parsed, _cached, _skipped, _candidates, _sqlCandidates, ...pub } = graph;
-  void _parsed;
-  void _cached;
-  void _skipped;
-  void _candidates;
-  void _sqlCandidates;
-  return pub;
+  return graph;
 }
 
 export async function buildCodeGraphFromArtifact(
@@ -504,19 +485,21 @@ export async function buildCodeGraphFromArtifact(
     o.grammarDir,
     o.runtimeWasm,
   );
-  const { _parsed, _cached, _skipped, _candidates, _sqlCandidates, ...pub } = graph;
-  void _parsed;
-  void _cached;
-  void _skipped;
-  void _candidates;
-  void _sqlCandidates;
-  const base = pub as CodeGraph;
+  const base = graph;
   // Record manifest head only; never infer commit from Git.
   base.commit = validated.headCommit;
 
   const admitted = new Set(validated.files.keys());
   const configConsumed = (p: string) =>
     /(^|\/)(package\.json|tsconfig[^/]*\.json|jsconfig[^/]*\.json|go\.mod)$/.test(p);
+  // Reuse existing filter decisions: files filtered before candidate parsing are skipped.
+  for (const p of admitted) {
+    const ext = extname(p).toLowerCase();
+    const code = !!BY_EXT[ext];
+    const sql = /\.(sql|prisma)$/.test(p);
+    if ((code || sql) && IGNORED_DIR.test(p)) skippedPaths.add(p);
+    if (code && SKIPPED_NAME.test(p)) skippedPaths.add(p);
+  }
   const unsupportedFiles = [...admitted]
     .filter((p) => {
       const ext = extname(p).toLowerCase();

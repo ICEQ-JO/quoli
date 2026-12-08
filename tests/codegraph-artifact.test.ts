@@ -419,17 +419,26 @@ test("empty/redacted/partial/capped inputs are explicit", async () => {
   );
 });
 
-test("no git/fs fallback and no source execution: executable git canary + disk-only target never resolved", async () => {
+test("no git/fs fallback and no source execution: executable git canary + ts.sys/fs boundary canary", async () => {
   const dir = mkdtempSync(join(tmpdir(), "quoli-art-gitcanary-"));
   const oldPath = process.env.PATH;
+  const ts = await import("typescript-compiler");
+  const sys = (ts.default as any).sys;
+  const real = {
+    readFile: sys.readFile,
+    readDirectory: sys.readDirectory,
+    fileExists: sys.fileExists,
+    directoryExists: sys.directoryExists,
+    realpath: sys.realpath,
+    getCurrentDirectory: sys.getCurrentDirectory,
+  };
+  const sysCalls: string[] = [];
   try {
     mkdirSync(join(dir, "src"), { recursive: true });
     mkdirSync(join(dir, "bin"), { recursive: true });
-    // exists on disk only; must never be read by artifact build
-    writeFileSync(
-      join(dir, "src", "dep.ts"),
-      "export const dep = 'FROM_DISK_CANARY';\nexport function sideEffect(){ throw new Error('executed'); }\n",
-    );
+    // disk-only canaries (must never be read)
+    writeFileSync(join(dir, "src", "dep.ts"), "export const dep = 'FROM_DISK_CANARY';\n");
+    writeFileSync(join(dir, "base.json"), '{"compilerOptions":{"strict":true}}');
     // executable git canary: records invocation and fails
     const gitLog = join(dir, "git-called.txt");
     const gitBin = join(dir, "bin", "git");
@@ -445,17 +454,36 @@ test("no git/fs fallback and no source execution: executable git canary + disk-o
     );
     const files = [
       file("src/main.ts", `import { dep } from "./dep";\nexport function main() { return dep; }\n`),
-      // dep.ts and tsconfig.json intentionally not admitted (missing bytes / config)
+      // valid tsconfig extends a disk-only canary; extends target is NOT admitted
+      file(
+        "tsconfig.json",
+        JSON.stringify({ extends: "./base.json", compilerOptions: { baseUrl: "." } }),
+      ),
     ];
+
+    for (const name of [
+      "readFile",
+      "readDirectory",
+      "fileExists",
+      "directoryExists",
+      "realpath",
+      "getCurrentDirectory",
+    ] as const) {
+      sys[name] = (...args: unknown[]) => {
+        sysCalls.push(`${name}:${String(args[0] ?? "")}`);
+        throw new Error(`ts.sys.${name} must not be called by artifact build`);
+      };
+    }
 
     process.env.PATH = `${join(dir, "bin")}:${oldPath ?? ""}`;
     const g = await buildCodeGraphFromArtifact({ manifest: envelope(m), files, ...wasm });
     process.env.PATH = oldPath;
 
     assert.equal(existsSync(gitLog), false, "git canary must not be invoked");
+    assert.deepEqual(sysCalls, []);
     assert.ok(!g.symbols.some((s) => s.name === "dep" && s.file === "src/dep.ts"));
     assert.ok(!JSON.stringify(g).includes("FROM_DISK_CANARY"));
-    assert.deepEqual(g.coverage.missingEligibleFiles, ["src/dep.ts", "tsconfig.json"]);
+    assert.deepEqual(g.coverage.missingEligibleFiles, ["src/dep.ts"]);
     assert.ok(
       !g.edges.some(
         (e) => e.kind === "import" && e.certainty === "resolved" && e.to.includes("dep.ts#"),
@@ -466,6 +494,7 @@ test("no git/fs fallback and no source execution: executable git canary + disk-o
     assert.equal(g.source.headCommit, "b".repeat(40));
   } finally {
     process.env.PATH = oldPath;
+    Object.assign(sys, real);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -514,4 +543,39 @@ test("skipped generated/unsupported admitted files make coverage partial (not fu
   assert.match(g.coverage.unavailableReason ?? "", /unsupported/);
   // not a full-repo clean result
   assert.notEqual(g.coverage.unavailableReason, null);
+});
+
+test("filtered-before-candidate admitted files are reported as skipped coverage", async () => {
+  const m = manifest([
+    { path: "dist/app.ts" },
+    { path: "src/types.d.ts" },
+    { path: "src/x.generated.ts" },
+    { path: "src/ok.ts" },
+  ]);
+  const files = [
+    file("dist/app.ts", "export const ignored = 1;\n"),
+    file("src/types.d.ts", "export declare const x: number;\n"),
+    file("src/x.generated.ts", "export const gen = 1;\n"),
+    file("src/ok.ts", "export const ok = 1;\n"),
+  ];
+  const g = await buildCodeGraphFromArtifact({ manifest: envelope(m), files, ...wasm });
+  assert.equal(
+    g.files.some((f) => f.path === "src/ok.ts"),
+    true,
+  );
+  assert.equal(
+    g.files.some((f) => f.path === "dist/app.ts"),
+    false,
+  );
+  assert.equal(
+    g.files.some((f) => f.path === "src/types.d.ts"),
+    false,
+  );
+  assert.equal(
+    g.files.some((f) => f.path === "src/x.generated.ts"),
+    false,
+  );
+  assert.equal(g.coverage.skippedFiles, 3);
+  assert.deepEqual(g.coverage.unsupportedFiles, []);
+  assert.match(g.coverage.unavailableReason ?? "", /skipped/);
 });
