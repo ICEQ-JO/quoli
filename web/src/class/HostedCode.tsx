@@ -407,9 +407,7 @@ export function HostedCode({
         <div>
           <h3 className="class-subhead">Code</h3>
           <p className="faint">
-            Read admitted source text published for this project. This view shows stored inventory
-            and stored file text only. It does not show a live checkout, current filesystem,
-            deployment, or completeness.
+            Stored source snapshot for this project. Read-only; not a live checkout or deployment.
           </p>
         </div>
         <div className="class-code-actions">
@@ -457,8 +455,7 @@ export function HostedCode({
             </select>
           </label>
           <p className="faint class-code-note">
-            Revoked sources may still have retained published artifacts. Revocation status is shown,
-            not hidden.
+            Revoked sources may still keep retained published artifacts.
           </p>
 
           {!sourcesLoading && sources?.length === 0 && (
@@ -475,19 +472,38 @@ export function HostedCode({
                   className={`class-pill ${selectedSource.state === "connected" ? "ok" : "muted"}`}
                 >
                   {sourceStateLabel(selectedSource)}
+                </span>{" "}
+                <span className="faint">
+                  {selectedSource.state === "revoked"
+                    ? "Retained published artifacts may still exist."
+                    : "Published source."}
                 </span>
               </p>
-              <p className="faint">
-                Source: <code>{selectedSource.source_id}</code>
-              </p>
-              <p className="faint">
-                {selectedSource.last_seen_at
-                  ? `Last evidence seen ${ago(selectedSource.last_seen_at)}.`
-                  : "No evidence received yet."}
-              </p>
-              {selectedSource.state === "revoked" && selectedSource.revoked_at && (
-                <p className="faint">Revoked {ago(selectedSource.revoked_at)}.</p>
-              )}
+              <details className="class-code-omissions">
+                <summary>Source details</summary>
+                <dl className="class-code-meta">
+                  <div>
+                    <dt>Source</dt>
+                    <dd>
+                      <code>{selectedSource.source_id}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Last seen</dt>
+                    <dd>
+                      {selectedSource.last_seen_at
+                        ? ago(selectedSource.last_seen_at)
+                        : "No evidence received yet"}
+                    </dd>
+                  </div>
+                  {selectedSource.revoked_at && (
+                    <div>
+                      <dt>Revoked</dt>
+                      <dd>{ago(selectedSource.revoked_at)}</dd>
+                    </div>
+                  )}
+                </dl>
+              </details>
             </div>
           )}
 
@@ -507,56 +523,6 @@ export function HostedCode({
 
           {manifestReady?.revision && manifestReady.manifest && (
             <div className="class-code-manifest">
-              <p className="field-label">Inventory</p>
-              <dl className="class-code-meta">
-                <div>
-                  <dt>Revision</dt>
-                  <dd>
-                    <code>{manifestReady.revision.revision_id}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Digest</dt>
-                  <dd>
-                    <code>{manifestReady.revision.revision_digest}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Status</dt>
-                  <dd>{manifestReady.revision.status}</dd>
-                </div>
-                <div>
-                  <dt>Client sequence</dt>
-                  <dd>{manifestReady.revision.client_sequence}</dd>
-                </div>
-                <div>
-                  <dt>Client recorded</dt>
-                  <dd>{manifestReady.revision.client_recorded_at}</dd>
-                </div>
-                <div>
-                  <dt>Received</dt>
-                  <dd>{manifestReady.revision.received_at}</dd>
-                </div>
-                <div>
-                  <dt>Files/omissions</dt>
-                  <dd>
-                    {manifestReady.revision.admitted_count}/{manifestReady.revision.omission_count}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Worktree (recorded)</dt>
-                  <dd>{manifestReady.manifest.worktree_state}</dd>
-                </div>
-                <div>
-                  <dt>Head commit (recorded)</dt>
-                  <dd>{manifestReady.manifest.head_commit ?? "unknown"}</dd>
-                </div>
-              </dl>
-              <p className="faint class-code-note">
-                Manifest metadata is recorded client provenance. It is not proof the checkout, file
-                bytes, or deployment still exist.
-              </p>
-
               <label className="field">
                 <span className="field-label">Find file</span>
                 <input
@@ -617,6 +583,58 @@ export function HostedCode({
                   )}
                 </details>
               )}
+              <details className="class-code-omissions">
+                <summary>Inventory details</summary>
+                <dl className="class-code-meta">
+                  <div>
+                    <dt>Revision</dt>
+                    <dd>
+                      <code>{manifestReady.revision.revision_id}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Digest</dt>
+                    <dd>
+                      <code>{manifestReady.revision.revision_digest}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Status</dt>
+                    <dd>{manifestReady.revision.status}</dd>
+                  </div>
+                  <div>
+                    <dt>Client sequence</dt>
+                    <dd>{manifestReady.revision.client_sequence}</dd>
+                  </div>
+                  <div>
+                    <dt>Client recorded</dt>
+                    <dd>{manifestReady.revision.client_recorded_at}</dd>
+                  </div>
+                  <div>
+                    <dt>Received</dt>
+                    <dd>{manifestReady.revision.received_at}</dd>
+                  </div>
+                  <div>
+                    <dt>Files/omissions</dt>
+                    <dd>
+                      {manifestReady.revision.admitted_count}/
+                      {manifestReady.revision.omission_count}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Worktree (recorded)</dt>
+                    <dd>{manifestReady.manifest.worktree_state}</dd>
+                  </div>
+                  <div>
+                    <dt>Head commit (recorded)</dt>
+                    <dd>{manifestReady.manifest.head_commit ?? "unknown"}</dd>
+                  </div>
+                </dl>
+                <p className="faint class-code-note">
+                  Manifest metadata is recorded client provenance. It is not proof the checkout,
+                  file bytes, or deployment still exist.
+                </p>
+              </details>
             </div>
           )}
         </div>
@@ -655,61 +673,60 @@ export function HostedCode({
                   </p>
                 </div>
               </div>
-              <dl className="class-code-meta class-code-meta-compact">
-                <div>
-                  <dt>Revision</dt>
-                  <dd>
-                    <code>{ref.revision_id}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Revision digest</dt>
-                  <dd>
-                    <code>{fileState.revisionDigest}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Stored bytes</dt>
-                  <dd>{fileState.sizeBytes}</dd>
-                </div>
-                <div>
-                  <dt>UTF-8 bytes</dt>
-                  <dd>{utf8ByteLength(fileState.content)}</dd>
-                </div>
-                <div>
-                  <dt>Client hash (recorded)</dt>
-                  <dd>
-                    <code>{fileState.clientSha256}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Stored hash</dt>
-                  <dd>
-                    <code>{fileState.storedSha256}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Admitted</dt>
-                  <dd>{fileState.admittedAt}</dd>
-                </div>
-              </dl>
               <p className="faint class-code-note">{redactionLabel(fileState.redactionApplied)}</p>
               {(() => {
                 const v = hashVerifyLabel({
-                  computed:
-                    fileState.computedSha256 === "pending" ? null : fileState.computedSha256,
+                  computed: fileState.computedSha256,
                   stored: fileState.storedSha256,
                   client: fileState.clientSha256,
                   redactionApplied: fileState.redactionApplied,
                 });
-                const tone = fileState.computedSha256 === "pending" ? "muted" : v.tone;
-                const text =
-                  fileState.computedSha256 === "pending" ? "Computing stored-text hash…" : v.text;
-                return <p className={`faint class-code-verify is-${tone}`}>{text}</p>;
+                return <p className={`faint class-code-verify is-${v.tone}`}>{v.text}</p>;
               })()}
               <pre className="class-code-pre">
                 <code>{fileState.content}</code>
               </pre>
+              <details className="class-code-omissions">
+                <summary>File details</summary>
+                <dl className="class-code-meta class-code-meta-compact">
+                  <div>
+                    <dt>Revision</dt>
+                    <dd>
+                      <code>{ref.revision_id}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Revision digest</dt>
+                    <dd>
+                      <code>{fileState.revisionDigest}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Stored bytes</dt>
+                    <dd>{fileState.sizeBytes}</dd>
+                  </div>
+                  <div>
+                    <dt>UTF-8 bytes</dt>
+                    <dd>{utf8ByteLength(fileState.content)}</dd>
+                  </div>
+                  <div>
+                    <dt>Client hash (recorded)</dt>
+                    <dd>
+                      <code>{fileState.clientSha256}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Stored hash</dt>
+                    <dd>
+                      <code>{fileState.storedSha256}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Admitted</dt>
+                    <dd>{fileState.admittedAt}</dd>
+                  </div>
+                </dl>
+              </details>
             </article>
           )}
         </div>

@@ -2440,10 +2440,10 @@ async function runCodeDesktop(browser, base, axeSource) {
   await srcSelect.waitFor({ timeout: 10_000 });
   await srcSelect.selectOption(SRC_B);
   await code.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
-  await code.getByText(RID2, { exact: false }).waitFor({ timeout: 10_000 });
   await code
     .getByText("No admitted text files are available in this inventory.", { exact: false })
     .waitFor({ timeout: 10_000 });
+  assert.equal(await code.locator("details.class-code-omissions[open]").count(), 0);
   record("desktop:code-source-revoked");
 
   // empty inventory (no revision) is distinct
@@ -2462,9 +2462,24 @@ async function runCodeDesktop(browser, base, axeSource) {
   // select connected source with manifest
   await srcSelect.selectOption(SRC_B); // force change
   await srcSelect.selectOption(SRC_A);
-  await code.getByText("Inventory", { exact: true }).waitFor({ timeout: 10_000 });
+  await code.getByText("Find file", { exact: true }).waitFor({ timeout: 10_000 });
   await code.getByText("src/hello.ts", { exact: false }).first().waitFor({ timeout: 10_000 });
   await code.getByText("Omissions (1)", { exact: false }).waitFor({ timeout: 10_000 });
+  // default-collapsed details; source state remains visible
+  assert.equal(
+    await code
+      .locator("details.class-code-omissions:not([open]) summary", { hasText: "Source details" })
+      .count(),
+    1,
+  );
+  assert.equal(
+    await code
+      .locator("details.class-code-omissions:not([open]) summary", { hasText: "Inventory details" })
+      .count(),
+    1,
+  );
+  assert.equal(await code.getByText("Revoked", { exact: true }).count(), 0); // SRC_A is connected now
+  await code.getByText("Published source.", { exact: false }).first().waitFor({ timeout: 10_000 });
   record("desktop:code-manifest-read");
 
   // read file
@@ -2474,6 +2489,7 @@ async function runCodeDesktop(browser, base, axeSource) {
     .getByText("Server redaction changed stored text before persistence.", { exact: false })
     .waitFor({ timeout: 10_000 });
   await code.getByText("Stored-text hash matches.", { exact: false }).waitFor({ timeout: 10_000 });
+  assert.equal(await code.locator("details.class-code-omissions[open]").count(), 0);
   record("desktop:code-file-read");
   record("desktop:code-inert-hostile");
 
