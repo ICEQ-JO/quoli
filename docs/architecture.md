@@ -1,5 +1,14 @@
 # Architecture
 
+## Isolated owner-test deployment (#197)
+
+The [hosted owner preview](hosted-owner-preview.md) runs separately on Vercel and
+managed Supabase. Real synthetic-user Auth, project/event/session/review RPCs and
+desktop/mobile stored activity were verified there on 2026-12-08. It is a partial
+review-stack deployment, not production promotion or complete hosted lens parity.
+The runbook records the session migration's explicit-transaction application and
+the remaining real-agent, email-provider and operating-readiness gaps.
+
 ## Hosted project foundation (#136)
 
 The owner approved the complete project SaaS implementation on 2026-12-07.

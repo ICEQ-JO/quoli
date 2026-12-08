@@ -1,0 +1,49 @@
+# Hosted owner preview — Phase 1.5/3/5 #197
+
+Deployed 2026-12-08 for the owner's requested test. This is a partial product preview, not the complete SaaS or a production release.
+
+App: https://quoli-owner-preview-hbfsky2cr-iceq-jos-projects.vercel.app/app/
+
+Infrastructure is separate: Vercel project `quoli-owner-preview`, Node 24.x; Supabase project `hrdqyrvinozsynmdgjrl` (`quoli-owner-preview`, Frankfurt, free organization/nano). The existing Quoli project, its database and production aliases were not changed. Vercel assigned the first deployment to this new test project's own production alias automatically; the enabled app above is a subsequent preview deployment.
+
+The CLI artifact is pinned to the first immutable deployment:
+https://quoli-owner-preview-hdpnaouq9-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz
+
+No administrative credentials or test-account sign-in links belong in this document. Temporary owner sign-in access is supplied privately. Test credentials are held outside the repository with private permissions.
+
+## Test without connecting a repository
+
+1. Sign in using the private one-time test-account link. This is a synthetic preview account, not your production account.
+2. Select **Preview example — synthetic activity**.
+3. Open the recorded session. Its prompt, file-write result, test-command result and stop event were generated as synthetic data; the recorded commands were never executed.
+4. Expand recorded details, mark the session reviewed, refresh/reload and undo the review.
+5. The example source is deliberately revoked. History should remain readable even though it can no longer publish new events.
+
+## Test a real connection deliberately
+
+Use a disposable Git checkout first. Install Node **24.16 or newer within Node 24**; the project package currently requires `>=24.16.0 <25`.
+
+1. In **Projects**, read and check the cloud-storage disclosure, enter a name and create a new project.
+2. Generate a setup code and copy the generated instruction. Run it through your agent in that exact checkout. Replace the `cd <your-git-checkout>` placeholder with the checkout path.
+3. The instruction links the checkout, installs project-only Claude Code delivery hooks, and runs doctor. A connected grant is not proof that an event arrived.
+4. Start a new Claude Code session there and make a small harmless change. Refresh sessions in the hosted project to look for stored activity. This real-agent step remains for human acceptance; synthetic hook/gateway tests do not prove native Claude delivery.
+5. If necessary, use the displayed **flush** command to retry queued events. The displayed **watch** command runs in a separate terminal for idle retries; it is a foreground runner, not an installed background service.
+6. Review recorded evidence in the hosted page, then revoke the source to stop future publication. Remove the project hooks with the same versioned package's `project remove <repo>` command. Stop a foreground watch with Ctrl+C.
+
+The **Open Quoli**, local getting-started and team-summary sections are the retained legacy product. For this test use the **Projects** section. The local getting-started Node-version copy predates the current package requirement; use Node 24.16 above.
+
+## Verification performed
+
+- Supabase CLI applied the reviewed migrations to the new isolated managed database. Its normal push rejected session migration `20261207120000` because `LOCK TABLE` requires an explicit transaction. That migration was then applied using the Postgres client with `--single-transaction`; only after success was its exact version marked applied with `supabase migration repair`. The remaining migrations pushed successfully. No prior production migration was rewritten. The CLI emitted a nonfatal pg-delta certificate/cache warning after applying the remaining schema.
+- Actual managed Auth password sessions for synthetic users, project create/setup/exchange, ingest/replay, session reads, foreign-owner denial, finish/undo, HTTP409/PT409 stale rejection, revocation denial and retained history passed. No synthetic JWT/auth schema shim was used for these checks.
+- The deployed browser used real managed sessions/RPCs: desktop/mobile project and activity display passed with zero page errors and no horizontal overflow; desktop mark/undo passed through the UI.
+- The existing synthetic onboarding matrix passed 55 milestones / 45 assertions. Hosted project/session/review pure tests passed 25/25. Typecheck and both Vercel builds passed. The pinned tarball returned HTTP200.
+- Auth and generated project instructions now use one URL/key configuration module, fixing divergent defaults and environment-variable aliases. Project-mode sign-in copy describes full-project storage; explicitly disabled OAuth providers are hidden.
+
+## Remaining limits and cleanup
+
+No complete hosted Code/Git/Infrastructure/analytics parity, bulk source upload, native real-Claude acceptance, production operations/load/restore proof or general-user release is claimed. The selected-file command under #196 is excluded from this deployed artifact pending review. Redaction is best-effort; project consent is explicit; old local history is not imported.
+
+The sign-in email provider is the new Supabase project's default setup; external-user email delivery/custom SMTP and GitHub OAuth have not been configured. Use the private one-time test-account access for the owner test. A sign-in link is a bearer credential; do not publish it.
+
+Revoke sources in the project before ending a connection test. The isolated Supabase project and Vercel test project can be paused/deleted when testing ends; deleting the database destroys this preview's test records. No automatic teardown is scheduled. The organization was verified as free before creation; no paid plan or upgrade was selected. Normal free-tier quotas and inactivity behavior still apply.

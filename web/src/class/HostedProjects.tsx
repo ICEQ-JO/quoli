@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HOSTED_SUPABASE } from "../../../shared/hosted.ts";
 import { ago } from "../format.ts";
 import { HostedSessions } from "./HostedSessions.tsx";
 import { withoutSessionParams } from "./hosted-sessions.ts";
@@ -25,16 +26,13 @@ import {
   serviceUrlProblem,
   withProjectId,
 } from "./projects.ts";
+import { PROJECT_SERVICE_KEY, PROJECT_SERVICE_URL } from "./service.ts";
 
 const PACKAGE_URL = (import.meta.env.VITE_PROJECT_PACKAGE_URL ?? "").trim();
-const SERVICE_URL = (
-  import.meta.env.VITE_SUPABASE_URL ?? "https://xjmuqwertdohaqlljyhw.supabase.co"
-).trim();
-const SERVICE_KEY = (
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "sb_publishable_XrGom8HVFPR2fBsa7OM5UQ_xbEyu27U"
-).trim();
-const DEFAULT_SERVICE_URL = "https://xjmuqwertdohaqlljyhw.supabase.co";
-const DEFAULT_SERVICE_KEY = "sb_publishable_XrGom8HVFPR2fBsa7OM5UQ_xbEyu27U";
+const SERVICE_URL = PROJECT_SERVICE_URL;
+const SERVICE_KEY = PROJECT_SERVICE_KEY;
+const DEFAULT_SERVICE_URL = HOSTED_SUPABASE.url;
+const DEFAULT_SERVICE_KEY = HOSTED_SUPABASE.publishableKey;
 
 export function projectsEnabled(): boolean {
   return import.meta.env.VITE_PROJECTS_ENABLED === "1";

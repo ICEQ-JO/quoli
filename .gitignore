@@ -17,3 +17,5 @@ release/
 
 # Browser-automation snapshots written by local tools
 .playwright-mcp/
+.vercel
+.env*

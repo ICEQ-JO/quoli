@@ -1,12 +1,12 @@
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { HOSTED_SUPABASE } from "../../../shared/hosted.ts";
 import { AGENT_NAMES, type AgentKind } from "../../../shared/model.ts";
 import { Mark } from "../components/Mark.tsx";
 import { ago, compact, usd } from "../format.ts";
 import { Activity } from "./Activity.tsx";
 import { HostedProjects, projectsEnabled } from "./HostedProjects.tsx";
 import { type LiveRow, overlaps } from "./live.ts";
+import { PROJECT_SERVICE_KEY, PROJECT_SERVICE_URL } from "./service.ts";
 
 /**
  * The Quoli account page at /app/ (#144, #151), hosted on Vercel next to the landing page. Anyone
@@ -17,10 +17,8 @@ import { type LiveRow, overlaps } from "./live.ts";
  * user may see.
  */
 
-const SUPABASE_URL =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined) || HOSTED_SUPABASE.url;
-const KEY =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || HOSTED_SUPABASE.publishableKey;
+const SUPABASE_URL = PROJECT_SERVICE_URL;
+const KEY = PROJECT_SERVICE_KEY;
 /** One command sets up Quoli, links the computer through this page, and starts it (#154). */
 // The permanent link: it always starts the newest version (server/cli.ts).
 const START = `npx https://${location.hostname === "localhost" || location.hostname === "127.0.0.1" ? "quoli.cc" : location.host}/quoli.tgz`;
@@ -160,6 +158,7 @@ const login = (s: Session) =>
 function SignIn({ client, pending }: { client: SupabaseClient; pending: string | null }) {
   const [error, setError] = useState<string | null>(null);
   const [google, setGoogle] = useState(false);
+  const [github, setGithub] = useState(true);
   const [email, setEmail] = useState("");
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -167,7 +166,10 @@ function SignIn({ client, pending }: { client: SupabaseClient; pending: string |
     // The Google button appears once Google sign-in is turned on in Supabase.
     fetch(`${SUPABASE_URL}/auth/v1/settings`, { headers: { apikey: KEY } })
       .then((r) => r.json())
-      .then((s: { external?: { google?: boolean } }) => setGoogle(!!s.external?.google))
+      .then((s: { external?: { google?: boolean; github?: boolean } }) => {
+        setGoogle(!!s.external?.google);
+        setGithub(s.external?.github !== false);
+      })
       .catch(() => {});
   }, []);
   const signIn = async (provider: "github" | "google") => {
@@ -184,16 +186,32 @@ function SignIn({ client, pending }: { client: SupabaseClient; pending: string |
           Sign in to connect your computer (code <code>{pending}</code>).
         </p>
       )}
-      <h1>See how your team uses coding agents</h1>
+      <h1>
+        {projectsEnabled()
+          ? "Review your connected projects"
+          : "See how your team uses coding agents"}
+      </h1>
       <p>
-        Quoli runs on each person's own machine. In a team (a class, a company, a group of friends)
-        members can share a summary of each session: which agent and model, how long, what it cost,
-        how many calls failed or looped. Never their prompts or code.
+        {projectsEnabled() ? (
+          <>
+            Sign in to create a project and connect its checkout. Project connections explicitly
+            enable cloud storage of supported activity and project data. Existing local history is
+            not imported.
+          </>
+        ) : (
+          <>
+            Quoli runs on each person's own machine. In a team (a class, a company, a group of
+            friends) members can share a summary of each session: which agent and model, how long,
+            what it cost, how many calls failed or looped. Never their prompts or code.
+          </>
+        )}
       </p>
       <div className="class-signin">
-        <button type="button" className="btn primary" onClick={() => signIn("github")}>
-          Sign in with GitHub
-        </button>
+        {github && (
+          <button type="button" className="btn primary" onClick={() => signIn("github")}>
+            Sign in with GitHub
+          </button>
+        )}
         {google && (
           <button type="button" className="btn" onClick={() => signIn("google")}>
             Sign in with Google
