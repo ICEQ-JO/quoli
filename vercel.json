@@ -1,6 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "functions": {
+    "api/project-codegraph.ts": {
+      "maxDuration": 30,
+      "includeFiles": "node_modules/{@vscode/tree-sitter-wasm/wasm/**,web-tree-sitter/web-tree-sitter.wasm}"
+    }
+  },
   "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "pnpm build:site",
   "outputDirectory": "dist",

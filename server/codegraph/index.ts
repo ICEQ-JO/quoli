@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -27,6 +28,14 @@ interface Entry {
 const entries = new Map<string, Entry>();
 
 /** Where the worker and the WASM files live: beside the bundle when packaged, else sources and node_modules. */
+export function codeGraphAssets(): { grammarDir: string; runtimeWasm: string } {
+  const envGrammar = process.env.QUOLI_CODEGRAPH_GRAMMAR_DIR;
+  const envRuntime = process.env.QUOLI_CODEGRAPH_RUNTIME_WASM;
+  if (envGrammar && envRuntime) return { grammarDir: envGrammar, runtimeWasm: envRuntime };
+  const loc = locations();
+  return { grammarDir: loc.grammarDir, runtimeWasm: loc.runtimeWasm };
+}
+
 function locations(): { worker: string; grammarDir: string; runtimeWasm: string } {
   if (bundled) {
     const grammarDir = join(here, "grammars");
@@ -35,6 +44,15 @@ function locations(): { worker: string; grammarDir: string; runtimeWasm: string 
       grammarDir,
       runtimeWasm: join(grammarDir, "web-tree-sitter.wasm"),
     };
+  }
+  const candidates = [join(here, "..", "..", "node_modules"), join(process.cwd(), "node_modules")];
+  for (const modules of candidates) {
+    const grammarDir = join(modules, "@vscode", "tree-sitter-wasm", "wasm");
+    const runtimeWasm = join(modules, "web-tree-sitter", "web-tree-sitter.wasm");
+    // prefer an existing node_modules location (repo local or Vercel function cwd)
+    if (existsSync(runtimeWasm) && existsSync(grammarDir)) {
+      return { worker: join(here, "worker.ts"), grammarDir, runtimeWasm };
+    }
   }
   const modules = join(here, "..", "..", "node_modules");
   return {
