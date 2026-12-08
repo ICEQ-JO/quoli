@@ -4,12 +4,12 @@ Deployed 2026-12-08 for the owner's requested test. This is a partial product pr
 
 App: https://quoli-owner-preview.vercel.app/app/
 
-Workspace deployment: `quoli-owner-preview-face7778t-iceq-jos-projects.vercel.app` (integrated source `498a02c`, #196/#203).
+Workspace deployment: `quoli-owner-preview-1dijp2zkv-iceq-jos-projects.vercel.app` (source `a0d2052`, #207; includes #196/#203).
 
 Infrastructure is separate: Vercel project `quoli-owner-preview`, Node 24.x; Supabase project `hrdqyrvinozsynmdgjrl` (`quoli-owner-preview`, Frankfurt, free organization/nano). The existing Quoli project, its database and production aliases were not changed. Only the new test project’s own `quoli-owner-preview.vercel.app` alias was advanced to the workspace preview. This is a stable test address, not a promotion of the existing Quoli production service. Auth redirects preserve earlier preview URLs and add the stable test address.
 
 The CLI artifact is pinned to an immutable deployment containing `publish-file`:
-https://quoli-owner-preview-80f8rjc9h-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz
+https://quoli-owner-preview-9jc8lpplg-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz
 
 No administrative credentials or test-account sign-in links belong in this document. Temporary owner sign-in access is supplied privately. Test credentials are held outside the repository with private permissions.
 
@@ -51,12 +51,35 @@ No complete codegraph/Git/Infrastructure/analytics parity, bulk source upload, c
 Code shows published source snapshots; it does not automatically upload the repository. In an already linked test checkout, explicitly publish one non-sensitive text file:
 
 ```sh
-npx --yes 'https://quoli-owner-preview-80f8rjc9h-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz' project context publish-file . src/example.ts
+npx --yes 'https://quoli-owner-preview-9jc8lpplg-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz' project context publish-file . src/example.ts
 ```
 
 Replace `src/example.ts` with the selected repo-relative path. This publishes inventory metadata and that file's redacted text; other inventory entries may not have stored bytes for the new revision. Open Code, select the source and file, and use Refresh code after another publication. Existing links need no new setup code.
 
 Primary validation: 118 integrated Node24 tests, typecheck, touched-file Biome and release packaging passed. Copied-release CLI publication to managed Supabase returned delivered and owner reads matched the exact synthetic content/hash/revision. Desktop/mobile managed Code reads, hash verification, collapsed details and reload passed with zero page errors/overflow; existing Overview/Changes/Activity and desktop review/undo passed too. Only synthetic fixtures were used. PRs #204/#205 remain reviewable; no main merge was performed. The unrelated preexisting SQL test edit is excluded from commits.
+
+## Publish several selected files as one snapshot (#207)
+
+Use the current versioned package in an already linked test checkout:
+
+```sh
+npx --yes 'https://quoli-owner-preview-9jc8lpplg-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz' project context publish-files . src/a.ts src/b.ts
+```
+
+Replace those paths with the explicitly selected non-sensitive files. Limits are
+32 paths, 8 MiB aggregate redacted text and 512 KiB per file. Retry the same command
+after offline/interrupted delivery; queued bytes and revision remain unchanged.
+Different selected sets do not replace pending work. No reconnect is required.
+Hooks/watch do not retry source snapshots; use this explicit command.
+
+The full Node24 suite passed 487/487; eleven batch acceptance tests include real
+process exits, concurrent requests and corrupt-state rejection. Typecheck, Biome,
+packaging, copied/downloaded package checks and actual managed publication/read-back
+passed. Desktop/mobile Code opened both synthetic files under one revision, verified
+hashes and retained selection on reload with zero errors/overflow. PR #208 records
+the change. Only the isolated owner-test alias was advanced; no main merge or
+production promotion occurred. Whole-repository/graph/Git/Infrastructure parity
+is still incomplete.
 
 The sign-in email provider is the new Supabase project's default setup; external-user email delivery/custom SMTP and GitHub OAuth have not been configured. Use the private one-time test-account access for the owner test. A sign-in link is a bearer credential; do not publish it.
 

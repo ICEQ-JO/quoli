@@ -11,11 +11,12 @@ The implementation is a stacked set of review PRs, with a partial isolated
 [owner-test deployment](hosted-owner-preview.md); it is not merged production
 capability. As of 2026-12-08 the preview includes hosted Activity, session
 Overview/Changes/review, explicit selected-file publication and the bounded Code
-reader (#196/#203, PRs #204/#205). Managed synthetic Auth/RPC and desktop/mobile
+reader (#196/#203, PRs #204/#205) and selected-file snapshots (#207, PR #208).
+Managed synthetic Auth/RPC and desktop/mobile
 checks passed; one bounded native Claude session was also received earlier.
 Graph/Routes/Database, Git/Infrastructure, analytics and complete self-host/runtime
-operating proof remain open. Source publication is explicit and one file per
-revision; inventory does not imply complete stored source coverage.
+operating proof remain open. Source publication is explicit: one file or a bounded
+selected-file snapshot per revision; inventory does not imply complete stored source coverage.
 
 Test counts below describe historical verification checkpoints. #186 reproduces
 the two GitHub baseline failures without ambient Git identity and makes fixture
