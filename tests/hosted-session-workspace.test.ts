@@ -2,19 +2,65 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   emptyProjection,
-  isProjectionComplete,
   PROJECTION_MAX_BYTES,
   PROJECTION_MAX_EVENTS,
   PROJECTION_MAX_REQUESTS,
   projectionStatusMessage,
   projectSessionEvents,
+  readSessionEventsBounded,
 } from "../web/src/class/hosted-session-projection.ts";
 import type { SessionEvent } from "../web/src/class/hosted-sessions.ts";
+import { parseSessionEventsPage } from "../web/src/class/hosted-sessions.ts";
 
 const PID = "11111111-1111-4111-8111-111111111111";
 const SID = "22222222-2222-4222-8222-222222222222";
 const SID2 = "22222222-2222-4222-8222-222222222223";
 const EID = (n: number) => `33333333-3333-4333-8333-${String(n).padStart(12, "0")}`;
+
+const CTX = { project_id: PID, source_id: SID, agent: "codex" as const, session_id: "s1" };
+function page(events: unknown[], next_cursor: unknown = null) {
+  return {
+    schema_version: 1,
+    project_id: PID,
+    source_id: SID,
+    agent: "codex",
+    session_id: "s1",
+    events,
+    next_cursor,
+  };
+}
+function rawEv(seq: number, idNum: number) {
+  return {
+    project_id: PID,
+    source_id: SID,
+    event_id: EID(idNum),
+    source_sequence: seq,
+    recorded_at: "2026-12-07T00:00:00Z",
+    received_at: "2026-12-07T00:00:01Z",
+    agent: "codex",
+    payload: { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: `p${seq}` },
+  };
+}
+async function readBounded(
+  fetchPage: (cursor: { source_sequence: number; event_id: string } | null) => Promise<unknown>,
+  opts: {
+    isCancelled?: () => boolean;
+    maxRequests?: number;
+    maxEvents?: number;
+    maxBytes?: number;
+    measureBytes?: (d: unknown) => number;
+  } = {},
+) {
+  return readSessionEventsBounded({
+    fetchPage,
+    parsePage: (data, cursor, seen) => parseSessionEventsPage(data, CTX, { after: cursor, seen }),
+    isCancelled: opts.isCancelled ?? (() => false),
+    maxRequests: opts.maxRequests,
+    maxEvents: opts.maxEvents,
+    maxBytes: opts.maxBytes,
+    measureBytes: opts.measureBytes,
+  });
+}
 
 function ev(
   overrides: Partial<SessionEvent> & {
@@ -290,28 +336,15 @@ test("projection status messages do not claim completeness for partial/error sta
     message: "",
   });
   assert.match(err, /incomplete|could not/i);
-  assert.equal(
-    isProjectionComplete({
-      state: "ready",
-      reason: null,
-      pages: 1,
-      events: 1,
-      bytes: 1,
-      message: "",
-    }),
-    true,
-  );
-  assert.equal(
-    isProjectionComplete({
-      state: "partial",
-      reason: "max_events",
-      pages: 1,
-      events: 1,
-      bytes: 1,
-      message: "",
-    }),
-    false,
-  );
+  const ready = projectionStatusMessage({
+    state: "ready",
+    reason: null,
+    pages: 1,
+    events: 1,
+    bytes: 1,
+    message: "",
+  });
+  assert.match(ready, /Loaded 1 recorded event/);
 });
 
 test("projection bounds constants are fixed", () => {
@@ -319,4 +352,321 @@ test("projection bounds constants are fixed", () => {
   assert.equal(PROJECTION_MAX_EVENTS, 500);
   assert.equal(PROJECTION_MAX_BYTES, 8 * 1024 * 1024);
   assert.deepEqual(emptyProjection(), { prompts: [], commands: [], failures: [], changes: [] });
+});
+
+test("ambiguous duplicate tool_use_id does not correlate by position or reuse last outcome", () => {
+  const p = projectSessionEvents([
+    ev({
+      event_id: EID(10),
+      source_sequence: 10,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "first" },
+      },
+    }),
+    ev({
+      event_id: EID(11),
+      source_sequence: 11,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "second" },
+      },
+    }),
+    ev({
+      event_id: EID(12),
+      source_sequence: 12,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_response: { stdout: "only-once" },
+      },
+    }),
+  ]);
+  // ambiguous: 2 starts share tool_use_id with 1 outcome => no positional/last-result correlation
+  const starts = p.commands.filter((c) => !c.start_missing);
+  assert.equal(starts.length, 2);
+  assert.equal(starts[0].command, "first");
+  assert.equal(starts[0].outcome, "unknown");
+  assert.equal(starts[0].result_text, null);
+  assert.equal(starts[1].command, "second");
+  assert.equal(starts[1].outcome, "unknown");
+  assert.equal(starts[1].result_text, null);
+  // no fabricated command evidence from outcome without command input
+  assert.equal(p.commands.filter((c) => c.start_missing).length, 0);
+});
+
+test("mixed sources with same tool_use_id never cross-correlate", () => {
+  const p = projectSessionEvents([
+    ev({
+      event_id: EID(20),
+      source_sequence: 20,
+      source_id: SID,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "from-a" },
+      },
+    }),
+    ev({
+      event_id: EID(21),
+      source_sequence: 21,
+      source_id: SID2,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_response: { stdout: "from-b" },
+      },
+    }),
+  ]);
+  const starts = p.commands.filter((c) => !c.start_missing);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].command, "from-a");
+  assert.equal(starts[0].outcome, "unknown");
+  assert.equal(starts[0].source.source_id, SID);
+  // outcome-only from other source is not correlated; no command input so not surfaced as command evidence
+  assert.equal(p.commands.filter((c) => c.start_missing).length, 0);
+});
+
+test("failure provenance comes from PostToolUseFailure event, not synthesized from start", () => {
+  const p = projectSessionEvents([
+    ev({
+      event_id: EID(30),
+      source_sequence: 30,
+      recorded_at: "2026-12-07T00:00:01Z",
+      received_at: "2026-12-07T00:00:02Z",
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "ls" },
+      },
+    }),
+    ev({
+      event_id: EID(31),
+      source_sequence: 31,
+      recorded_at: "2026-12-07T00:00:03Z",
+      received_at: "2026-12-07T00:00:04Z",
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        error: "nope",
+        is_interrupt: false,
+      },
+    }),
+  ]);
+  assert.equal(p.failures.length, 1);
+  assert.equal(p.failures[0].id, EID(31));
+  assert.equal(p.failures[0].seq, 31);
+  assert.equal(p.failures[0].recorded_at, "2026-12-07T00:00:03Z");
+  assert.equal(p.failures[0].source.event_id, EID(31));
+  // command keeps start provenance but shows failure outcome
+  assert.equal(p.commands.length, 1);
+  assert.equal(p.commands[0].source.event_id, EID(30));
+  assert.equal(p.commands[0].outcome, "failure");
+  assert.equal(p.commands[0].outcome_source?.event_id, EID(31));
+});
+
+test("missing-start PostToolUse with tool_input surfaces outcome-only command/change evidence", () => {
+  const p = projectSessionEvents([
+    ev({
+      event_id: EID(40),
+      source_sequence: 40,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "echo hi" },
+        tool_response: { stdout: "hi" },
+      },
+    }),
+    ev({
+      event_id: EID(41),
+      source_sequence: 41,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUse",
+        tool_name: "Edit",
+        tool_use_id: "t2",
+        tool_input: { file_path: "a.ts", old_string: "a", new_string: "b" },
+        tool_response: "ok",
+      },
+    }),
+  ]);
+  assert.equal(p.commands.length, 1);
+  assert.equal(p.commands[0].start_missing, true);
+  assert.equal(p.commands[0].command, "echo hi");
+  assert.equal(p.commands[0].outcome, "ok");
+  assert.equal(p.commands[0].source.event_id, EID(40));
+  assert.equal(p.changes.length, 1);
+  assert.equal(p.changes[0].start_missing, true);
+  assert.equal(p.changes[0].file_path, "a.ts");
+  assert.equal(p.changes[0].before, "a");
+});
+
+test("failure-only command/change with input surfaces outcome-only evidence", () => {
+  const p = projectSessionEvents([
+    ev({
+      event_id: EID(50),
+      source_sequence: 50,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "rm -rf /tmp/nope" },
+        error: "denied",
+      },
+    }),
+    ev({
+      event_id: EID(51),
+      source_sequence: 51,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Write",
+        tool_use_id: "t2",
+        tool_input: { file_path: "x.txt", content: "hello" },
+        error: "disk full",
+      },
+    }),
+  ]);
+  assert.equal(p.failures.length, 2);
+  assert.equal(p.commands.length, 1);
+  assert.equal(p.commands[0].start_missing, true);
+  assert.equal(p.commands[0].outcome, "failure");
+  assert.equal(p.commands[0].command, "rm -rf /tmp/nope");
+  assert.equal(p.changes.length, 1);
+  assert.equal(p.changes[0].start_missing, true);
+  assert.equal(p.changes[0].outcome, "failure");
+  assert.equal(p.changes[0].content, "hello");
+});
+
+test("bounded reader stops at request cap and reports partial", async () => {
+  let calls = 0;
+  const res = await readBounded(
+    async (cursor) => {
+      calls++;
+      const seq = cursor ? cursor.source_sequence + 1 : 1;
+      return page([rawEv(seq, seq)], { source_sequence: seq, event_id: EID(seq) });
+    },
+    { maxRequests: 2, maxEvents: 99, maxBytes: 10_000_000 },
+  );
+  assert.ok(res);
+  assert.equal(calls, 2);
+  assert.equal(res.status.state, "partial");
+  assert.equal(res.status.reason, "max_requests");
+  assert.equal(res.status.pages, 2);
+  assert.equal(res.events.length, 2);
+});
+
+test("bounded reader stops at event cap and does not claim complete", async () => {
+  let calls = 0;
+  const res = await readBounded(
+    async (cursor) => {
+      calls++;
+      const seq = cursor ? cursor.source_sequence + 1 : 1;
+      return page([rawEv(seq, seq)], { source_sequence: seq, event_id: EID(seq) });
+    },
+    { maxRequests: 10, maxEvents: 2, maxBytes: 10_000_000 },
+  );
+  assert.ok(res);
+  assert.equal(res.status.state, "partial");
+  assert.equal(res.status.reason, "max_events");
+  assert.equal(res.events.length, 2);
+  assert.equal(calls, 2);
+});
+
+test("bounded reader counts retained bytes only for admitted pages", async () => {
+  let calls = 0;
+  const res = await readBounded(
+    async () => {
+      calls++;
+      if (calls === 1) return page([rawEv(1, 1)], { source_sequence: 1, event_id: EID(1) });
+      return page([rawEv(2, 2)], null); // would be over byte cap
+    },
+    {
+      maxRequests: 10,
+      maxEvents: 99,
+      maxBytes: 150,
+      measureBytes: (_d: unknown) => (calls === 1 ? 100 : 100),
+    },
+  );
+  assert.ok(res);
+  assert.equal(calls, 2);
+  assert.equal(res.status.state, "partial");
+  assert.equal(res.status.reason, "max_bytes");
+  assert.equal(res.events.length, 1);
+  assert.equal(res.status.bytes, 100); // discarded page not counted
+});
+
+test("bounded reader reports invalid page as partial when some rows admitted", async () => {
+  let calls = 0;
+  const res = await readBounded(async () => {
+    calls++;
+    if (calls === 1) return page([rawEv(1, 1)], { source_sequence: 1, event_id: EID(1) });
+    return { schema_version: 999 };
+  });
+  assert.ok(res);
+  assert.equal(res.status.state, "partial");
+  assert.equal(res.status.reason, "invalid_response");
+  assert.equal(res.events.length, 1);
+});
+
+test("bounded reader reports rejected fetch as error when nothing admitted", async () => {
+  const res = await readBounded(async () => {
+    throw new Error("boom");
+  });
+  assert.ok(res);
+  assert.equal(res.status.state, "error");
+  assert.equal(res.status.reason, "rpc_error");
+  assert.equal(res.events.length, 0);
+});
+
+test("bounded reader stops on cancellation and makes no further requests", async () => {
+  let calls = 0;
+  let cancelled = false;
+  const res = await readBounded(
+    async (_cursor) => {
+      calls++;
+      if (calls === 1) {
+        cancelled = true;
+        return page([rawEv(1, 1)], { source_sequence: 1, event_id: EID(1) });
+      }
+      throw new Error("should not be called");
+    },
+    { isCancelled: () => cancelled && calls >= 1 },
+  );
+  // cancellation detected before second fetch
+  assert.equal(res, null);
+  assert.equal(calls, 1);
+});
+
+test("bounded reader returns ready on terminal page", async () => {
+  let calls = 0;
+  const res = await readBounded(async (_cursor) => {
+    calls++;
+    if (!cursor) return page([rawEv(1, 1)], { source_sequence: 1, event_id: EID(1) });
+    return page([rawEv(2, 2)], null);
+  });
+  assert.ok(res);
+  assert.equal(res.status.state, "ready");
+  assert.equal(res.status.reason, null);
+  assert.equal(res.events.length, 2);
+  assert.equal(calls, 2);
 });

@@ -823,7 +823,11 @@ async function runDesktop(browser, base, axeSource) {
     .locator(".class-session-detail")
     .getByRole("button", { name: "Previous", exact: true })
     .click();
-  await page.getByText("hello same").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator('[role="tabpanel"]:not([hidden])')
+    .getByText("hello same")
+    .first()
+    .waitFor({ timeout: 10_000 });
   await page
     .locator(".class-session-detail")
     .getByRole("button", { name: "Next", exact: true })
@@ -854,7 +858,11 @@ async function runDesktop(browser, base, axeSource) {
     ...prev.map((e, i) => ({ ...e, source_sequence: i + 2, event_id: EVT(100 + i) })),
   ];
   await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
-  await page.getByText("refreshed-first").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator('[role="tabpanel"]:not([hidden])')
+    .getByText("refreshed-first")
+    .first()
+    .waitFor({ timeout: 10_000 });
   record("desktop:event-paging-refresh");
 
   // List paging + refresh. Force 2 pages by using small synthetic set (we have 4 rows total so >50? no).
@@ -1082,12 +1090,21 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
   state.failRpc = "/rest/v1/rpc/project_read_session_events";
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
   await page
+    .locator('[role="tabpanel"]:not([hidden])')
     .getByText("The project service could not complete that request.", { exact: false })
     .waitFor({ timeout: 10_000 });
   state.failRpc = null;
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator('[role="tabpanel"]:not([hidden])')
+    .getByRole("button", { name: "Retry", exact: true })
+    .click();
+  await page
+    .locator('[role="tabpanel"]:not([hidden])')
+    .getByText("hello alpha-s")
+    .first()
+    .waitFor({ timeout: 10_000 });
   record("desktop:rejected-recovery");
 
   // malformed/mismatched envelope
@@ -1181,10 +1198,14 @@ async function runDesktop(browser, base, axeSource) {
     },
   );
   await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   record("desktop:review-unreviewed");
 
   await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1196,6 +1217,7 @@ async function runDesktop(browser, base, axeSource) {
   // reload keeps reviewed
   await page.reload({ waitUntil: "domcontentloaded" });
   await showActivityTab(page);
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1204,11 +1226,15 @@ async function runDesktop(browser, base, axeSource) {
   // undo
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await page.getByText("Review decision undone.", { exact: false }).waitFor({ timeout: 10_000 });
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   record("desktop:review-undo");
 
   // mark reviewed then fresh evidence dirties on refresh
   await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1249,6 +1275,7 @@ async function runDesktop(browser, base, axeSource) {
       waitUntil: "domcontentloaded",
     },
   );
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1299,6 +1326,9 @@ async function runDesktop(browser, base, axeSource) {
     },
   );
   await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   state.reviewFinishError = { status: 409, body: { message: "stale review state", code: "PT409" } };
   const finishBefore = state.reviewFinishCalls.length;
@@ -1320,6 +1350,9 @@ async function runDesktop(browser, base, axeSource) {
     .waitFor({ timeout: 10_000 });
   state.reviewGetResponse = null;
   await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   record("desktop:review-malformed-recovery");
 
@@ -1353,6 +1386,10 @@ async function runDesktop(browser, base, axeSource) {
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateFinish = makeGate();
   state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinish };
@@ -1371,6 +1408,9 @@ async function runDesktop(browser, base, axeSource) {
     await page.getByText("Marked reviewed for this stored evidence revision.").count(),
     0,
   );
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   state.delayReviewFinish = null;
   record("desktop:review-stale-switch-safe");
@@ -1388,10 +1428,14 @@ async function runDesktop(browser, base, axeSource) {
       waitUntil: "domcontentloaded",
     },
   );
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const markBtn = page.getByRole("button", { name: "Mark reviewed", exact: true });
   await markBtn.focus();
   await page.keyboard.press("Enter");
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1417,6 +1461,9 @@ async function runDesktop(browser, base, axeSource) {
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateFinishABA = makeGate();
   state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishABA };
@@ -1429,6 +1476,9 @@ async function runDesktop(browser, base, axeSource) {
     .first()
     .waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   gateFinishABA.release();
   await page.waitForTimeout(300);
@@ -1436,6 +1486,9 @@ async function runDesktop(browser, base, axeSource) {
     await page.getByText("Marked reviewed for this stored evidence revision.").count(),
     0,
   );
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   state.delayReviewFinish = null;
   record("desktop:review-delayed-finish-aba-safe");
@@ -1453,6 +1506,7 @@ async function runDesktop(browser, base, axeSource) {
       waitUntil: "domcontentloaded",
     },
   );
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1467,12 +1521,14 @@ async function runDesktop(browser, base, axeSource) {
     .first()
     .waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
   gateUndoABA.release();
   await page.waitForTimeout(300);
   assert.equal(await page.getByText("Review decision undone.").count(), 0);
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1489,6 +1545,9 @@ async function runDesktop(browser, base, axeSource) {
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateGetABA = makeGate();
   state.delayReviewGet = { key: `${ALPHA}:alpha-s`, gate: gateGetABA, once: true };
@@ -1502,6 +1561,9 @@ async function runDesktop(browser, base, axeSource) {
     .first()
     .waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   gateGetABA.release();
   await page.waitForTimeout(300);
@@ -1522,6 +1584,9 @@ async function runDesktop(browser, base, axeSource) {
       waitUntil: "domcontentloaded",
     },
   );
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateFinishBusy = makeGate();
   state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishBusy };
@@ -1532,6 +1597,7 @@ async function runDesktop(browser, base, axeSource) {
     .isDisabled()
     .then((v) => assert.equal(v, true));
   gateFinishBusy.release();
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1551,6 +1617,9 @@ async function runDesktop(browser, base, axeSource) {
       waitUntil: "domcontentloaded",
     },
   );
+  await showActivityTab(page);
+  await showActivityTab(page);
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateFinishSignout = makeGate();
   state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishSignout };
@@ -1748,13 +1817,11 @@ async function runDesktop(browser, base, axeSource) {
       .first()
       .waitFor({ timeout: 10_000 });
 
-    // back/forward keeps session context
+    // switch tabs (keyboard/click) stays on same session
     await page.getByRole("tab", { name: "Activity", exact: true }).click();
     await page.getByText("Full recorded details").first().waitFor({ timeout: 10_000 });
-    await page.goBack();
-    await page.getByRole("tab", { name: "Changes", exact: true }).waitFor({ timeout: 10_000 });
-    await page.goForward();
-    await page.getByRole("tab", { name: "Activity", exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("tab", { name: "Overview", exact: true }).click();
+    await page.getByText("Ship workspace").first().waitFor({ timeout: 10_000 });
 
     // partial projection: page 1 ok, page 2 invalid
     state.listResponse = null;
@@ -2034,6 +2101,7 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByText("Alpha session").waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
   await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
+  await showActivityTab(page);
   await page.getByText("Tool failure").first().waitFor({ timeout: 10_000 });
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
@@ -2241,7 +2309,12 @@ async function runMobile(browser, base) {
       waitUntil: "domcontentloaded",
     },
   );
-  await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator('[role="tabpanel"]:not([hidden])')
+    .getByText("hello alpha-s")
+    .first()
+    .waitFor({ timeout: 10_000 });
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });

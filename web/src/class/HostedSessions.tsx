@@ -12,12 +12,9 @@ import {
 } from "./hosted-review.ts";
 import {
   emptyProjection,
-  PROJECTION_MAX_BYTES,
-  PROJECTION_MAX_EVENTS,
-  PROJECTION_MAX_REQUESTS,
   type ProjectionStatus,
-  projectionStatusMessage,
   projectSessionEvents,
+  readSessionEventsBounded,
   type SessionProjection,
 } from "./hosted-session-projection.ts";
 import {
@@ -104,18 +101,6 @@ function cleanSessionUrl() {
   history.replaceState(null, "", next.pathname + next.search + next.hash);
 }
 
-function utf8Bytes(value: unknown): number {
-  try {
-    const json = JSON.stringify(value);
-    return typeof Buffer !== "undefined"
-      ? Buffer.byteLength(json, "utf8")
-      : new TextEncoder().encode(json).length;
-  } catch {
-    // should not happen for parsed payloads; count as oversized so we stop safely
-    return PROJECTION_MAX_BYTES + 1;
-  }
-}
-
 export function HostedSessions({ client, projectId }: Props) {
   const mounted = useMounted();
   const [selected, setSelected] = useState<SessionRef | null>(() => {
@@ -130,8 +115,6 @@ export function HostedSessions({ client, projectId }: Props) {
   selectedRef.current = selected;
 
   const [tab, setTab] = useState<Tab>(() => readTab(location.search));
-  const tabRef = useRef<Tab>(tab);
-  tabRef.current = tab;
 
   const [list, setList] = useState<ListState>(EMPTY_LIST);
   const [listLoading, setListLoading] = useState(false);
@@ -338,98 +321,11 @@ export function HostedSessions({ client, projectId }: Props) {
         bytes: 0,
         message: "Loading recorded session evidence…",
       });
-      // Keep previous projection visible? No: refresh from start means rebuild; but avoid flicker is minor.
-      // We'll clear to avoid showing stale cross-session data.
       setProjection(emptyProjection());
 
-      const seenIds = new Set<string>();
-      const all: SessionEvent[] = [];
-      let cursor: EventCursor | null = null;
-      let pages = 0;
-      let bytes = 0;
-
-      const finish = (status: ProjectionStatus, rows: SessionEvent[]) => {
-        if (
-          !mounted.current ||
-          id !== projReq.current ||
-          epoch !== projEpoch.current ||
-          !sameSession(selectedRef.current, ref)
-        )
-          return false;
-        setProjection(projectSessionEvents(rows));
-        setProjStatus(status);
-        return true;
-      };
-
-      while (true) {
-        if (pages >= PROJECTION_MAX_REQUESTS) {
-          finish(
-            {
-              state: "partial",
-              reason: "max_requests",
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "partial",
-                reason: "max_requests",
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            },
-            all,
-          );
-          return;
-        }
-        if (all.length >= PROJECTION_MAX_EVENTS) {
-          finish(
-            {
-              state: "partial",
-              reason: "max_events",
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "partial",
-                reason: "max_events",
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            },
-            all,
-          );
-          return;
-        }
-        if (bytes >= PROJECTION_MAX_BYTES) {
-          finish(
-            {
-              state: "partial",
-              reason: "max_bytes",
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "partial",
-                reason: "max_bytes",
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            },
-            all,
-          );
-          return;
-        }
-
-        let data: unknown;
-        let error: unknown = null;
-        try {
-          const res = await client.rpc("project_read_session_events", {
+      const res = await readSessionEventsBounded({
+        fetchPage: async (cursor) => {
+          const r = await client.rpc("project_read_session_events", {
             p_project_id: projectId,
             p_source_id: ref.source_id,
             p_agent: ref.agent,
@@ -437,224 +333,37 @@ export function HostedSessions({ client, projectId }: Props) {
             p_limit: SESSION_EVENT_LIMIT,
             p_cursor: cursor,
           });
-          data = res.data;
-          error = res.error;
-        } catch (_e) {
-          if (
-            !mounted.current ||
-            id !== projReq.current ||
-            epoch !== projEpoch.current ||
-            !sameSession(selectedRef.current, ref)
-          )
-            return;
-          setProjection(projectSessionEvents(all));
-          setProjStatus({
-            state: all.length > 0 ? "partial" : "error",
-            reason: "rpc_error",
-            pages,
-            events: all.length,
-            bytes,
-            message: projectionStatusMessage({
-              state: all.length > 0 ? "partial" : "error",
-              reason: "rpc_error",
-              pages,
-              events: all.length,
-              bytes,
-              message: "",
-            }),
-          });
-          return;
-        }
-        if (
+          if (r.error) throw r.error;
+          return r.data;
+        },
+        parsePage: (data, cursor, seen) =>
+          parseSessionEventsPage(
+            data,
+            {
+              project_id: projectId,
+              source_id: ref.source_id,
+              agent: ref.agent,
+              session_id: ref.session_id,
+            },
+            { after: cursor, seen },
+          ),
+        isCancelled: () =>
           !mounted.current ||
           id !== projReq.current ||
           epoch !== projEpoch.current ||
-          !sameSession(selectedRef.current, ref)
-        )
-          return;
-        if (error) {
-          setProjection(projectSessionEvents(all));
-          setProjStatus({
-            state: all.length > 0 ? "partial" : "error",
-            reason: "rpc_error",
-            pages,
-            events: all.length,
-            bytes,
-            message: projectionStatusMessage({
-              state: all.length > 0 ? "partial" : "error",
-              reason: "rpc_error",
-              pages,
-              events: all.length,
-              bytes,
-              message: "",
-            }),
-          });
-          return;
-        }
+          !sameSession(selectedRef.current, ref),
+      });
 
-        const pageBytes = utf8Bytes(data);
-        bytes += pageBytes;
-        if (bytes > PROJECTION_MAX_BYTES) {
-          // do not retain this page; stop as partial
-          finish(
-            {
-              state: "partial",
-              reason: "max_bytes",
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "partial",
-                reason: "max_bytes",
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            },
-            all,
-          );
-          return;
-        }
-
-        const parsed = parseSessionEventsPage(
-          data,
-          {
-            project_id: projectId,
-            source_id: ref.source_id,
-            agent: ref.agent,
-            session_id: ref.session_id,
-          },
-          { after: cursor, seen: seenIds },
-        );
-        if (
-          !mounted.current ||
-          id !== projReq.current ||
-          epoch !== projEpoch.current ||
-          !sameSession(selectedRef.current, ref)
-        )
-          return;
-        if (!parsed) {
-          setProjection(projectSessionEvents(all));
-          setProjStatus({
-            state: all.length > 0 ? "partial" : "error",
-            reason: "invalid_response",
-            pages,
-            events: all.length,
-            bytes,
-            message: projectionStatusMessage({
-              state: all.length > 0 ? "partial" : "error",
-              reason: "invalid_response",
-              pages,
-              events: all.length,
-              bytes,
-              message: "",
-            }),
-          });
-          return;
-        }
-
-        pages += 1;
-        for (const e of parsed.events) {
-          const k = eventAnchor(e);
-          if (seenIds.has(k)) {
-            // dedupe / gap safety
-            setProjection(projectSessionEvents(all));
-            setProjStatus({
-              state: "partial",
-              reason: "page_gap",
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "partial",
-                reason: "page_gap",
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            });
-            return;
-          }
-          seenIds.add(k);
-          all.push(e);
-          if (all.length >= PROJECTION_MAX_EVENTS) {
-            // stop at bound (we retained this event; count it)
-            const partial =
-              !!parsed.next_cursor || parsed.events.indexOf(e) < parsed.events.length - 1;
-            if (partial) {
-              finish(
-                {
-                  state: "partial",
-                  reason: "max_events",
-                  pages,
-                  events: all.length,
-                  bytes,
-                  message: projectionStatusMessage({
-                    state: "partial",
-                    reason: "max_events",
-                    pages,
-                    events: all.length,
-                    bytes,
-                    message: "",
-                  }),
-                },
-                all,
-              );
-              return;
-            }
-            break;
-          }
-        }
-
-        if (!parsed.next_cursor) {
-          finish(
-            {
-              state: "ready",
-              reason: null,
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "ready",
-                reason: null,
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            },
-            all,
-          );
-          return;
-        }
-
-        // if we already hit max events exactly while there is more, stop
-        if (all.length >= PROJECTION_MAX_EVENTS) {
-          finish(
-            {
-              state: "partial",
-              reason: "max_events",
-              pages,
-              events: all.length,
-              bytes,
-              message: projectionStatusMessage({
-                state: "partial",
-                reason: "max_events",
-                pages,
-                events: all.length,
-                bytes,
-                message: "",
-              }),
-            },
-            all,
-          );
-          return;
-        }
-
-        cursor = parsed.next_cursor;
-      }
+      if (!res) return;
+      if (
+        !mounted.current ||
+        id !== projReq.current ||
+        epoch !== projEpoch.current ||
+        !sameSession(selectedRef.current, ref)
+      )
+        return;
+      setProjection(projectSessionEvents(res.events));
+      setProjStatus(res.status);
     },
     [client, mounted, projectId],
   );
@@ -775,7 +484,6 @@ export function HostedSessions({ client, projectId }: Props) {
       selectedRef.current = ref;
       const nextTab: Tab = "overview";
       setTab(nextTab);
-      tabRef.current = nextTab;
       const next = withTab(withSessionRef(new URL(location.href), ref), nextTab, true);
       const url = next.pathname + next.search + next.hash;
       if (mode === "replace") history.replaceState(null, "", url);
@@ -801,7 +509,6 @@ export function HostedSessions({ client, projectId }: Props) {
   const switchTab = useCallback((nextTab: Tab) => {
     const ref = selectedRef.current;
     setTab(nextTab);
-    tabRef.current = nextTab;
     const next = withTab(new URL(location.href), nextTab, !!ref);
     const url = next.pathname + next.search + next.hash;
     history.replaceState(null, "", url);
@@ -820,14 +527,12 @@ export function HostedSessions({ client, projectId }: Props) {
       if (sameSession(ref, selectedRef.current)) {
         // same session, maybe tab changed
         setTab(nextTab);
-        tabRef.current = nextTab;
         return;
       }
       resetSessionData();
       setSelected(ref);
       selectedRef.current = ref;
       setTab(nextTab);
-      tabRef.current = nextTab;
       if (ref) loadSessionData(ref);
     };
     window.addEventListener("popstate", onPop);
@@ -1515,6 +1220,12 @@ function OverviewPanel({
                   </div>
                   <p className="class-ov-text">{c.file_path ?? "File path unavailable."}</p>
                   <p className="faint">Recorded evidence only; not current repo state.</p>
+                  {c.start_missing && (
+                    <p className="faint">Start missing; outcome-only recorded evidence.</p>
+                  )}
+                  {c.outcome === "unknown" && !c.start_missing && (
+                    <p className="faint">No unambiguous recorded result linked by tool_use_id.</p>
+                  )}
                 </li>
               ))}
             </ul>

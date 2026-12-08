@@ -47,7 +47,9 @@ export type CommandItem = {
   outcome: ToolOutcome;
   result_text: string | null;
   error_text: string | null;
+  start_missing: boolean;
   source: SessionRef & { event_id: string; source_sequence: number };
+  outcome_source: (SessionRef & { event_id: string; source_sequence: number }) | null;
 };
 
 export type FailureItem = {
@@ -74,12 +76,14 @@ export type ChangeItem = {
   file_path: string | null;
   tool_use_id: string | null;
   outcome: ToolOutcome;
+  start_missing: boolean;
   // Inert recorded evidence. Never current repo state.
   before: string | null;
   after: string | null;
   content: string | null;
   raw_input: string | null;
   source: SessionRef & { event_id: string; source_sequence: number };
+  outcome_source: (SessionRef & { event_id: string; source_sequence: number }) | null;
 };
 
 export type SessionProjection = {
@@ -88,6 +92,144 @@ export type SessionProjection = {
   failures: FailureItem[];
   changes: ChangeItem[];
 };
+
+export type BoundedReadResult = { events: SessionEvent[]; status: ProjectionStatus };
+
+type BoundedReadArgs = {
+  fetchPage: (cursor: { source_sequence: number; event_id: string } | null) => Promise<unknown>;
+  parsePage: (
+    data: unknown,
+    cursor: { source_sequence: number; event_id: string } | null,
+    seen: Set<string>,
+  ) => {
+    events: SessionEvent[];
+    next_cursor: { source_sequence: number; event_id: string } | null;
+  } | null;
+  isCancelled: () => boolean;
+  maxRequests?: number;
+  maxEvents?: number;
+  maxBytes?: number;
+  measureBytes?: (data: unknown) => number;
+};
+
+function statusOf(
+  state: ProjectionStatus["state"],
+  reason: ProjectionBoundReason | null,
+  pages: number,
+  events: number,
+  bytes: number,
+): ProjectionStatus {
+  return {
+    state,
+    reason,
+    pages,
+    events,
+    bytes,
+    message: projectionStatusMessage({ state, reason, pages, events, bytes, message: "" }),
+  };
+}
+
+export async function readSessionEventsBounded(
+  args: BoundedReadArgs,
+): Promise<BoundedReadResult | null> {
+  const maxRequests = args.maxRequests ?? PROJECTION_MAX_REQUESTS;
+  const maxEvents = args.maxEvents ?? PROJECTION_MAX_EVENTS;
+  const maxBytes = args.maxBytes ?? PROJECTION_MAX_BYTES;
+  const measure = args.measureBytes ?? utf8ByteSize;
+  const seenIds = new Set<string>();
+  const all: SessionEvent[] = [];
+  let cursor: { source_sequence: number; event_id: string } | null = null;
+  let pages = 0;
+  let bytes = 0;
+
+  while (true) {
+    if (args.isCancelled()) return null;
+    if (pages >= maxRequests)
+      return { events: all, status: statusOf("partial", "max_requests", pages, all.length, bytes) };
+    if (all.length >= maxEvents)
+      return { events: all, status: statusOf("partial", "max_events", pages, all.length, bytes) };
+    if (bytes >= maxBytes)
+      return { events: all, status: statusOf("partial", "max_bytes", pages, all.length, bytes) };
+
+    let data: unknown;
+    try {
+      data = await args.fetchPage(cursor);
+    } catch {
+      if (args.isCancelled()) return null;
+      return {
+        events: all,
+        status: statusOf(
+          all.length > 0 ? "partial" : "error",
+          "rpc_error",
+          pages,
+          all.length,
+          bytes,
+        ),
+      };
+    }
+    if (args.isCancelled()) return null;
+
+    const pageBytes = measure(data);
+    if (bytes + pageBytes > maxBytes) {
+      // do not admit this page; retained bytes stay unchanged
+      return { events: all, status: statusOf("partial", "max_bytes", pages, all.length, bytes) };
+    }
+
+    const parsed = args.parsePage(data, cursor, seenIds);
+    if (args.isCancelled()) return null;
+    if (!parsed) {
+      return {
+        events: all,
+        status: statusOf(
+          all.length > 0 ? "partial" : "error",
+          "invalid_response",
+          pages,
+          all.length,
+          bytes,
+        ),
+      };
+    }
+
+    pages += 1;
+    bytes += pageBytes; // admitted page only
+    for (const e of parsed.events) {
+      const k = `${e.source_sequence}:${e.event_id}`;
+      if (seenIds.has(k)) {
+        return { events: all, status: statusOf("partial", "page_gap", pages, all.length, bytes) };
+      }
+      seenIds.add(k);
+      all.push(e);
+      if (all.length >= maxEvents) {
+        if (parsed.next_cursor || parsed.events.indexOf(e) < parsed.events.length - 1) {
+          return {
+            events: all,
+            status: statusOf("partial", "max_events", pages, all.length, bytes),
+          };
+        }
+        break;
+      }
+    }
+
+    if (!parsed.next_cursor) {
+      return { events: all, status: statusOf("ready", null, pages, all.length, bytes) };
+    }
+    if (all.length >= maxEvents) {
+      return { events: all, status: statusOf("partial", "max_events", pages, all.length, bytes) };
+    }
+    cursor = parsed.next_cursor;
+  }
+}
+
+export function utf8ByteSize(value: unknown): number {
+  try {
+    const json = JSON.stringify(value);
+    if (typeof json !== "string") return PROJECTION_MAX_BYTES + 1;
+    if (typeof Buffer !== "undefined") return Buffer.byteLength(json, "utf8");
+    return new TextEncoder().encode(json).length;
+  } catch {
+    return PROJECTION_MAX_BYTES + 1;
+  }
+}
 
 function asObj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -131,6 +273,14 @@ function eventSource(e: SessionEvent): SessionRef & { event_id: string; source_s
   };
 }
 
+function eventScope(e: SessionEvent): string {
+  const sid = String((e.payload as Record<string, unknown>).session_id ?? "");
+  return `${e.project_id}\0${e.source_id}\0${e.agent}\0${sid}`;
+}
+function scopedToolKey(e: SessionEvent, toolUseId: string): string {
+  return `${eventScope(e)}\0${toolUseId}`;
+}
+
 type ToolStart = {
   tool_use_id: string | null;
   tool_name: string;
@@ -138,6 +288,7 @@ type ToolStart = {
   command: string | null;
   file_path: string | null;
   e: SessionEvent;
+  scope: string;
 };
 
 function extractToolUseId(payload: Record<string, unknown>): string | null {
@@ -284,7 +435,119 @@ type OutcomeRecord = {
   error_text: string | null;
   is_interrupt: boolean | null;
   tool_name: string | null;
+  tool_use_id: string | null;
+  input: Record<string, unknown> | null;
+  command: string | null;
+  file_path: string | null;
+  e: SessionEvent;
+  scope: string;
 };
+
+function makeCommandFromStart(start: ToolStart, out: OutcomeRecord | null): CommandItem {
+  return {
+    id: start.e.event_id,
+    seq: start.e.source_sequence,
+    recorded_at: start.e.recorded_at,
+    received_at: start.e.received_at,
+    tool_name: start.tool_name,
+    command: start.command ? clip(start.command, 8000) : null,
+    tool_use_id: start.tool_use_id,
+    outcome: out?.outcome ?? "unknown",
+    result_text: out?.result_text ? clip(out.result_text, 8000) : null,
+    error_text: out?.error_text ? clip(out.error_text, 8000) : null,
+    start_missing: false,
+    source: eventSource(start.e),
+    outcome_source: out ? eventSource(out.e) : null,
+  };
+}
+
+function makeChangeFromStart(start: ToolStart, out: OutcomeRecord | null): ChangeItem {
+  const input = start.input;
+  const before = input
+    ? (asString(input.old_string) ?? asString(input.oldText) ?? asString(input.before))
+    : null;
+  const after = input
+    ? (asString(input.new_string) ?? asString(input.newText) ?? asString(input.after))
+    : null;
+  const content = input
+    ? (asString(input.content) ?? asString(input.file_text) ?? asString(input.new_source))
+    : null;
+  return {
+    id: start.e.event_id,
+    seq: start.e.source_sequence,
+    recorded_at: start.e.recorded_at,
+    received_at: start.e.received_at,
+    kind: changeKind(start.tool_name),
+    tool_name: start.tool_name,
+    file_path: start.file_path,
+    tool_use_id: start.tool_use_id,
+    outcome: out?.outcome ?? "unknown",
+    start_missing: false,
+    before: before != null ? clip(before, 12000) : null,
+    after: after != null ? clip(after, 12000) : null,
+    content: content != null ? clip(content, 12000) : null,
+    raw_input: input ? clip(jsonText(input) ?? "", 12000) || null : null,
+    source: eventSource(start.e),
+    outcome_source: out ? eventSource(out.e) : null,
+  };
+}
+
+function makeCommandFromOutcome(out: OutcomeRecord): CommandItem | null {
+  const name = out.tool_name ?? "Tool";
+  const command = out.command;
+  const hasInput = !!out.input && Object.keys(out.input).length > 0;
+  if (!command && !hasInput) return null;
+  if (!isCommandTool(name, command) && !(command && hasInput)) {
+    // only surface when it's clearly a command tool with some evidence
+    if (!isCommandTool(name, command)) return null;
+  }
+  return {
+    id: out.e.event_id,
+    seq: out.e.source_sequence,
+    recorded_at: out.e.recorded_at,
+    received_at: out.e.received_at,
+    tool_name: name,
+    command: command ? clip(command, 8000) : null,
+    tool_use_id: out.tool_use_id,
+    outcome: out.outcome,
+    result_text: out.result_text ? clip(out.result_text, 8000) : null,
+    error_text: out.error_text ? clip(out.error_text, 8000) : null,
+    start_missing: true,
+    source: eventSource(out.e),
+    outcome_source: eventSource(out.e),
+  };
+}
+
+function makeChangeFromOutcome(out: OutcomeRecord): ChangeItem | null {
+  const name = out.tool_name ?? "Tool";
+  if (!isChangeTool(name)) return null;
+  const input = out.input;
+  if (!input) return null;
+  const before = asString(input.old_string) ?? asString(input.oldText) ?? asString(input.before);
+  const after = asString(input.new_string) ?? asString(input.newText) ?? asString(input.after);
+  const content =
+    asString(input.content) ?? asString(input.file_text) ?? asString(input.new_source);
+  const raw = clip(jsonText(input) ?? "", 12000) || null;
+  if (before == null && after == null && content == null && !raw) return null;
+  return {
+    id: out.e.event_id,
+    seq: out.e.source_sequence,
+    recorded_at: out.e.recorded_at,
+    received_at: out.e.received_at,
+    kind: changeKind(name),
+    tool_name: name,
+    file_path: out.file_path,
+    tool_use_id: out.tool_use_id,
+    outcome: out.outcome,
+    start_missing: true,
+    before: before != null ? clip(before, 12000) : null,
+    after: after != null ? clip(after, 12000) : null,
+    content: content != null ? clip(content, 12000) : null,
+    raw_input: raw,
+    source: eventSource(out.e),
+    outcome_source: eventSource(out.e),
+  };
+}
 
 export function projectSessionEvents(events: SessionEvent[]): SessionProjection {
   const prompts: PromptItem[] = [];
@@ -292,13 +555,11 @@ export function projectSessionEvents(events: SessionEvent[]): SessionProjection 
   const failures: FailureItem[] = [];
   const changes: ChangeItem[] = [];
 
-  const startsById = new Map<string, ToolStart[]>();
-  const startsUnkeyed: ToolStart[] = [];
-  const outcomesById = new Map<string, OutcomeRecord[]>();
-  const consumedOutcomeIds = new Map<string, number>();
-
-  // First pass: collect starts and outcomes.
+  const startsByKey = new Map<string, ToolStart[]>();
+  const outcomesByKey = new Map<string, OutcomeRecord[]>();
   const starts: ToolStart[] = [];
+  const outcomes: OutcomeRecord[] = [];
+
   for (const e of events) {
     const p = asObj(e.payload);
     if (!p) continue;
@@ -306,202 +567,131 @@ export function projectSessionEvents(events: SessionEvent[]): SessionProjection 
     if (kind === "PreToolUse") {
       const tool_name = extractToolName(p) ?? "Tool";
       const input = extractToolInput(p);
+      const tool_use_id = extractToolUseId(p);
       const start: ToolStart = {
-        tool_use_id: extractToolUseId(p),
+        tool_use_id,
         tool_name,
         input,
         command: extractCommand(input, p),
         file_path: extractFilePath(input),
         e,
+        scope: eventScope(e),
       };
       starts.push(start);
-      if (start.tool_use_id) {
-        const arr = startsById.get(start.tool_use_id) ?? [];
+      if (tool_use_id) {
+        const key = scopedToolKey(e, tool_use_id);
+        const arr = startsByKey.get(key) ?? [];
         arr.push(start);
-        startsById.set(start.tool_use_id, arr);
-      } else {
-        startsUnkeyed.push(start);
+        startsByKey.set(key, arr);
       }
     } else if (kind === "PostToolUse" || kind === "PostToolUseFailure") {
-      const id = extractToolUseId(p);
+      const tool_use_id = extractToolUseId(p);
       const isFail = kind === "PostToolUseFailure" || p.is_interrupt === true;
+      const input = extractToolInput(p);
       const rec: OutcomeRecord = {
         outcome: isFail ? "failure" : "ok",
         result_text: isFail ? null : extractResultText(p),
         error_text: isFail ? (extractErrorText(p) ?? extractResultText(p)) : null,
         is_interrupt: asBool(p.is_interrupt),
         tool_name: extractToolName(p),
+        tool_use_id,
+        input,
+        command: extractCommand(input, p),
+        file_path: extractFilePath(input),
+        e,
+        scope: eventScope(e),
       };
-      if (id) {
-        const arr = outcomesById.get(id) ?? [];
+      outcomes.push(rec);
+      if (tool_use_id) {
+        const key = scopedToolKey(e, tool_use_id);
+        const arr = outcomesByKey.get(key) ?? [];
         arr.push(rec);
-        outcomesById.set(id, arr);
-      } else {
-        // no tool_use_id: keep as uncorrelated; we still surface failures
-        // store under a sentinel impossible key by pushing to failures/commands later via scan
-        // handled in second pass over events
+        outcomesByKey.set(key, arr);
       }
     }
   }
 
-  function takeOutcome(id: string | null): OutcomeRecord | null {
-    if (!id) return null;
-    const arr = outcomesById.get(id);
-    if (!arr || arr.length === 0) return null;
-    const idx = consumedOutcomeIds.get(id) ?? 0;
-    if (idx >= arr.length) return arr[arr.length - 1] ?? null; // ambiguous duplicate; keep explicit last
-    consumedOutcomeIds.set(id, idx + 1);
-    return arr[idx];
+  function unambiguousOutcome(start: ToolStart): OutcomeRecord | null {
+    if (!start.tool_use_id) return null;
+    const key = scopedToolKey(start.e, start.tool_use_id);
+    const startsForKey = startsByKey.get(key) ?? [];
+    const outcomesForKey = outcomesByKey.get(key) ?? [];
+    if (startsForKey.length !== 1 || outcomesForKey.length !== 1) return null;
+    const out = outcomesForKey[0];
+    // identity scope is already in key; this is defensive
+    if (out.scope !== start.scope) return null;
+    return out;
   }
 
-  // Build command/change items from starts.
+  const correlatedOutcomeEventIds = new Set<string>();
+
   for (const start of starts) {
-    const outcome = takeOutcome(start.tool_use_id);
-    const out: OutcomeRecord = outcome ?? {
-      outcome: "unknown",
-      result_text: null,
-      error_text: null,
-      is_interrupt: null,
-      tool_name: null,
-    };
-    const source = eventSource(start.e);
-
+    const out = unambiguousOutcome(start);
+    if (out) correlatedOutcomeEventIds.add(out.e.event_id);
     if (isCommandTool(start.tool_name, start.command)) {
-      commands.push({
-        id: start.e.event_id,
-        seq: start.e.source_sequence,
-        recorded_at: start.e.recorded_at,
-        received_at: start.e.received_at,
-        tool_name: start.tool_name,
-        command: start.command ? clip(start.command, 8000) : null,
-        tool_use_id: start.tool_use_id,
-        outcome: out.outcome,
-        result_text: out.result_text ? clip(out.result_text, 8000) : null,
-        error_text: out.error_text ? clip(out.error_text, 8000) : null,
-        source,
-      });
+      commands.push(makeCommandFromStart(start, out));
     }
-
     if (isChangeTool(start.tool_name)) {
-      const input = start.input;
-      const before = input
-        ? (asString(input.old_string) ?? asString(input.oldText) ?? asString(input.before))
-        : null;
-      const after = input
-        ? (asString(input.new_string) ?? asString(input.newText) ?? asString(input.after))
-        : null;
-      const content = input
-        ? (asString(input.content) ?? asString(input.file_text) ?? asString(input.new_source))
-        : null;
-      changes.push({
-        id: start.e.event_id,
-        seq: start.e.source_sequence,
-        recorded_at: start.e.recorded_at,
-        received_at: start.e.received_at,
-        kind: changeKind(start.tool_name),
-        tool_name: start.tool_name,
-        file_path: start.file_path,
-        tool_use_id: start.tool_use_id,
-        outcome: out.outcome,
-        before: before != null ? clip(before, 12000) : null,
-        after: after != null ? clip(after, 12000) : null,
-        content: content != null ? clip(content, 12000) : null,
-        raw_input: input ? clip(jsonText(input) ?? "", 12000) || null : null,
-        source,
-      });
-    }
-
-    if (out.outcome === "failure") {
-      failures.push({
-        id: `${start.e.event_id}:failure`,
-        seq: start.e.source_sequence,
-        recorded_at: start.e.recorded_at,
-        received_at: start.e.received_at,
-        tool_name: start.tool_name,
-        tool_use_id: start.tool_use_id,
-        message: out.error_text ? clip(out.error_text, 4000) : null,
-        is_interrupt: out.is_interrupt,
-        source,
-      });
+      changes.push(makeChangeFromStart(start, out));
     }
   }
 
-  // Second pass: prompts and failures that have no start correlation (or no tool_use_id).
+  // Prompts and outcome-derived evidence/failures from actual outcome events.
+  const seenFailureEvent = new Set<string>();
   for (const e of events) {
     const p = asObj(e.payload);
     if (!p) continue;
     const kind = asText(p.hook_event_name) ?? asText(p.type) ?? "";
     if (kind === "UserPromptSubmit") {
       const text = extractPrompt(p);
-      if (text) {
-        prompts.push({
-          id: e.event_id,
-          seq: e.source_sequence,
-          recorded_at: e.recorded_at,
-          received_at: e.received_at,
-          text: clip(text, 8000),
-          source: eventSource(e),
-        });
-      } else {
-        prompts.push({
-          id: e.event_id,
-          seq: e.source_sequence,
-          recorded_at: e.recorded_at,
-          received_at: e.received_at,
-          text: "(Prompt recorded, but no text was available.)",
-          source: eventSource(e),
-        });
-      }
-    } else if (kind === "PostToolUseFailure") {
-      const id = extractToolUseId(p);
-      // If no id, or id didn't match any start, surface as failure.
-      const matchedStart = id ? (startsById.get(id)?.length ?? 0) > 0 : false;
-      if (!id || !matchedStart) {
-        failures.push({
-          id: e.event_id,
-          seq: e.source_sequence,
-          recorded_at: e.recorded_at,
-          received_at: e.received_at,
-          tool_name: extractToolName(p),
-          tool_use_id: id,
-          message: clip(
-            extractErrorText(p) ?? extractResultText(p) ?? "Tool failure recorded.",
-            4000,
-          ),
-          is_interrupt: asBool(p.is_interrupt),
-          source: eventSource(e),
-        });
-      }
-    } else if (kind === "PostToolUse") {
-      // Uncorrelated ok results without a start: don't invent a command/change; ignore for overview
-      // (Activity tab still shows raw event).
+      prompts.push({
+        id: e.event_id,
+        seq: e.source_sequence,
+        recorded_at: e.recorded_at,
+        received_at: e.received_at,
+        text: clip(text ?? "(Prompt recorded, but no text was available.)", 8000),
+        source: eventSource(e),
+      });
     }
   }
 
-  // de-dupe failures by id (can happen when start+outcome both added)
-  const seenFail = new Set<string>();
-  const dedupFailures = failures.filter((f) => {
-    const k = `${f.source.event_id}:${f.tool_use_id ?? ""}:${f.message ?? ""}`;
-    if (seenFail.has(k)) return false;
-    seenFail.add(k);
-    return true;
-  });
+  for (const out of outcomes) {
+    if (out.outcome === "failure") {
+      if (!seenFailureEvent.has(out.e.event_id)) {
+        seenFailureEvent.add(out.e.event_id);
+        failures.push({
+          id: out.e.event_id,
+          seq: out.e.source_sequence,
+          recorded_at: out.e.recorded_at,
+          received_at: out.e.received_at,
+          tool_name: out.tool_name,
+          tool_use_id: out.tool_use_id,
+          message: out.error_text
+            ? clip(out.error_text, 4000)
+            : "Failure recorded, but no message was available.",
+          is_interrupt: out.is_interrupt,
+          source: eventSource(out.e),
+        });
+      }
+    }
 
-  return { prompts, commands, failures: dedupFailures, changes };
-}
+    // Surface missing-start outcome-only command/change evidence when not unambiguously correlated.
+    if (correlatedOutcomeEventIds.has(out.e.event_id)) continue;
+    const cmd = makeCommandFromOutcome(out);
+    if (cmd) commands.push(cmd);
+    const change = makeChangeFromOutcome(out);
+    if (change) changes.push(change);
+  }
 
-export function countProjection(proj: SessionProjection): {
-  prompts: number;
-  commands: number;
-  failures: number;
-  changes: number;
-} {
-  return {
-    prompts: proj.prompts.length,
-    commands: proj.commands.length,
-    failures: proj.failures.length,
-    changes: proj.changes.length,
-  };
+  // Keep stable order by source sequence then event id.
+  const bySeq = <T extends { seq: number; id: string }>(a: T, b: T) =>
+    a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id);
+  prompts.sort(bySeq);
+  commands.sort(bySeq);
+  failures.sort(bySeq);
+  changes.sort(bySeq);
+
+  return { prompts, commands, failures, changes };
 }
 
 export function projectionStatusMessage(s: ProjectionStatus): string {
@@ -537,8 +727,4 @@ function formatBytes(n: number): string {
 
 export function emptyProjection(): SessionProjection {
   return { prompts: [], commands: [], failures: [], changes: [] };
-}
-
-export function isProjectionComplete(s: ProjectionStatus): boolean {
-  return s.state === "ready" && s.reason === null;
 }
