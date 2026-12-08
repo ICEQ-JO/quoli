@@ -529,6 +529,22 @@ owner reads and permission denials match the contract, and revoked publication
 retains pending metadata without creating a revision. This uses disposable
 synthetic auth and data; managed Supabase Auth/deployment remain unverified.
 
+## Bounded hosted source text — Phase 2/5 #189
+
+The [source-text admission/read RPCs](project-context-files.md) store redacted UTF-8
+text against an exact source inventory revision and path. Source credentials
+authorize publication; only the project owner can read stored text. Server
+redaction precedes persistence, and separate received/stored hashes preserve
+provenance. Original source bytes and complete context coverage are not promised.
+The same project-row lock serializes revocation, immutable retries and project
+quotas (512 KiB per file, 64 MiB and 10000 rows per project).
+
+Coordinator validation passed 52 SQL assertions, precise codec rejection checks
+and four observed-blocking races on disposable Supabase Postgres 17; connection,
+ingest and manifest regression results are recorded with the PR. This is an
+additive review-stack migration, without managed Supabase deployment, a client
+source-text uploader or hosted Code parity.
+
 ## Public domain migration — Phase 1.5 #132
 
 The owner's replacement domain is `quoli.cc` (landing, journal, package downloads

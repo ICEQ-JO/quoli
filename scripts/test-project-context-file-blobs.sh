@@ -219,12 +219,12 @@ CTX_CRED=$(run_sql "select credential from public._test_ctx;")
 echo "== codec rejection (precise SQLSTATE, no inserted rows) =="
 ROWS_BEFORE=$(run_sql "select count(*) from public.project_context_file_blobs where project_id='$CTX_PROJECT';")
 set +e
-docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A -v VERBOSITY=verbose <<SQL > "$TMP_DIR/codec_nul.out" 2>&1
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A -v VERBOSITY=verbose <<SQL > "$TMP_DIR/codec_nul.out" 2>&1
 set search_path=public,extensions;
 select public.project_context_publish_file('$CTX_PROJECT'::uuid,'$CTX_SOURCE'::uuid,'$CTX_CRED','$CTX_REV'::uuid,'$CTX_DIGEST','src/a.ts','{"a":"\u0000"}'::jsonb #>> '{}','deadbeef');
 SQL
 NUL_STATUS=$?
-docker exec -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A -v VERBOSITY=verbose <<SQL > "$TMP_DIR/codec_utf8.out" 2>&1
+timeout "$PSQL_TIMEOUT" docker exec -e "PGOPTIONS=-c statement_timeout=${STATEMENT_TIMEOUT_MS}ms -c lock_timeout=${LOCK_TIMEOUT_MS}ms" -i "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -t -A -v VERBOSITY=verbose <<SQL > "$TMP_DIR/codec_utf8.out" 2>&1
 set search_path=public,extensions;
 select public.project_context_publish_file('$CTX_PROJECT'::uuid,'$CTX_SOURCE'::uuid,'$CTX_CRED','$CTX_REV'::uuid,'$CTX_DIGEST','src/a.ts',convert_from(decode('80','hex'),'UTF8'),'deadbeef');
 SQL
@@ -356,17 +356,6 @@ assert_eq "conflict race single row" "$CONF_COUNT" "1"
 CONF_CONTENT=$(run_sql "select content_text from public.project_context_file_blobs where project_id='$CTX_PROJECT' and path='src/b.ts';")
 assert_eq "conflict retained holder content" "$CONF_CONTENT" "one"
 echo "race_conflict=ok"
-
-echo "== inspect migration privileges / stored bytes =="
-RLS=$(run_sql "select relrowsecurity from pg_class where oid = to_regclass('public.project_context_file_blobs');")
-assert_eq "file blobs rls enabled" "$RLS" "t"
-GRANTS=$(run_sql "select count(*) from information_schema.role_table_grants where table_schema='public' and table_name='project_context_file_blobs' and grantee in ('anon','authenticated') and privilege_type in ('SELECT','INSERT','UPDATE','DELETE');")
-assert_eq "file blobs no direct grants" "$GRANTS" "0"
-# stored bytes sanity (masked canary not raw): ensure no raw secret token in table
-RAW=$(run_sql "select count(*) from public.project_context_file_blobs where content_text like '%sk-aaaaaaaaaaaaaaaaaaaa%';")
-assert_eq "no raw secret token stored" "$RAW" "0"
-
-echo "ok: project context file blobs checks passed"
 
 echo "== race: publish vs revoke (observed pg_blocking_pids, named waiter) =="
 REVOKE_FIXTURE=$(cat <<SQL

@@ -42,10 +42,6 @@ create table public.project_context_file_blobs (
 alter table public.project_context_file_blobs enable row level security;
 revoke all on public.project_context_file_blobs from anon, authenticated;
 
--- Quota/project aggregation path; PK already covers point lookups.
-create index if not exists project_context_file_blobs_project_id_idx
-  on public.project_context_file_blobs (project_id);
-
 create or replace function public.project_context_publish_file(
   p_project_id uuid,
   p_source_id uuid,
@@ -84,7 +80,7 @@ begin
   if p_revision_digest is null or p_revision_digest !~ '^sha256:[0-9a-f]{64}$' then
     raise exception 'invalid revision_digest' using errcode = '22023';
   end if;
-  if p_path is null or jsonb_typeof(to_jsonb(p_path)) <> 'string' then
+  if p_path is null then
     raise exception 'invalid path' using errcode = '22023';
   end if;
   -- Reuse manifest path validator for exact shape; it raises 22023 on invalid.

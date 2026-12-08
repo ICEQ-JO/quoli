@@ -1,13 +1,13 @@
 # Project context admission contract (Phase 2 / #184)
 
-Date: 2026-12-08. Status: **proposed design contract (docs only, not deployed/implemented)**.
+Date: 2026-12-08. Status: **B1 implemented on the review stack in #189; not deployed. B2/B3 remain proposed.**
 Issue: [#184](https://github.com/ICEQ-JO/quoli/issues/184) under [#142](https://github.com/ICEQ-JO/quoli/issues/142). Depends on delivered/contracted #138/#153/#156/#159 and Slice A manifest metadata (#177).
 
 ## Boundary
 
 Delivered (repo): project/source credential control plane, durable ingest, evidence read, review state, Slice A manifest publish/read (`project_context_publish_manifest` / `project_context_read_manifest`, `project_context_revisions`).
 
-Proposed (this doc): trusted source-byte admission for manifest-admitted text files. No code/SQL/runtime/storage/UI/deploy/billing.
+Implemented in [#189](https://github.com/ICEQ-JO/quoli/issues/189): bounded source-text admission/read RPCs described in [project context files](project-context-files.md). Client upload, coverage/export, graph/UI and deployment remain separate work.
 
 Policy fixed by owner direction: client redaction before transmission and server verification/redaction before persistence are mandatory; redacted stored content is acceptable when `redaction_applied`/coverage/provenance are explicit; exact original source is not promised. Conservative byte caps are engineering guards for local/synthetic validation, not paid-plan promises. Managed credentials/capabilities are deployment gates, not local design/test blockers.
 
