@@ -33,6 +33,8 @@ function git(cwd: string, args: string[]) {
 function initRepo(prefix: string) {
   const root = mk(prefix);
   git(root, ["init", "-q"]);
+  git(root, ["config", "user.name", "Quoli Test"]);
+  git(root, ["config", "user.email", "quoli-test@example.invalid"]);
   return root;
 }
 const cliSource = fileURLToPath(new URL("../server/cli.ts", import.meta.url));

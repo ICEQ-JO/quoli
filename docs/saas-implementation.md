@@ -7,6 +7,14 @@ record, all lenses, analytics and user state belong in the service. The same
 complete service remains MIT and self-hostable. This page tracks implementation;
 it does not declare the proposed SaaS shipped.
 
+The implementation is a stacked set of review PRs, not merged/deployed service
+capability. Test counts below describe verification checkpoints. #186 reproduces
+the two GitHub baseline failures without ambient Git identity and makes fixture
+identity explicit. The coordinator's clean-home/clean-identity Node24 full suite
+then passed 415/415; lint, typecheck and build passed. Remote CI must confirm the
+fix. Managed Supabase Auth, real-agent acceptance and platform install validation
+remain rollout gates even after local checks pass.
+
 | Issue | Increment | State |
 | --- | --- | --- |
 | [#136](https://github.com/ICEQ-JO/quoli/issues/136) | Connection client and contracts | PR #149; 337 tests and build checks passed |
@@ -19,18 +27,23 @@ it does not declare the proposed SaaS shipped.
 | [#156](https://github.com/ICEQ-JO/quoli/issues/156) | Project hook admission to durable queue (part of #140) | PR #158: 370 tests, 19 targeted checks and Node24 packaged offline/ack smoke passed; explicit opt-in only |
 | [#161](https://github.com/ICEQ-JO/quoli/issues/161) | Foreground idle delivery runner (part of #140) | 376 tests and positive copied-package idle retry/lifetime checks passed on Node24; explicit foreground command, no managed background service |
 | [#160](https://github.com/ICEQ-JO/quoli/issues/160) | Packaged real-gateway acceptance (part of #140) | Reviewed Node24 copied-package HTTP capture/offline/replay/revocation passed against disposable PostgREST; cleanup/secret canaries passed; full Supabase Auth remains unverified |
-| [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Depends on ingest/onboarding |
+| [#141](https://github.com/ICEQ-JO/quoli/issues/141) | Hosted session review | Stored session/activity browser and durable review actions implemented in PRs #172/#173; full Overview/Changes/lens parity and managed Auth remain |
 | [#159](https://github.com/ICEQ-JO/quoli/issues/159) | Bounded owner-only evidence reads (part of #141) | Reviewed: 70 SQL checks, failure canaries and concurrent append/fresh traversal passed on disposable Postgres; hosted session projection/UI remains |
 | [#164](https://github.com/ICEQ-JO/quoli/issues/164) | Stored session index and scoped reads (part of #141) | Reviewed: 98 SQL assertions, transactional backfill/rebuild blocking checks and combined 76-assertion review-state suite passed; explicit migration transaction required; real Supabase runner/gateway proof remains |
 | [#167](https://github.com/ICEQ-JO/quoli/issues/167) | Hosted session browser and recorded activity (part of #141) | Reviewed gated browser: namespaced sessions, bounded activity, full recorded details and safe paging; synthetic browser acceptance verified; full hosted lens parity remains separate |
 | [#170](https://github.com/ICEQ-JO/quoli/issues/170) | Owner-read/review HTTP acceptance (part of #141/#144) | Coordinator real local HTTP check passed: packaged flow, owner reads/cursors/isolation and finish/undo/reopen; stale actions return exact HTTP409/PT409 with unchanged state; synthetic auth only |
 | [#171](https://github.com/ICEQ-JO/quoli/issues/171) | Hosted durable review actions (part of #141/#144) | Reviewed finish/undo with revision-aware status; 24 pure tests and 37 synthetic browser milestones passed, including stale mutation/preflight A → B → A; real service auth remains unverified |
 | [#174](https://github.com/ICEQ-JO/quoli/issues/174) | Non-retryable stale review conflicts | HTTP409/PT409 fix verified: 76 SQL assertions/races, 24 pure tests, 37 browser milestones and actual pinned-gateway stale-action/unchanged-state checks passed; PR #175 ready |
-| [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Revision-bound source/context contract and existing indexer reuse investigation underway; durable artifacts/capture and hosted Code parity remain unimplemented |
+| [#142](https://github.com/ICEQ-JO/quoli/issues/142) | Source/context and Code parity | Contract, bounded inventory capture/publication and local HTTP proof implemented in #177/#180/#182; source-byte admission, artifact-backed graph and hosted Code parity remain |
 | [#177](https://github.com/ICEQ-JO/quoli/issues/177) | Source inventory metadata (part of #142) | Reviewed private source-sequence publication/latest/owner reads; 75 SQL assertions and four observed-blocking races passed with prior project migrations installed; no source bytes or content-ready claim |
+| [#180](https://github.com/ICEQ-JO/quoli/issues/180) | Selected-project inventory client | PR #181: immutable pending retry, bounded capture/strict validation and identity checks; local tests/package replay smoke passed; clean CI follow-up #186 |
+| [#182](https://github.com/ICEQ-JO/quoli/issues/182) | Packaged inventory gateway acceptance | PR #183: actual local PostgREST manifest publication/read/denials, lost-response duplicate ACK, revoke with pending retention and owned-resource cleanup passed; synthetic auth only |
+| [#184](https://github.com/ICEQ-JO/quoli/issues/184) | Trusted source-byte admission design | In progress: exact runtime/storage/privacy/revoke/publication contract before source-content implementation |
+| [#185](https://github.com/ICEQ-JO/quoli/issues/185) | Onboarding delivery activation | In progress: wire existing delivery setup into default agent instruction; preserve truthful grant-only status and explicit idle retries |
+| [#186](https://github.com/ICEQ-JO/quoli/issues/186) | Portable capture fixtures / CI integration | Both Git fixture failures reproduced; local test identity fixes them; clean-environment 415/415, lint/typecheck/build passed; remote CI pending |
 | [#143](https://github.com/ICEQ-JO/quoli/issues/143) | Stored Git/Infra context | Depends on source context |
 | [#144](https://github.com/ICEQ-JO/quoli/issues/144) | Analytics and durable user state | Depends on review/lenses |
-| [#166](https://github.com/ICEQ-JO/quoli/issues/166) | Durable session review decisions (part of #141/#144) | Reviewed backend: 76 SQL assertions, observed ingest/finish blocking in both orders, stale-state and late-event guards passed; UI/gateway proof remains |
+| [#166](https://github.com/ICEQ-JO/quoli/issues/166) | Durable session review decisions (part of #141/#144) | Reviewed backend: 76 SQL assertions and observed ingest/finish blocking checks passed; UI and local HTTP proof subsequently verified by #171/#170; managed Auth remains unverified |
 | [#145](https://github.com/ICEQ-JO/quoli/issues/145) | Agent profiles and source lifecycle | Depends on capture/ingest/context |
 | [#146](https://github.com/ICEQ-JO/quoli/issues/146) | Explicit legacy migration | Depends on parity/lifecycle |
 | [#147](https://github.com/ICEQ-JO/quoli/issues/147) | Complete self-host deployment/restore | Depends on parity/migration |
