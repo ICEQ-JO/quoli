@@ -1,6 +1,6 @@
 # Hosted project code graph endpoint (Phase 2 / #211)
 
-Date: 2026-12-08. Status: bounded endpoint + synthetic tests (not deployed, no production config change).
+Date: 2026-12-08. Status: bounded endpoint tested on an isolated Vercel preview with managed Supabase synthetic fixtures; no production or stable-alias change.
 
 Issue: [#211](https://github.com/ICEQ-JO/quoli/issues/211) (Phase 2/5, M). Depends on #209 artifact adapter and existing owner-only `project_context_read_manifest` / `project_context_read_file` RPCs.
 
@@ -39,3 +39,26 @@ Errors (generic): 400 invalid request/rejected/aborted, 401 sign-in required, 40
 - Caller selects explicit paths; no arbitrary inventory scan. Paths must be eligible text files in the requested manifest revision.
 - Packaged runtime needs tree-sitter WASM assets (`node_modules/@vscode/tree-sitter-wasm/wasm/**`, `node_modules/web-tree-sitter/web-tree-sitter.wasm`) included by Vercel function config. Official Vercel config reference (checked 2026-12-08): `functions`/`includeFiles`/`maxDuration` in `vercel.json` — https://vercel.com/docs/project-configuration/vercel-json#functions.
 - Not included: graph UI, migrations, jobs, graph storage/cache, whole-repo snapshots, Git/Infra parity, automatic upload, managed deployment.
+
+## Isolated managed verification
+
+Primary validation passed 18 endpoint tests on Node 24 and the packaged function
+smoke (two files, two function symbols, two import/call edges). Worker typecheck,
+Biome and build passed. The actual Vercel deployment
+`https://quoli-owner-preview-kamn06v8x-iceq-jos-projects.vercel.app`
+also returned HTTP 200/no-store for the synthetic owner's two stored source files,
+with exact project/source/revision identity. Managed foreign-owner, missing auth,
+invalid auth, wrong origin, GET and oversized-request checks returned errors with
+no graph output. Foreign-owner P0002 currently becomes generic HTTP 502; no RPC
+error body or graph data is returned. These checks used existing synthetic source
+and synthetic Auth users, without private source, new uploads or SQL fallbacks.
+
+Runtime service variables must be set for the server function as well as frontend
+build variables. An initial isolated deployment with build variables only returned
+503; configuring runtime variables resolved it. The stable owner preview alias
+remains unchanged until dashboard integration is ready. This is a bounded runtime
+check, not volume/load proof or complete hosted-board parity.
+
+Vercel's official [Node function runtime](https://vercel.com/docs/functions/runtimes/node-js)
+supports the exported HTTP-method/Web Request pattern; function asset includes and
+duration use its [static configuration](https://vercel.com/docs/project-configuration/vercel-json).
