@@ -13,7 +13,8 @@ quoli project context publish-file <absolute-repo-path> <repo-relative-path>
 - `publish` captures a bounded Git inventory manifest (metadata only) and durably stages it before HTTP delivery.
 - If a pending manifest capture already exists for the same binding, `publish` retries that pending request unchanged (no recapture/overwrite). A new capture is staged only when there is no pending capture.
 - `publish-file` explicitly publishes one selected repo-relative file's redacted source text for the current admitted manifest revision. It retries an existing queued file delivery unchanged before any new filesystem capture.
-- If a different file is already queued, `publish-file` reports a pending mismatch and does not capture or upload the newly requested file.
+- `publish-files <absolute-repo-path> <path>...` explicitly publishes 1..32 selected eligible repo-relative files as one captured manifest revision. It durably stages redacted bytes + manifest identity before manifest request, binds file uploads to the exact manifest ACK revision/digest, and resumes undelivered files without recapturing changed bytes.
+- If a different file/batch is already queued, the command reports a pending mismatch and does not capture or upload the newly requested set.
 - For a new file request, it settles any prior metadata pending first, then captures the current manifest and the selected eligible file's redacted text in the same safe capture pass. It stages/sends the manifest and requires an exact manifest ACK receipt for that staged sequence before staging/sending file bytes.
 - If the manifest ACK is lost before file staging, only metadata pending may remain (selected bytes are not durably queued). Retry settles the immutable metadata pending, then captures a new revision if needed (partial-coverage limitation).
 - Once file bytes are staged, retries use the immutable queued redacted text/identity regardless of source changes/deletion.
