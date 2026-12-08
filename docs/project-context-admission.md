@@ -43,7 +43,7 @@ Tradeoffs (unmeasured; not benchmark claims): bytes in Postgres increase row/WAL
 
 `public.project_context_file_blobs` (private, RLS enabled, no direct grants):
 - PK/unique `(project_id, source_id, revision_id, path)`
-- FK `(project_id, source_id, revision_id)` -> `project_context_revisions`
+- FK `(project_id, source_id, revision_id)` -> `project_context_revisions`, adding the matching unique index in the new migration if needed (do not rewrite older migrations)
 - `revision_digest text not null` check `^sha256:[0-9a-f]{64}$` (must equal revision row digest)
 - `client_content_sha256 text not null` check `^[0-9a-f]{64}$` (hash of UTF-8 bytes client sent as `content_text`)
 - `stored_sha256 text not null` check `^[0-9a-f]{64}$` (hash of UTF-8 bytes stored after server redaction)
@@ -61,20 +61,21 @@ No client "verified" flag, no storage URL/key columns.
 Auth: source credential path (`qp_` hash match), same as manifest publish; callable by anon/authenticated only for this credential-bound function; SECURITY DEFINER `search_path=''`; no owner id from client.
 
 Validation (same transaction):
-- shape/non-null checks (`22023`) including unknown/invalid UTF-8 handling by Postgres text input; reject empty/missing required fields.
+- shape/non-null checks (`22023`); reject empty/missing required identifiers/hashes. Empty `p_content_text` is valid for an empty text file. PostgREST/Postgres may reject invalid JSON, Unicode or unknown RPC arguments before the function runs; do not promise the function's SQLSTATE for those transport/input-codec failures.
 - `p_credential` format/hash match against active source for project/source (`28000` generic on missing/mismatch/revoked).
-- lock project row / source row in existing order; require source not revoked.
-- revision exists for `(project_id,source_id,revision_id)` and `revision_digest` matches row (`P0002`/`22023` as not-found/invalid).
+- lock the owning project row, then recheck source credential/revocation under that lock, matching existing manifest/ingest/revoke serialization. No network I/O inside the transaction.
+- revision exists for `(project_id,source_id,revision_id)` (`P0002` if absent); `revision_digest` matches row (`PT409` if a well-formed digest differs).
 - `p_path` is a manifest `files[]` entry for that revision (not omission). Entry must be eligible: `text=true`, `kind != 'deleted'`, `size_bytes` within 0..524288. Reject missing/non-eligible path (`22023`).
-- `octet_length(p_content_text) <= 524288` and `octet_length(p_content_text) <= manifest file entry size_bytes` is NOT required to equal (redaction may change length); instead enforce stored bytes <= 524288 and record actual stored size. Client-sent bytes size also <= 524288.
-- reject NUL bytes (`22023`) and invalid text policy weaker than inventory; binary/unpaired-surrogate content cannot be represented as valid UTF-8 text and is rejected.
-- `p_client_content_sha256` = lowercase hex SHA-256 of `p_content_text` as received (`22023`/`PT409` mismatch). This binds the upload to bytes sent now, **not** to the manifest's `blob_sha` (blob_sha is client-recorded Git provenance or null, not a redacted-content digest).
+- Both client-sent and server-redacted content must be <=524288 UTF-8 bytes. Equality with the manifest's pre-redaction `size_bytes` is not required, because masking can change length. Record actual stored size. Oversize input/stored content => `22023`.
+- Reject NUL, invalid UTF-8 and unpaired surrogates at the input boundary (the JSON/Postgres codec may reject these before RPC execution). This matches the inventory probe's NUL/invalid-UTF8 definition; it is not a general binary detector.
+- `p_client_content_sha256` = lowercase hex SHA-256 of `p_content_text` as received (`22023` on mismatch). This binds the upload to bytes sent now, **not** to the manifest's `blob_sha` (blob_sha is client-recorded Git provenance or null, not a redacted-content digest).
 - compute `v_redacted := public.project_redact_text(p_content_text)`, `v_stored_sha256 := encode(extensions.digest(v_redacted,'sha256'),'hex')`, `v_redaction_applied := v_redacted <> p_content_text`.
 
 Admission/idempotency (same transaction):
 - if row exists for same `(project_id,source_id,revision_id,path)` and same `stored_sha256`: return duplicate ACK (idempotent). If existing row's `client_content_sha256` differs, return conflict (`PT409`) and do not overwrite (preserve original provenance; do not silently discard).
 - if row exists with different `stored_sha256`: conflict (`PT409`), no overwrite.
 - enforce project byte cap (conservative guard, proposed default 64 MiB sum of stored `size_bytes` for project) before insert (`54000`).
+- enforce at most 10000 admitted file rows per project (`54000`) so empty files also consume bounded capacity. Check duplicate/conflict before quota; replay consumes no additional bytes/rows. These fixed pilot guards can change later with measured workloads.
 - insert row; commit.
 
 Success:
@@ -83,11 +84,15 @@ Success:
 {"schema_version":1,"project_id":"<uuid>","source_id":"<uuid>","revision_id":"<uuid>","path":"src/a.ts","status":"admitted","duplicate":false,"stored_sha256":"<64hex>","client_content_sha256":"<64hex>","redaction_applied":false,"size_bytes":123}
 ```
 
-Errors: 28000 invalid credential/revoked; 22023 malformed input/path/hash/size/text; P0002 missing revision/project/source binding; PT409 replay conflict or digest/path mismatch conflict class used by project RPCs (no 40001 serialization exposed); 54000 quota.
+Errors: 28000 invalid credential/revoked; 22023 malformed input, ineligible path, hash mismatch or size/text rejection inside the function; P0002 missing revision after source authorization; PT409 well-formed revision-digest mismatch or immutable replay conflict; 54000 quota. Deterministic conflicts never use 40001. Input codecs can reject invalid JSON/Unicode before the function executes.
 
 ### RPC: `project_context_read_file` (proposed)
 
-Owner-only authenticated RPC (`auth.uid()` owns project). Returns one admitted row's metadata + `content_text` (or metadata only; v1 may return content_text for bounded size). No storage URL. Generic not-found for missing/foreign owner/project/source/revision/path. No source credential.
+Exact signature: `project_context_read_file(p_project_id uuid, p_source_id uuid, p_revision_id uuid, p_path text) returns jsonb`. Owner-only authenticated RPC (`auth.uid()` owns project), SECURITY DEFINER with empty search path. No source credential or direct table access. Missing/foreign identity or absent file returns generic `P0002`; invalid argument shape returns `22023` after owner authorization. Anon EXECUTE is denied.
+
+Success has exact keys `schema_version:1, project_id, source_id, revision_id, revision_digest, path, client_content_sha256, stored_sha256, redaction_applied, size_bytes, admitted_at, content_text`. One file per read, encoded JSON <=4MiB (fail with `54000`, never truncate). No storage URL or optional content mode.
+
+`redaction_applied` records whether **server** masking changed the received text. False does not prove original source was unredacted: the client must already redact before transmission. Pattern masking is best-effort, not a complete secret-removal guarantee. SQL parameter/HTTP operational logging must exclude bodies; application code cannot promise zero infrastructure-log exposure.
 
 ### Capture/upload consistency
 
@@ -106,7 +111,7 @@ If Postgres limits are measured as blocking, move to private object Storage with
 
 1. **B1 schema + publish/read RPCs (M):** migration + pgTAP for auth/revocation/binding/hash/redaction/idempotency/conflict/quota/NUL-UTF8/deleted-path rejection; disposable DB only.
 2. **B2 local capture client (M):** reads admitted manifest entries, enforces client pre-redaction/exclusion/size/UTF-8, uploads via RPC, records explicit incomplete coverage; synthetic fixtures only.
-3. **B3 owner read/export surface (M):** metadata/read RPC + export manifest of admitted/missing files; no Storage.
+3. **B3 coverage/export surface (M):** export manifest of admitted/missing files and coverage derived from manifest versus B1 rows; no second file-read implementation or Storage.
 
 ## Open external gates (not design blockers)
 
