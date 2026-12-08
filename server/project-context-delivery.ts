@@ -1,10 +1,4 @@
-import {
-  createHash,
-  createHash as createHash2,
-  randomInt,
-  randomUUID,
-  randomUUID as randomUUID2,
-} from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,11 +6,11 @@ import {
   PROJECT_CONTEXT_STATUS,
   type ProjectContextManifest,
   type ProjectContextPublishReply,
-  projectContextManifestBytes,
 } from "../shared/project-context.ts";
 import { validateRepo } from "./connect.ts";
 import { captureProjectContext } from "./project-context-capture.ts";
 import { isSafeContextFilePath, ProjectContextFileOutbox } from "./project-context-files.ts";
+import { isManifest, manifestWithinBudget } from "./project-context-manifest.ts";
 import {
   loadProjectLink,
   type ProjectLink,
@@ -24,7 +18,6 @@ import {
   projectService,
   readProjectReply,
 } from "./project-link.ts";
-import { redact } from "./redact.ts";
 
 type Failure = "network" | "service" | "protocol" | "authorization" | "schema" | "conflict";
 
@@ -66,13 +59,6 @@ function validSequence(value: unknown): value is number {
   );
 }
 
-function manifestWithinBudget(text: string, manifest: ProjectContextManifest): boolean {
-  return (
-    Buffer.byteLength(text, "utf8") <= 1024 * 1024 &&
-    projectContextManifestBytes(manifest) <= 1024 * 1024
-  );
-}
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isReply(value: unknown, link: ProjectLink): value is ProjectContextPublishReply {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -97,148 +83,6 @@ function isReply(value: unknown, link: ProjectLink): value is ProjectContextPubl
   if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
   return true;
 }
-const FILE_KIND = new Set([
-  "tracked",
-  "untracked",
-  "modified",
-  "added",
-  "deleted",
-  "renamed",
-  "conflicted",
-  "typechange",
-]);
-const OMISSION_REASON = new Set([
-  "sensitive_name",
-  "outside_root",
-  "symlink",
-  "binary",
-  "oversized",
-  "unreadable",
-  "git_metadata",
-  "excluded_policy",
-]);
-
-function redactionStable(path: string): boolean {
-  // Use existing redact helper; reject secret-shaped values that redact would mask.
-  return redact(path) === path;
-}
-function sensitiveManifestPath(path: string): boolean {
-  const parts = path.split("/");
-  for (const p of parts) if (p.toLowerCase() === ".git") return true;
-  const base = (parts[parts.length - 1] ?? "").toLowerCase();
-  if (base.startsWith(".env")) return true;
-  if (base.startsWith("id_rsa")) return true;
-  if (base.startsWith("id_ed25519")) return true;
-  if (["credentials", "credentials.json", "secrets", "secrets.json"].includes(base)) return true;
-  if (/\.(pem|key|p12|pfx)$/.test(base)) return true;
-  return false;
-}
-function representablePath(path: unknown): path is string {
-  if (typeof path !== "string" || !path || [...path].length > 512) return false;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in paths
-  if (/[\x00-\x1f\x7f\\:]/.test(path) || path.startsWith("/")) return false;
-  const parts = path.split("/");
-  if (parts.some((p) => !p || p === "." || p === "..")) return false;
-  if (!redactionStable(path)) return false;
-  return true;
-}
-function safeAdmittedPath(path: unknown): path is string {
-  return representablePath(path) && !sensitiveManifestPath(path);
-}
-function safeOmissionPath(path: unknown): path is string {
-  // Sensitive-name omissions are allowed; secret-shaped/redacted-unstable names are not.
-  return representablePath(path);
-}
-
-function isManifest(value: unknown): value is ProjectContextManifest {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v).sort();
-  const expected = [
-    "files",
-    "head_commit",
-    "omissions",
-    "policy_version",
-    "root_kind",
-    "schema_version",
-    "worktree_state",
-  ];
-  if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i])) return false;
-  if (v.schema_version !== 1 || v.policy_version !== "project-context-manifest-v1") return false;
-  if (v.root_kind !== "git-checkout") return false;
-  if (
-    !(
-      v.head_commit === null ||
-      (typeof v.head_commit === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v.head_commit))
-    )
-  )
-    return false;
-  if (!["clean", "dirty", "unknown"].includes(String(v.worktree_state))) return false;
-  if (!Array.isArray(v.files) || !Array.isArray(v.omissions)) return false;
-  if (v.files.length + v.omissions.length > 5000) return false;
-  let total = 0;
-  let prev: string | null = null;
-  for (const f of v.files) {
-    if (!f || typeof f !== "object" || Array.isArray(f)) return false;
-    const r = f as Record<string, unknown>;
-    const fk = Object.keys(r).sort();
-    const fe = ["blob_sha", "kind", "old_path", "path", "size_bytes", "text"];
-    if (fk.length !== fe.length || fk.some((k, i) => k !== fe[i])) return false;
-    if (!safeAdmittedPath(r.path) || !FILE_KIND.has(String(r.kind))) return false;
-    if (
-      prev !== null &&
-      !(Buffer.from(prev, "utf8").compare(Buffer.from(r.path as string, "utf8")) < 0)
-    )
-      return false;
-    prev = r.path as string;
-    if (
-      !(
-        r.blob_sha === null ||
-        (typeof r.blob_sha === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(r.blob_sha))
-      )
-    )
-      return false;
-    if (
-      typeof r.size_bytes !== "number" ||
-      !Number.isInteger(r.size_bytes) ||
-      r.size_bytes < 0 ||
-      r.size_bytes > 512 * 1024
-    )
-      return false;
-    if (typeof r.text !== "boolean") return false;
-    if (r.kind === "renamed") {
-      if (!safeAdmittedPath(r.old_path)) return false;
-    } else {
-      if (r.old_path !== null) return false;
-    }
-    if (r.kind === "deleted") {
-      if (r.text !== false || r.size_bytes !== 0 || r.blob_sha !== null) return false;
-    } else {
-      if (r.text !== true) return false;
-    }
-    total += r.size_bytes;
-  }
-  if (total > 512 * 1024 * 1024) return false;
-  prev = null;
-  for (const o of v.omissions) {
-    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
-    const r = o as Record<string, unknown>;
-    const ok = Object.keys(r).sort();
-    const oe = ["path", "reason"];
-    if (ok.length !== oe.length || ok.some((k, i) => k !== oe[i])) return false;
-    if (!safeOmissionPath(r.path) || !OMISSION_REASON.has(String(r.reason))) return false;
-    if (
-      prev !== null &&
-      !(Buffer.from(prev, "utf8").compare(Buffer.from(r.path as string, "utf8")) < 0)
-    )
-      return false;
-    prev = r.path as string;
-  }
-  const fileSet = new Set((v.files as Array<{ path: string }>).map((x) => x.path));
-  for (const o of v.omissions as Array<{ path: string }>) if (fileSet.has(o.path)) return false;
-  return true;
-}
-
 export interface ContextDeliveryStatus {
   connected: boolean;
   projectId: string | null;
@@ -414,38 +258,109 @@ export class ProjectContextOutbox {
     };
   }
 
-  publishedReceiptFor(seq: number, manifestHash: string, recordedAt: string): { revisionId: string; revisionDigest: string; sequence: number } | null {
+  publishedReceiptFor(
+    seq: number,
+    manifestHash: string,
+    recordedAt: string,
+  ): { revisionId: string; revisionDigest: string; sequence: number } | null {
     const found = this.publishedReceiptForCapture(manifestHash, recordedAt);
     if (!found || found.sequence !== seq) return null;
     return found;
   }
 
-  publishedReceiptForCapture(manifestHash: string, recordedAt: string): { revisionId: string; revisionDigest: string; sequence: number } | null {
+  publishedReceiptForCapture(
+    manifestHash: string,
+    recordedAt: string,
+  ): { revisionId: string; revisionDigest: string; sequence: number } | null {
     const rows = this.db
       .prepare(
         "SELECT revision_id,revision_digest,sequence,manifest_hash,recorded_at FROM published_receipts WHERE project_id=? AND source_id=? AND binding_key=? AND manifest_hash=? AND recorded_at=? ORDER BY sequence ASC",
       )
-      .all(this.link.projectId, this.link.sourceId, this.key, manifestHash, recordedAt) as Array<{ revision_id: string; revision_digest: string; sequence: number; manifest_hash: string; recorded_at: string }>;
+      .all(this.link.projectId, this.link.sourceId, this.key, manifestHash, recordedAt) as Array<{
+      revision_id: string;
+      revision_digest: string;
+      sequence: number;
+      manifest_hash: string;
+      recorded_at: string;
+    }>;
     if (rows.length === 0) return null;
-    if (rows.length !== 1) return null; // conflicting/ambiguous
+    if (rows.length !== 1)
+      err("Project context delivery is blocked; resolve the connection before publishing");
     const row = rows[0];
-    if (typeof row.revision_id !== "string" || !UUID.test(row.revision_id)) return null;
-    if (typeof row.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(row.revision_digest)) return null;
-    if (!Number.isInteger(Number(row.sequence)) || Number(row.sequence) < 1) return null;
-    return { revisionId: row.revision_id, revisionDigest: row.revision_digest, sequence: Number(row.sequence) };
+    if (typeof row.revision_id !== "string" || !UUID.test(row.revision_id))
+      err("Project context delivery is blocked; resolve the connection before publishing");
+    if (
+      typeof row.revision_digest !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/.test(row.revision_digest)
+    )
+      err("Project context delivery is blocked; resolve the connection before publishing");
+    if (!validSequence(row.sequence))
+      err("Project context delivery is blocked; resolve the connection before publishing");
+    return {
+      revisionId: row.revision_id,
+      revisionDigest: row.revision_digest,
+      sequence: Number(row.sequence),
+    };
   }
 
-  pendingForCapture(manifestHash: string, recordedAt: string): { sequence: number; recorded_at: string; manifest: string } | null {
+  pendingForCapture(
+    manifestHash: string,
+    recordedAt: string,
+  ): { sequence: number; recorded_at: string; manifest: string } | null {
     const rows = this.db
       .prepare(
         "SELECT sequence,recorded_at,manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence ASC",
       )
-      .all(this.link.projectId, this.link.sourceId, this.key) as Array<{ sequence: number; recorded_at: string; manifest: string }>;
-    const matches = rows.filter((r) => String(r.recorded_at) === recordedAt && createHash("sha256").update(String(r.manifest), "utf8").digest("hex") === manifestHash);
+      .all(this.link.projectId, this.link.sourceId, this.key) as Array<{
+      sequence: number;
+      recorded_at: string;
+      manifest: string;
+    }>;
+    const matches = rows.filter(
+      (r) =>
+        String(r.recorded_at) === recordedAt &&
+        createHash("sha256").update(String(r.manifest), "utf8").digest("hex") === manifestHash,
+    );
     if (matches.length === 0) return null;
-    if (matches.length !== 1) return null;
+    if (matches.length !== 1)
+      err("Project context delivery is blocked; resolve the connection before publishing");
     const row = matches[0];
-    return { sequence: Number(row.sequence), recorded_at: String(row.recorded_at), manifest: String(row.manifest) };
+    return {
+      sequence: Number(row.sequence),
+      recorded_at: String(row.recorded_at),
+      manifest: String(row.manifest),
+    };
+  }
+
+  reserveCapture(
+    manifest: ProjectContextManifest,
+    recordedAt: string,
+    sequence: number,
+  ): {
+    sequence: number;
+    receipt: { revisionId: string; revisionDigest: string; sequence: number } | null;
+  } | null {
+    this.requireCurrentBinding();
+    const hash = createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
+    const lookup = () => {
+      const receipt = this.publishedReceiptForCapture(hash, recordedAt);
+      const pending = this.pendingForCapture(hash, recordedAt);
+      const found = receipt?.sequence ?? pending?.sequence;
+      if (found === undefined) return null;
+      if (
+        (sequence !== 0 && sequence !== found) ||
+        (receipt && pending && receipt.sequence !== pending.sequence)
+      )
+        err("Project context delivery is blocked; resolve the connection before publishing");
+      return { sequence: found, receipt };
+    };
+    const reserved = lookup();
+    if (reserved) return reserved;
+    if (sequence !== 0)
+      err("Project context delivery is blocked; resolve the connection before publishing");
+    if (this.status().pending > 0) return null;
+    this.stageCaptured(manifest, recordedAt);
+    return lookup();
   }
 
   pendingForCurrentBinding(): { sequence: number; recorded_at: string; manifest: string } | null {
@@ -755,8 +670,25 @@ export async function publishProjectContext(
   if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
   projectService(link.service);
 
+  const files = new ProjectContextFileOutbox(root);
+  let fileStatus: ReturnType<ProjectContextFileOutbox["status"]>;
+  try {
+    fileStatus = files.status();
+  } finally {
+    files.close();
+  }
   const outbox = new ProjectContextOutbox(root);
   try {
+    if (fileStatus.pending || fileStatus.blocked) {
+      return {
+        ...outbox.status(),
+        pending: 1,
+        pendingForSource: 1,
+        blocked: fileStatus.blocked,
+        sequence: 0,
+        reused: true,
+      };
+    }
     let sequence: number;
     let reused = false;
     const pending = outbox.pendingForCurrentBinding();
@@ -820,6 +752,20 @@ export async function publishProjectContextFile(
   try {
     const now = options.now ?? Date.now;
 
+    const initialFileStatus = fileOutbox.status();
+    if (initialFileStatus.blocked) {
+      return {
+        published: false,
+        pending: initialFileStatus.pending,
+        blocked: true,
+        incomplete: true,
+        status: "blocked",
+        path,
+        sequence: null,
+        revisionId: initialFileStatus.pendingRevisionId,
+        revisionDigest: null,
+      };
+    }
     const batchState = fileOutbox.currentBatchState();
     if (batchState) {
       const pendingFiles = batchState.files.filter((f) => !f.delivered);
@@ -971,348 +917,131 @@ export async function publishProjectContextFile(
   }
 }
 
+type FileBatchState = NonNullable<ReturnType<ProjectContextFileOutbox["currentBatchState"]>>;
+type BatchPublishStatus = "delivered" | "pending" | "blocked" | "mismatch" | "incomplete";
+
 export async function publishProjectContextFiles(
   rootInput: string,
   requestedPaths: string[],
   options: { fetchImpl?: typeof fetch; now?: () => number } = {},
-): Promise<{
-  published: boolean;
-  pending: boolean;
-  blocked: boolean;
-  incomplete: boolean;
-  status: "delivered" | "pending" | "blocked" | "mismatch" | "incomplete";
-  paths: string[];
-  deliveredPaths: string[];
-  pendingPaths: string[];
-  sequence: number | null;
-  revisionId: string | null;
-  revisionDigest: string | null;
-}> {
+) {
   const root = validateRepo(rootInput);
   if (!Array.isArray(requestedPaths) || requestedPaths.length < 1 || requestedPaths.length > 32)
     err("Selected file list is not eligible for publication");
-  const seen = new Set<string>();
-  for (const p of requestedPaths) {
-    if (!isSafeContextFilePath(p)) err("Selected file path is not eligible for publication");
-    if (seen.has(p)) err("Selected file list contains duplicate paths");
-    seen.add(p);
-  }
-  const paths = [...requestedPaths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
+  for (const path of requestedPaths)
+    if (!isSafeContextFilePath(path)) err("Selected file path is not eligible for publication");
+  if (new Set(requestedPaths).size !== requestedPaths.length)
+    err("Selected file list contains duplicate paths");
+  const paths = [...requestedPaths].sort((a, b) => Buffer.from(a).compare(Buffer.from(b)));
   const link = loadProjectLink(root);
   if (!link) err("No valid project connection for this checkout");
   if (link.root !== root) err("Project connection does not match this checkout");
   if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
   projectService(link.service);
 
+  const outcome = (batch: FileBatchState | null, status: BatchPublishStatus) => ({
+    published: status === "delivered",
+    pending: status !== "delivered",
+    blocked: status === "blocked",
+    incomplete: status !== "delivered",
+    status,
+    paths,
+    deliveredPaths: batch?.files.filter((f) => f.delivered).map((f) => f.path) ?? [],
+    pendingPaths: batch?.files.filter((f) => !f.delivered).map((f) => f.path) ?? paths,
+    sequence: batch?.sequence || null,
+    revisionId: batch?.revisionId ?? null,
+    revisionDigest: batch?.revisionDigest ?? null,
+  });
   const manifestOutbox = new ProjectContextOutbox(root);
   const fileOutbox = new ProjectContextFileOutbox(root);
+  const flushOptions = () => ({ fetchImpl: options.fetchImpl, now: (options.now ?? Date.now)() });
   try {
-    // Resume existing batch if present.
     let batch = fileOutbox.currentBatchState();
+    const initialStatus = fileOutbox.status();
+    if (initialStatus.blocked) return outcome(batch, "blocked");
     if (batch) {
-      const batchPaths = batch.files.map((f) => f.path);
-      const sameSet =
-        batchPaths.length === paths.length && batchPaths.every((p, i) => p === paths[i]);
-      if (!sameSet) {
-        return {
-          published: false,
-          pending: true,
-          blocked: false,
-          incomplete: true,
-          status: "mismatch",
-          paths,
-          deliveredPaths: batch.files.filter((f) => f.delivered).map((f) => f.path),
-          pendingPaths: batch.files.filter((f) => !f.delivered).map((f) => f.path),
-          sequence: batch.sequence || null,
-          revisionId: batch.revisionId,
-          revisionDigest: batch.revisionDigest,
-        };
-      }
+      if (batch.files.length !== paths.length || batch.files.some((f, i) => f.path !== paths[i]))
+        return outcome(batch, "mismatch");
+      // A legacy single-file journal has no batch capture to reserve; it still flushes below.
     } else {
-      // No batch pending. Ensure no single-file legacy pending and no manifest pending conflict.
-      const pendingStatus = fileOutbox.status();
-      if (pendingStatus.pending) {
-        return {
-          published: false,
-          pending: true,
-          blocked: pendingStatus.blocked,
-          incomplete: true,
-          status: "mismatch",
-          paths,
-          deliveredPaths: [],
-          pendingPaths: paths,
-          sequence: null,
-          revisionId: null,
-          revisionDigest: null,
-        };
-      }
-      // Settle manifest outbox if pending for different reason? We must not steal.
-      const mStatus = manifestOutbox.status();
-      if (mStatus.pendingForSource > 0) {
-        // Try to flush existing manifest pending (metadata/same flow) before starting.
-        const settled = await manifestOutbox.flush({
-          fetchImpl: options.fetchImpl,
-          now: (options.now ?? Date.now)(),
-        });
-        if (settled.pendingForSource > 0) {
-          return {
-            published: false,
-            pending: true,
-            blocked: settled.blocked,
-            incomplete: true,
-            status: settled.blocked ? "blocked" : "pending",
-            paths,
-            deliveredPaths: [],
-            pendingPaths: paths,
-            sequence: null,
-            revisionId: null,
-            revisionDigest: null,
-          };
-        }
-      }
-
+      if (initialStatus.pending) return outcome(null, "mismatch");
+      if (manifestOutbox.status().pending > 0) return outcome(null, "incomplete");
       const captured = captureProjectContext(root, { selectPaths: paths });
-      const selected = captured.selectedFiles ?? [];
-      if (selected.length !== paths.length) err("Selected file is not eligible for publication");
-      // Validate aggregate bytes pre-persist (capture already checked, keep defensive).
-      let total = 0;
-      for (const f of selected) {
-        total += Buffer.byteLength(f.contentText, "utf8");
-        if (total > 8 * 1024 * 1024) err("Selected file content exceeds the supported limit");
-      }
+      if (!captured.selectedFiles || captured.selectedFiles.length !== paths.length)
+        err("Selected file is not eligible for publication");
       const manifestJson = JSON.stringify(captured.manifest);
-      const manifestHash = createHash("sha256").update(manifestJson, "utf8").digest("hex");
-      const captureId = randomUUID();
-
-      // Durably persist redacted bytes before first manifest request, then reserve manifest sequence.
       fileOutbox.stageBatch({
-        captureId,
+        captureId: randomUUID(),
         manifestJson,
-        manifestHash,
+        manifestHash: createHash("sha256").update(manifestJson).digest("hex"),
         recordedAt: captured.recordedAt,
         sequence: 0,
-        files: selected.map((f) => ({ path: f.path, contentText: f.contentText })),
-      });
-      let staged: { sequence: number; reused: boolean };
-      try {
-        staged = manifestOutbox.stageCaptured(captured.manifest, captured.recordedAt);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : "";
-        const st = fileOutbox.status();
-        return {
-          published: false,
-          pending: true,
-          blocked: st.blocked || msg.includes("blocked"),
-          incomplete: true,
-          status: st.blocked || msg.includes("blocked") ? "blocked" : "pending",
-          paths,
-          deliveredPaths: [],
-          pendingPaths: paths,
-          sequence: 0,
-          revisionId: null,
-          revisionDigest: null,
-        };
-      }
-      const pendingRow = manifestOutbox.db
-        .prepare(
-          "SELECT manifest,recorded_at,sequence FROM pending WHERE project_id=? AND source_id=? ORDER BY sequence DESC LIMIT 1",
-        )
-        .get(link.projectId, link.sourceId) as
-        | { manifest: string; recorded_at: string; sequence: number }
-        | undefined;
-      const pendingHash = pendingRow
-        ? createHash("sha256").update(String(pendingRow.manifest), "utf8").digest("hex")
-        : null;
-      if (
-        !pendingRow ||
-        pendingHash !== manifestHash ||
-        String(pendingRow.recorded_at) !== captured.recordedAt ||
-        Number(pendingRow.sequence) !== staged.sequence
-      ) {
-        const st = fileOutbox.status();
-        return {
-          published: false,
-          pending: true,
-          blocked: st.blocked,
-          incomplete: true,
-          status: "mismatch",
-          paths,
-          deliveredPaths: [],
-          pendingPaths: paths,
-          sequence: staged.sequence,
-          revisionId: null,
-          revisionDigest: null,
-        };
-      }
-      fileOutbox.stageBatch({
-        captureId,
-        manifestJson,
-        manifestHash,
-        recordedAt: captured.recordedAt,
-        sequence: staged.sequence,
-        files: selected.map((f) => ({ path: f.path, contentText: f.contentText })),
+        files: captured.selectedFiles,
       });
       batch = fileOutbox.currentBatchState();
     }
-
-    // If batch has no revision yet, recover durable receipt or flush manifest (never renumber).
-    if (!batch) err("Project file delivery is unavailable");
-    if (!batch.revisionId || !batch.revisionDigest) {
-      let b: NonNullable<typeof batch> = batch;
-      const manifest = JSON.parse(b.manifestJson) as ProjectContextManifest;
-      let receipt = manifestOutbox.publishedReceiptForCapture(b.manifestHash, b.recordedAt);
-      if (receipt && b.sequence > 0 && receipt.sequence !== b.sequence) {
-        const st = fileOutbox.status();
-        return { published: false, pending: true, blocked: true, incomplete: true, status: "blocked", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
+    if (!batch) return outcome(null, "blocked");
+    if (!batch.revisionId) {
+      const reserved = manifestOutbox.reserveCapture(
+        JSON.parse(batch.manifestJson),
+        batch.recordedAt,
+        batch.sequence,
+      );
+      if (!reserved) return outcome(batch, "mismatch");
+      if (batch.sequence === 0) {
+        fileOutbox.stageBatch({
+          captureId: batch.captureId,
+          manifestJson: batch.manifestJson,
+          manifestHash: batch.manifestHash,
+          recordedAt: batch.recordedAt,
+          sequence: reserved.sequence,
+          files: batch.files.map((f) => ({ path: f.path, contentText: f.contentText })),
+        });
+        batch = fileOutbox.currentBatchState();
+        if (!batch) return outcome(null, "blocked");
       }
+      let receipt = reserved.receipt;
       if (!receipt) {
-        const pendingRow = manifestOutbox.db
-          .prepare("SELECT sequence,recorded_at,manifest,binding_key FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence DESC LIMIT 1")
-          .get(link.projectId, link.sourceId) as { sequence: number; recorded_at: string; manifest: string; binding_key: string } | undefined;
-        if (pendingRow) {
-          const pendingHash = createHash("sha256").update(String(pendingRow.manifest), "utf8").digest("hex");
-          const seqMatch = b.sequence === 0 || Number(pendingRow.sequence) === b.sequence;
-          if (!seqMatch || pendingRow.recorded_at !== b.recordedAt || pendingHash !== b.manifestHash) {
-            const st = fileOutbox.status();
-            return { published: false, pending: true, blocked: st.blocked, incomplete: true, status: "mismatch", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
-          }
-          if (b.sequence === 0) {
-            fileOutbox.stageBatch({ captureId: b.captureId, manifestJson: b.manifestJson, manifestHash: b.manifestHash, recordedAt: b.recordedAt, sequence: Number(pendingRow.sequence), files: b.files.map((f)=>({path:f.path, contentText:f.contentText})) });
-            b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
-            if (!b) err("Project file delivery is unavailable");
-          }
-        } else {
-          // No pending row. For seq>0 this means sent/unknown or conflicting state; do not renumber.
-          if (b.sequence > 0) {
-            const st = fileOutbox.status();
-            return { published: false, pending: true, blocked: true, incomplete: true, status: "blocked", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
-          }
-          try {
-            const staged = manifestOutbox.stageCaptured(manifest, b.recordedAt);
-            const stagedPending = manifestOutbox.db.prepare("SELECT manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND sequence=?").get(link.projectId, link.sourceId, manifestOutbox.key, staged.sequence) as { manifest: string } | undefined;
-            const stagedHash = stagedPending ? createHash("sha256").update(String(stagedPending.manifest), "utf8").digest("hex") : null;
-            if (stagedHash !== b.manifestHash) {
-              const st = fileOutbox.status();
-              return { published: false, pending: true, blocked: true, incomplete: true, status: st.blocked ? "blocked" : "mismatch", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
-            }
-            fileOutbox.stageBatch({ captureId: b.captureId, manifestJson: b.manifestJson, manifestHash: b.manifestHash, recordedAt: b.recordedAt, sequence: staged.sequence, files: b.files.map((f)=>({path:f.path, contentText:f.contentText})) });
-            b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
-            if (!b) err("Project file delivery is unavailable");
-          } catch (e) {
-            const msg = e instanceof Error ? e.message : "";
-            const st = fileOutbox.status();
-            return { published: false, pending: true, blocked: st.blocked || msg.includes("blocked"), incomplete: true, status: st.blocked || msg.includes("blocked") ? "blocked" : "pending", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
-          }
-        }
-        const now = options.now ?? Date.now;
-        const flushed = await manifestOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
-        receipt = manifestOutbox.publishedReceiptForCapture(b.manifestHash, b.recordedAt);
-        if (!receipt) {
-          const st = manifestOutbox.status();
-          const fst = fileOutbox.status();
-          const blocked = st.blocked || fst.blocked;
-          return { published: false, pending: !blocked, blocked, incomplete: true, status: blocked ? "blocked" : "pending", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
-        }
+        await manifestOutbox.flush(flushOptions());
+        receipt = manifestOutbox.publishedReceiptFor(
+          batch.sequence,
+          batch.manifestHash,
+          batch.recordedAt,
+        );
       }
-      if (receipt.sequence !== b.sequence && b.sequence > 0) {
-        return { published: false, pending: true, blocked: true, incomplete: true, status: "blocked", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
-      }
-      if (b.sequence === 0) {
-        fileOutbox.stageBatch({ captureId: b.captureId, manifestJson: b.manifestJson, manifestHash: b.manifestHash, recordedAt: b.recordedAt, sequence: receipt.sequence, files: b.files.map((f)=>({path:f.path, contentText:f.contentText})) });
-        b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
-        if (!b) err("Project file delivery is unavailable");
-      }
-      fileOutbox.bindBatchRevision(b.captureId, receipt.revisionId, receipt.revisionDigest);
+      if (!receipt) return outcome(batch, manifestOutbox.status().blocked ? "blocked" : "pending");
+      fileOutbox.bindBatchRevision(batch.captureId, receipt.revisionId, receipt.revisionDigest);
       batch = fileOutbox.currentBatchState();
-      if (!batch) err("Project file delivery is unavailable");
+      if (!batch) return outcome(null, "blocked");
     }
-
-    // Deliver files in deterministic order, one by one.
-    const now = options.now ?? Date.now;
-    let safety = 0;
-    while (safety++ < 200) {
-      const cur = fileOutbox.currentBatchState();
-      if (!cur) break;
-      const next = cur.files.find((f) => !f.delivered);
-      if (!next) break;
-      const res = await fileOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
-      if (res.blocked) {
-        const st = fileOutbox.currentBatchState();
-        const deliveredPaths = (st?.files ?? cur.files)
-          .filter((f) => f.delivered)
-          .map((f) => f.path);
-        const pendingPaths = (st?.files ?? cur.files)
-          .filter((f) => !f.delivered)
-          .map((f) => f.path);
-        return {
-          published: false,
-          pending: pendingPaths.length > 0,
-          blocked: true,
-          incomplete: pendingPaths.length > 0,
-          status: "blocked",
-          paths,
-          deliveredPaths,
-          pendingPaths,
-          sequence: cur.sequence,
-          revisionId: cur.revisionId,
-          revisionDigest: cur.revisionDigest,
+    const captureId = batch.captureId;
+    for (let i = 0; i < paths.length; i++) {
+      const current = fileOutbox.currentBatchState();
+      if (!current) return outcome(batch, fileOutbox.status().blocked ? "blocked" : "pending");
+      if (current.captureId !== captureId) return outcome(batch, "blocked");
+      const next = current.files.find((f) => !f.delivered);
+      if (!next) return outcome(current, "blocked");
+      const flushed = await fileOutbox.flush(flushOptions());
+      const receipt = flushed.deliveredReceipt;
+      if (
+        receipt &&
+        receipt.revisionId === current.revisionId &&
+        receipt.revisionDigest === current.revisionDigest &&
+        receipt.path === next.path
+      ) {
+        batch = {
+          ...current,
+          files: current.files.map((f) => (f.path === next.path ? { ...f, delivered: true } : f)),
         };
-      }
-      const after = fileOutbox.currentBatchState();
-      const remaining = after?.files.filter((f) => !f.delivered).length ?? 0;
-      if (!res.deliveredReceipt && remaining > 0) {
-        const deliveredPaths = (after?.files ?? []).filter((f) => f.delivered).map((f) => f.path);
-        const pendingPaths = (after?.files ?? cur.files)
-          .filter((f) => !f.delivered)
-          .map((f) => f.path);
-        return {
-          published: false,
-          pending: true,
-          blocked: false,
-          incomplete: true,
-          status: "pending",
-          paths,
-          deliveredPaths,
-          pendingPaths,
-          sequence: cur.sequence,
-          revisionId: cur.revisionId,
-          revisionDigest: cur.revisionDigest,
-        };
-      }
-      if (remaining === 0) {
-        const deliveredPaths = cur.files.map((f) => f.path);
-        return {
-          published: true,
-          pending: false,
-          blocked: false,
-          incomplete: false,
-          status: "delivered",
-          paths,
-          deliveredPaths,
-          pendingPaths: [],
-          sequence: cur.sequence,
-          revisionId: cur.revisionId,
-          revisionDigest: cur.revisionDigest,
-        };
+        if (batch.files.every((f) => f.delivered)) return outcome(batch, "delivered");
+      } else {
+        return outcome(
+          fileOutbox.currentBatchState() ?? current,
+          flushed.blocked ? "blocked" : "pending",
+        );
       }
     }
-    const end = fileOutbox.currentBatchState();
-    const deliveredPaths = (end?.files ?? []).filter((f) => f.delivered).map((f) => f.path);
-    const pendingPaths = (end?.files ?? []).filter((f) => !f.delivered).map((f) => f.path);
-    return {
-      published: pendingPaths.length === 0,
-      pending: pendingPaths.length > 0,
-      blocked: false,
-      incomplete: pendingPaths.length > 0,
-      status: pendingPaths.length === 0 ? "delivered" : "pending",
-      paths,
-      deliveredPaths,
-      pendingPaths,
-      sequence: end?.sequence ?? null,
-      revisionId: end?.revisionId ?? null,
-      revisionDigest: end?.revisionDigest ?? null,
-    };
+    return outcome(batch, "pending");
   } finally {
     fileOutbox.close();
     manifestOutbox.close();

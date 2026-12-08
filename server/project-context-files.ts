@@ -5,6 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 import { PROJECT_CONTEXT_MAX_FILE_BYTES } from "../shared/project-context.ts";
 import { validateRepo } from "./connect.ts";
 import {
+  isManifest,
+  isSafeContextFilePath,
+  manifestWithinBudget,
+} from "./project-context-manifest.ts";
+import {
   loadProjectLink,
   type ProjectLink,
   projectLinkFile,
@@ -12,6 +17,8 @@ import {
   readProjectReply,
 } from "./project-link.ts";
 import { redact } from "./redact.ts";
+
+export { isSafeContextFilePath } from "./project-context-manifest.ts";
 
 type Failure = "network" | "service" | "protocol" | "authorization" | "schema" | "conflict";
 
@@ -40,33 +47,6 @@ function bindingKey(link: ProjectLink): string {
     service: { url: link.service.url, publishableKey: link.service.publishableKey },
   });
   return createHash("sha256").update(authority).digest("hex");
-}
-
-function redactionStable(path: string): boolean {
-  return redact(path) === path;
-}
-
-function sensitiveManifestPath(path: string): boolean {
-  const parts = path.split("/");
-  for (const p of parts) if (p.toLowerCase() === ".git") return true;
-  const base = (parts[parts.length - 1] ?? "").toLowerCase();
-  if (base.startsWith(".env")) return true;
-  if (base.startsWith("id_rsa")) return true;
-  if (base.startsWith("id_ed25519")) return true;
-  if (["credentials", "credentials.json", "secrets", "secrets.json"].includes(base)) return true;
-  if (/\.(pem|key|p12|pfx)$/.test(base)) return true;
-  return false;
-}
-
-export function isSafeContextFilePath(path: unknown): path is string {
-  if (typeof path !== "string" || !path || [...path].length > 512) return false;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in paths
-  if (/[\x00-\x1f\x7f\\:]/.test(path) || path.startsWith("/")) return false;
-  const parts = path.split("/");
-  if (parts.some((p) => !p || p === "." || p === "..")) return false;
-  if (!redactionStable(path)) return false;
-  if (sensitiveManifestPath(path)) return false;
-  return true;
 }
 
 function wellFormed(text: string): boolean {
@@ -127,6 +107,8 @@ type BatchRow = {
   revision_id: string | null;
   revision_digest: string | null;
   created_at: string;
+  file_count: number | null;
+  paths_hash: string | null;
 };
 
 type BatchFileRow = {
@@ -233,7 +215,16 @@ function validPendingRow(row: PendingRow, link: ProjectLink, key: string): boole
   return true;
 }
 
-function validBatchFileRow(row: BatchFileRow, _link: ProjectLink, _key: string): boolean {
+function selectedFilesHash(
+  files: Array<Pick<BatchFileRow, "ordinal" | "path" | "client_content_sha256" | "bytes">>,
+): string {
+  return sha256Hex(
+    JSON.stringify(files.map((f) => [f.ordinal, f.path, f.client_content_sha256, f.bytes])),
+  );
+}
+
+function validBatchFileRow(row: BatchFileRow, link: ProjectLink, _key: string): boolean {
+  if (row.project_id !== link.projectId || row.source_id !== link.sourceId) return false;
   if (!isSafeContextFilePath(row.path) || !wellFormed(row.path)) return false;
   if (
     typeof row.content_text !== "string" ||
@@ -262,8 +253,13 @@ function validBatchRow(row: BatchRow, link: ProjectLink, key: string): boolean {
   if (typeof row.manifest_json !== "string" || !row.manifest_json) return false;
   if (typeof row.manifest_hash !== "string" || !HEX64.test(row.manifest_hash)) return false;
   if (sha256Hex(row.manifest_json) !== row.manifest_hash) return false;
-  if (typeof row.recorded_at !== "string" || !row.recorded_at) return false;
-  if (typeof row.sequence !== "number" || !Number.isInteger(row.sequence) || row.sequence < 0)
+  if (
+    typeof row.recorded_at !== "string" ||
+    !Number.isFinite(Date.parse(row.recorded_at)) ||
+    new Date(row.recorded_at).toISOString() !== row.recorded_at
+  )
+    return false;
+  if (typeof row.sequence !== "number" || !Number.isSafeInteger(row.sequence) || row.sequence < 0)
     return false;
   if (
     row.revision_id !== null &&
@@ -342,6 +338,8 @@ export class ProjectContextFileOutbox {
         revision_id TEXT,
         revision_digest TEXT,
         created_at TEXT NOT NULL,
+        file_count INTEGER,
+        paths_hash TEXT,
         PRIMARY KEY(project_id, source_id)
       );
       CREATE TABLE IF NOT EXISTS batch_files (
@@ -356,8 +354,11 @@ export class ProjectContextFileOutbox {
         PRIMARY KEY(project_id, source_id, path)
       );
     `);
-    try { this.db.exec("ALTER TABLE batch ADD COLUMN file_count INTEGER"); } catch {}
-    try { this.db.exec("ALTER TABLE batch ADD COLUMN paths_hash TEXT"); } catch {}
+    const columns = this.db.prepare("PRAGMA table_info(batch)").all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === "file_count"))
+      this.db.exec("ALTER TABLE batch ADD COLUMN file_count INTEGER");
+    if (!columns.some((c) => c.name === "paths_hash"))
+      this.db.exec("ALTER TABLE batch ADD COLUMN paths_hash TEXT");
     this.migrateLegacyPending();
   }
 
@@ -380,7 +381,7 @@ export class ProjectContextFileOutbox {
         const manifestHash = sha256Hex(manifestJson);
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO batch(project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO batch(project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at,file_count,paths_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
           )
           .run(
             row.project_id,
@@ -394,6 +395,15 @@ export class ProjectContextFileOutbox {
             row.revision_id,
             row.revision_digest,
             row.created_at,
+            1,
+            selectedFilesHash([
+              {
+                ordinal: 0,
+                path: row.path,
+                client_content_sha256: row.client_content_sha256,
+                bytes: row.bytes,
+              },
+            ]),
           );
         this.db
           .prepare(
@@ -460,7 +470,7 @@ export class ProjectContextFileOutbox {
   private currentBatch(): BatchRow | null {
     const row = this.db
       .prepare(
-        "SELECT project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at FROM batch WHERE project_id=? AND source_id=? AND binding_key=?",
+        "SELECT project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at,file_count,paths_hash FROM batch WHERE project_id=? AND source_id=? AND binding_key=?",
       )
       .get(this.link.projectId, this.link.sourceId, this.key) as BatchRow | undefined;
     return row ?? null;
@@ -469,7 +479,7 @@ export class ProjectContextFileOutbox {
   private anyBatch(): BatchRow | null {
     const row = this.db
       .prepare(
-        "SELECT project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at FROM batch LIMIT 1",
+        "SELECT project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at,file_count,paths_hash FROM batch LIMIT 1",
       )
       .get() as BatchRow | undefined;
     return row ?? null;
@@ -506,59 +516,37 @@ export class ProjectContextFileOutbox {
     };
   }
 
-  private anyPending(): PendingRow | null {
-    const batch = this.anyBatch();
-    if (!batch) return null;
-    if (batch.revision_id === null || batch.revision_digest === null) {
-      // pre-ACK batch counts as pending/blocking
-      return {
-        project_id: batch.project_id,
-        source_id: batch.source_id,
-        binding_key: batch.binding_key,
-        revision_id: "00000000-0000-0000-0000-000000000000",
-        revision_digest: "sha256:" + "0".repeat(64),
-        path: "(batch)",
-        content_text: "x",
-        client_content_sha256: sha256Hex("x"),
-        bytes: 1,
-        created_at: batch.created_at,
-      };
-    }
-    const files = this.batchFiles(batch.project_id, batch.source_id).filter(
-      (f) => f.delivered === 0,
-    );
-    const f = files[0];
-    if (!f) return null;
-    return {
-      project_id: batch.project_id,
-      source_id: batch.source_id,
-      binding_key: batch.binding_key,
-      revision_id: batch.revision_id,
-      revision_digest: batch.revision_digest,
-      path: f.path,
-      content_text: f.content_text,
-      client_content_sha256: f.client_content_sha256,
-      bytes: f.bytes,
-      created_at: batch.created_at,
-    };
-  }
-
   private invalidCurrentBatch(): boolean {
     const batch = this.currentBatch();
     if (!batch) return false;
     if (!validBatchRow(batch, this.link, this.key)) return true;
     const files = this.batchFiles(batch.project_id, batch.source_id);
-    if (files.length < 1 || files.length > MAX_BATCH_FILES) return true;
-    const seen = new Set<string>();
+    if (files.length < 1 || files.length > MAX_BATCH_FILES || batch.file_count !== files.length)
+      return true;
+    if (batch.paths_hash !== selectedFilesHash(files)) return true;
     let total = 0;
-    for (const f of files) {
-      if (!validBatchFileRow(f, this.link, this.key)) return true;
-      if (seen.has(f.path)) return true;
-      seen.add(f.path);
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!validBatchFileRow(f, this.link, this.key) || f.ordinal !== i) return true;
+      if (i && Buffer.from(files[i - 1].path).compare(Buffer.from(f.path)) >= 0) return true;
       total += f.bytes;
     }
-    if (total > MAX_BATCH_BYTES) return true;
-    return false;
+    if (total > MAX_BATCH_BYTES || !files.some((f) => f.delivered === 0)) return true;
+    // Legacy single-file rows already have an admitted revision but no captured manifest.
+    if (batch.manifest_json === "{}") return !batch.revision_id || files.length !== 1;
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(batch.manifest_json);
+    } catch {
+      return true;
+    }
+    if (!isManifest(manifest) || !manifestWithinBudget(batch.manifest_json, manifest)) return true;
+    const eligible = new Set(
+      manifest.files.filter((f) => f.text && f.kind !== "deleted").map((f) => f.path),
+    );
+    return (
+      files.some((f) => !eligible.has(f.path)) || (!!batch.revision_id && batch.sequence === 0)
+    );
   }
 
   status(): ContextFileDeliveryStatus {
@@ -657,6 +645,8 @@ export class ProjectContextFileOutbox {
       if (state.blocked)
         err("Project file delivery is blocked; resolve the connection before publishing");
       this.assertNoForeignPending(link);
+      if (this.invalidCurrentBatch())
+        err("Project file delivery is blocked; resolve the connection before publishing");
       const legacy = this.db
         .prepare(
           "SELECT project_id,source_id,binding_key,revision_id,revision_digest,path,content_text,client_content_sha256,bytes,created_at FROM pending WHERE project_id=? AND source_id=? AND binding_key=?",
@@ -693,7 +683,7 @@ export class ProjectContextFileOutbox {
       const nowIso = new Date().toISOString();
       this.db
         .prepare(
-          "INSERT INTO batch(project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO batch(project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at,file_count,paths_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .run(
           link.projectId,
@@ -707,6 +697,10 @@ export class ProjectContextFileOutbox {
           req.revisionId,
           req.revisionDigest,
           nowIso,
+          1,
+          selectedFilesHash([
+            { ordinal: 0, path: req.path, client_content_sha256: clientHash, bytes: redactedBytes },
+          ]),
         );
       this.db
         .prepare(
@@ -768,11 +762,23 @@ export class ProjectContextFileOutbox {
       err("Manifest sequence is invalid");
     if (!Array.isArray(req.files) || req.files.length < 1 || req.files.length > MAX_BATCH_FILES)
       err("Selected file list is not eligible for publication");
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(req.manifestJson);
+    } catch {
+      err("Manifest is invalid");
+    }
+    if (!isManifest(manifest) || !manifestWithinBudget(req.manifestJson, manifest))
+      err("Manifest is invalid");
+    const eligible = new Set(
+      manifest.files.filter((f) => f.text && f.kind !== "deleted").map((f) => f.path),
+    );
     const seen = new Set<string>();
     let total = 0;
     const normalized = req.files.map((f, i) => {
       if (!isSafeContextFilePath(f.path) || !wellFormed(f.path))
         err("Selected file path is not eligible for publication");
+      if (!eligible.has(f.path)) err("Selected file is not eligible for publication");
       if (seen.has(f.path)) err("Selected file list contains duplicate paths");
       seen.add(f.path);
       if (typeof f.contentText !== "string" || !wellFormed(f.contentText) || hasNul(f.contentText))
@@ -791,7 +797,7 @@ export class ProjectContextFileOutbox {
       };
     });
     normalized
-      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+      .sort((a, b) => Buffer.from(a.path).compare(Buffer.from(b.path)))
       .forEach((f, i) => {
         f.ordinal = i;
       });
@@ -806,6 +812,8 @@ export class ProjectContextFileOutbox {
       if (state.blocked)
         err("Project file delivery is blocked; resolve the connection before publishing");
       this.assertNoForeignPending(link);
+      if (this.invalidCurrentBatch())
+        err("Project file delivery is blocked; resolve the connection before publishing");
       const legacy = this.db
         .prepare(
           "SELECT project_id,source_id,binding_key,revision_id,revision_digest,path,content_text,client_content_sha256,bytes,created_at FROM pending WHERE project_id=? AND source_id=? AND binding_key=?",
@@ -836,7 +844,7 @@ export class ProjectContextFileOutbox {
             });
           if (sameFiles) {
             if (existing.sequence !== req.sequence && existing.revision_id === null) {
-              if (existing.sequence !== 0 && req.sequence !== 0) {
+              if (existing.sequence !== 0 || req.sequence < 1) {
                 this.db.exec("COMMIT");
                 err("A different file delivery is already pending");
               }
@@ -864,7 +872,7 @@ export class ProjectContextFileOutbox {
         .run(link.projectId, link.sourceId);
       this.db
         .prepare(
-          "INSERT INTO batch(project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,?)",
+          "INSERT INTO batch(project_id,source_id,binding_key,capture_id,manifest_json,manifest_hash,recorded_at,sequence,revision_id,revision_digest,created_at,file_count,paths_hash) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,?,?,?)",
         )
         .run(
           link.projectId,
@@ -876,6 +884,8 @@ export class ProjectContextFileOutbox {
           req.recordedAt,
           req.sequence,
           new Date().toISOString(),
+          normalized.length,
+          selectedFilesHash(normalized),
         );
       const ins = this.db.prepare(
         "INSERT INTO batch_files(project_id,source_id,ordinal,path,content_text,client_content_sha256,bytes,delivered) VALUES(?,?,?,?,?,?,?,0)",
@@ -916,7 +926,7 @@ export class ProjectContextFileOutbox {
   } | null {
     const batch = this.currentBatch();
     if (!batch) return null;
-    if (!validBatchRow(batch, this.link, this.key)) return null;
+    if (this.invalidCurrentBatch()) return null;
     const files = this.batchFiles(batch.project_id, batch.source_id);
     if (files.length < 1) return null;
     for (const f of files) if (!validBatchFileRow(f, this.link, this.key)) return null;
@@ -945,6 +955,8 @@ export class ProjectContextFileOutbox {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const batch = this.currentBatch();
+      if (this.invalidCurrentBatch())
+        err("Project file delivery is blocked; resolve the connection before publishing");
       if (!batch) {
         this.db.exec("COMMIT");
         err("Project file delivery is unavailable");
@@ -1011,7 +1023,7 @@ export class ProjectContextFileOutbox {
       }
       const batch = !failure ? this.currentBatch() : null;
       if (batch) {
-        if (!validBatchRow(batch, link, this.key)) {
+        if (this.invalidCurrentBatch()) {
           failure = "schema";
         } else {
           const files = this.batchFiles(batch.project_id, batch.source_id);
