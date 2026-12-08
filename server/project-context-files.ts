@@ -495,7 +495,6 @@ export class ProjectContextFileOutbox {
               headers: {
                 "content-type": "application/json",
                 apikey: svc.publishableKey,
-                authorization: `Bearer ${svc.publishableKey}`,
                 prefer: "return=representation",
               },
               body,
