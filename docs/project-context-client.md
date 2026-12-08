@@ -2,16 +2,21 @@
 
 Status: **landed in this branch as bounded inventory capture + explicit publish**. No source bytes, no UI, no hooks/watcher/pack-config changes.
 
-## Command
+## Commands
 
 ```sh
 quoli project context publish <absolute-repo-path>
+quoli project context publish-file <absolute-repo-path> <repo-relative-path>
 ```
 
 - Requires an existing exact full-project-v1 project binding for that checkout (`quoli project link ... --accept-project-storage`).
-- Captures a bounded Git inventory manifest (metadata only) and durably stages it before HTTP delivery.
-- If a pending capture already exists for the same binding, the command retries that pending request unchanged (no recapture/overwrite). A new capture is staged only when there is no pending capture.
-- Attempts one publish to `project_context_publish_manifest`; offline/ambiguous responses leave the same pending record for retry.
+- `publish` captures a bounded Git inventory manifest (metadata only) and durably stages it before HTTP delivery.
+- If a pending manifest capture already exists for the same binding, `publish` retries that pending request unchanged (no recapture/overwrite). A new capture is staged only when there is no pending capture.
+- `publish-file` explicitly publishes one selected repo-relative file's redacted source text for the current admitted manifest revision. It retries an existing queued file delivery unchanged before any new filesystem capture.
+- If a different file is already queued, `publish-file` reports a pending mismatch and does not capture or upload the newly requested file.
+- For a new file request, it settles any prior metadata pending first, then captures the current manifest and the selected eligible file's redacted text in the same safe capture pass. It stages/sends the manifest and requires an exact manifest ACK receipt for that staged sequence before staging/sending file bytes.
+- If the manifest ACK is lost before file staging, only metadata pending may remain (selected bytes are not durably queued). Retry settles the immutable metadata pending, then captures a new revision if needed (partial-coverage limitation).
+- Once file bytes are staged, retries use the immutable queued redacted text/identity regardless of source changes/deletion.
 
 ## Capture boundary
 
@@ -44,7 +49,9 @@ quoli project context publish <absolute-repo-path>
 
 ## Not delivered / limits
 
-- No source-byte upload/storage, no hosted Code/Routes/Database/Infra lens behavior, no automatic hooks/daemon/background publish, no UI.
+- No automatic source-file upload, no bulk upload, no watcher/hook-driven publish, no hosted Code/Routes/Database/Infra lens behavior, no UI.
+- `publish-file` uploads only the explicitly selected eligible file's redacted text after an exact manifest ACK for the same captured revision. Other files remain metadata-only.
+- If manifest publish is interrupted before file staging, metadata pending may exist without durably queued file bytes; retry settles metadata and recaptures as needed.
 - Local sequence state is monotonic and durable in the local outbox DB; an irrecoverably lost local sequence state requires a new source identity (the client does not claim all counter-reset cases are detectable).
 - Snapshot is best-effort consistency with final mutation checks, not a filesystem-atomic snapshot.
 - The no-follow probe is intended for POSIX platforms providing `O_NOFOLLOW`; Windows behavior is not validated. An unsupported probe fails closed.

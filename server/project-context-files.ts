@@ -431,13 +431,28 @@ export class ProjectContextFileOutbox {
     }
   }
 
+  pendingForCurrentBinding(): { revisionId: string; revisionDigest: string; path: string } | null {
+    const row = this.currentPending();
+    if (!row || !validPendingRow(row, this.link, this.key)) return null;
+    return { revisionId: row.revision_id, revisionDigest: row.revision_digest, path: row.path };
+  }
+
   async flush({
     fetchImpl = fetch,
     now = Date.now(),
   }: {
     fetchImpl?: typeof fetch;
     now?: number;
-  } = {}): Promise<ContextFileDeliveryStatus> {
+  } = {}): Promise<
+    ContextFileDeliveryStatus & {
+      deliveredReceipt?: {
+        revisionId: string;
+        revisionDigest: string;
+        path: string;
+        storedSha256: string;
+      };
+    }
+  > {
     const link = this.requireCurrentBinding();
     const lease = randomUUID();
     const claimed = this.db
@@ -449,133 +464,134 @@ export class ProjectContextFileOutbox {
     if (!claimed.changes) return this.status();
     let failure: Failure | null = null;
     let delivered: { digest: string; path: string; at: string } | null = null;
+    let deliveredReceipt:
+      | { revisionId: string; revisionDigest: string; path: string; storedSha256: string }
+      | undefined;
     try {
       const row = this.currentPending();
-      if (!row) {
-        this.db
-          .prepare(
-            "UPDATE delivery SET lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?",
-          )
-          .run(link.projectId, link.sourceId, lease);
-        return this.status();
-      }
-      const live = this.requireCurrentBinding();
-      if (!validPendingRow(row, live, this.key)) {
-        this.db
-          .prepare(
-            "UPDATE delivery SET attempts=0,retry_at=0,blocked=1,error=?,lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?",
-          )
-          .run("schema", link.projectId, link.sourceId, lease);
-        return this.status();
-      }
-      const svc = projectService(live.service);
-      const url = `${svc.url}/rest/v1/rpc/project_context_publish_file`;
-      const body = JSON.stringify({
-        p_project_id: live.projectId,
-        p_source_id: live.sourceId,
-        p_credential: live.credential,
-        p_revision_id: row.revision_id,
-        p_revision_digest: row.revision_digest,
-        p_path: row.path,
-        p_content_text: row.content_text,
-        p_client_content_sha256: row.client_content_sha256,
-      });
-      let res: Response | null = null;
-      try {
-        res = await fetchImpl(url, {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(10_000),
-          headers: {
-            "content-type": "application/json",
-            apikey: svc.publishableKey,
-            authorization: `Bearer ${svc.publishableKey}`,
-            prefer: "return=representation",
-          },
-          body,
-        });
-      } catch {
-        failure = "network";
-      }
-      if (!failure && res) {
-        if (res.status === 401 || res.status === 403) {
-          await res.body?.cancel().catch(() => {});
-          failure = "authorization";
+      if (row) {
+        const live = this.requireCurrentBinding();
+        if (!validPendingRow(row, live, this.key)) {
+          failure = "schema";
         } else {
-          let reply: unknown;
+          const svc = projectService(live.service);
+          const url = `${svc.url}/rest/v1/rpc/project_context_publish_file`;
+          const body = JSON.stringify({
+            p_project_id: live.projectId,
+            p_source_id: live.sourceId,
+            p_credential: live.credential,
+            p_revision_id: row.revision_id,
+            p_revision_digest: row.revision_digest,
+            p_path: row.path,
+            p_content_text: row.content_text,
+            p_client_content_sha256: row.client_content_sha256,
+          });
+          let res: Response | null = null;
           try {
-            reply = await readProjectReply(res);
+            res = await fetchImpl(url, {
+              method: "POST",
+              redirect: "error",
+              signal: AbortSignal.timeout(10_000),
+              headers: {
+                "content-type": "application/json",
+                apikey: svc.publishableKey,
+                authorization: `Bearer ${svc.publishableKey}`,
+                prefer: "return=representation",
+              },
+              body,
+            });
           } catch {
-            failure = "protocol";
+            failure = "network";
           }
-          if (!failure) {
-            if (!res.ok) {
-              const code = (reply as { code?: unknown } | null)?.code;
-              failure =
-                code === "28000"
-                  ? "authorization"
-                  : code === "PT409"
-                    ? "conflict"
-                    : code === "22023" || code === "54000"
-                      ? "schema"
-                      : "service";
-            } else if (!isAck(reply, live, row)) {
-              failure = "protocol";
+          if (!failure && res) {
+            if (res.status === 401 || res.status === 403) {
+              await res.body?.cancel().catch(() => {});
+              failure = "authorization";
             } else {
-              const post = loadProjectLink(this.root);
-              const postKey = post ? bindingKey(post) : null;
-              const same =
-                !!post &&
-                postKey === this.key &&
-                post.root === this.root &&
-                post.projectId === live.projectId &&
-                post.sourceId === live.sourceId;
-              if (!same) {
-                failure = "authorization";
-              } else {
-                delivered = {
-                  digest: reply.stored_sha256,
-                  path: reply.path,
-                  at: new Date().toISOString(),
-                };
-                this.db.exec("BEGIN IMMEDIATE");
-                try {
-                  const active = this.db
-                    .prepare(
-                      "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
-                    )
-                    .get(live.projectId, live.sourceId) as
-                    | { lease: string | null; binding_key: string }
-                    | undefined;
-                  if (active?.lease === lease && active.binding_key === this.key) {
-                    this.db
-                      .prepare(
-                        "DELETE FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND revision_id=? AND path=? AND client_content_sha256=?",
-                      )
-                      .run(
-                        live.projectId,
-                        live.sourceId,
-                        this.key,
-                        row.revision_id,
-                        row.path,
-                        row.client_content_sha256,
-                      );
-                    this.db
-                      .prepare(
-                        "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0,lease=NULL,lease_until=0,last_delivered_digest=?,last_delivered_path=?,last_delivered_at=? WHERE project_id=? AND source_id=?",
-                      )
-                      .run(
-                        delivered.digest,
-                        delivered.path,
-                        delivered.at,
-                        live.projectId,
-                        live.sourceId,
-                      );
+              let reply: unknown;
+              try {
+                reply = await readProjectReply(res);
+              } catch {
+                failure = "protocol";
+              }
+              if (!failure) {
+                if (!res.ok) {
+                  const code = (reply as { code?: unknown } | null)?.code;
+                  failure =
+                    code === "28000"
+                      ? "authorization"
+                      : code === "PT409"
+                        ? "conflict"
+                        : code === "22023" || code === "54000"
+                          ? "schema"
+                          : "service";
+                } else if (!isAck(reply, live, row)) {
+                  failure = "protocol";
+                } else {
+                  const post = loadProjectLink(this.root);
+                  const postKey = post ? bindingKey(post) : null;
+                  const same =
+                    !!post &&
+                    postKey === this.key &&
+                    post.root === this.root &&
+                    post.projectId === live.projectId &&
+                    post.sourceId === live.sourceId;
+                  if (!same) {
+                    failure = "authorization";
+                  } else {
+                    delivered = {
+                      digest: reply.stored_sha256,
+                      path: reply.path,
+                      at: new Date().toISOString(),
+                    };
+                    this.db.exec("BEGIN IMMEDIATE");
+                    try {
+                      const active = this.db
+                        .prepare(
+                          "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
+                        )
+                        .get(live.projectId, live.sourceId) as
+                        | { lease: string | null; binding_key: string }
+                        | undefined;
+                      if (active?.lease === lease && active.binding_key === this.key) {
+                        const deleted = this.db
+                          .prepare(
+                            "DELETE FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND revision_id=? AND path=? AND client_content_sha256=?",
+                          )
+                          .run(
+                            live.projectId,
+                            live.sourceId,
+                            this.key,
+                            row.revision_id,
+                            row.path,
+                            row.client_content_sha256,
+                          );
+                        this.db
+                          .prepare(
+                            "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0,lease=NULL,lease_until=0,last_delivered_digest=?,last_delivered_path=?,last_delivered_at=? WHERE project_id=? AND source_id=?",
+                          )
+                          .run(
+                            delivered.digest,
+                            delivered.path,
+                            delivered.at,
+                            live.projectId,
+                            live.sourceId,
+                          );
+                        if (Number(deleted.changes) > 0) {
+                          deliveredReceipt = {
+                            revisionId: row.revision_id,
+                            revisionDigest: row.revision_digest,
+                            path: row.path,
+                            storedSha256: reply.stored_sha256,
+                          };
+                        }
+                      }
+                      this.db.exec("COMMIT");
+                    } catch (e) {
+                      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+                      throw e;
+                    }
                   }
-                  this.db.exec("COMMIT");
-                } catch (e) {
-                  if (this.db.isTransaction) this.db.exec("ROLLBACK");
-                  throw e;
                 }
               }
             }
@@ -594,7 +610,7 @@ export class ProjectContextFileOutbox {
           ) + 1;
         this.db
           .prepare(
-            `UPDATE delivery SET attempts=?,retry_at=?,blocked=?,error=?,lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?`,
+            `UPDATE delivery SET attempts=?,retry_at=?,blocked=?,error=? WHERE project_id=? AND source_id=? AND lease=?`,
           )
           .run(
             attempts,
@@ -605,16 +621,14 @@ export class ProjectContextFileOutbox {
             this.link.sourceId,
             lease,
           );
-      } else if (!delivered) {
-        // No pending row / no-op; release lease.
-        this.db
-          .prepare(
-            "UPDATE delivery SET lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?",
-          )
-          .run(this.link.projectId, this.link.sourceId, lease);
       }
+      this.db
+        .prepare(
+          "UPDATE delivery SET lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?",
+        )
+        .run(this.link.projectId, this.link.sourceId, lease);
     }
-    return this.status();
+    return { ...this.status(), ...(deliveredReceipt ? { deliveredReceipt } : {}) };
   }
 
   close(): void {
