@@ -47,7 +47,7 @@ export type CommandItem = {
   outcome: ToolOutcome;
   result_text: string | null;
   error_text: string | null;
-  start_missing: boolean;
+  correlation: "start" | "missing_start" | "ambiguous";
   source: SessionRef & { event_id: string; source_sequence: number };
   outcome_source: (SessionRef & { event_id: string; source_sequence: number }) | null;
 };
@@ -76,7 +76,7 @@ export type ChangeItem = {
   file_path: string | null;
   tool_use_id: string | null;
   outcome: ToolOutcome;
-  start_missing: boolean;
+  correlation: "start" | "missing_start" | "ambiguous";
   // Inert recorded evidence. Never current repo state.
   before: string | null;
   after: string | null;
@@ -455,7 +455,7 @@ function makeCommandFromStart(start: ToolStart, out: OutcomeRecord | null): Comm
     outcome: out?.outcome ?? "unknown",
     result_text: out?.result_text ? clip(out.result_text, 8000) : null,
     error_text: out?.error_text ? clip(out.error_text, 8000) : null,
-    start_missing: false,
+    correlation: "start",
     source: eventSource(start.e),
     outcome_source: out ? eventSource(out.e) : null,
   };
@@ -482,7 +482,7 @@ function makeChangeFromStart(start: ToolStart, out: OutcomeRecord | null): Chang
     file_path: start.file_path,
     tool_use_id: start.tool_use_id,
     outcome: out?.outcome ?? "unknown",
-    start_missing: false,
+    correlation: "start",
     before: before != null ? clip(before, 12000) : null,
     after: after != null ? clip(after, 12000) : null,
     content: content != null ? clip(content, 12000) : null,
@@ -492,7 +492,20 @@ function makeChangeFromStart(start: ToolStart, out: OutcomeRecord | null): Chang
   };
 }
 
-function makeCommandFromOutcome(out: OutcomeRecord): CommandItem | null {
+function outcomeCorrelation(
+  out: OutcomeRecord,
+  startsByKey: Map<string, ToolStart[]>,
+): "missing_start" | "ambiguous" {
+  if (!out.tool_use_id) return "missing_start";
+  const key = scopedToolKey(out.e, out.tool_use_id);
+  const starts = startsByKey.get(key) ?? [];
+  return starts.length > 0 ? "ambiguous" : "missing_start";
+}
+
+function makeCommandFromOutcome(
+  out: OutcomeRecord,
+  startsByKey: Map<string, ToolStart[]>,
+): CommandItem | null {
   const name = out.tool_name ?? "Tool";
   const command = out.command;
   const hasInput = !!out.input && Object.keys(out.input).length > 0;
@@ -512,13 +525,16 @@ function makeCommandFromOutcome(out: OutcomeRecord): CommandItem | null {
     outcome: out.outcome,
     result_text: out.result_text ? clip(out.result_text, 8000) : null,
     error_text: out.error_text ? clip(out.error_text, 8000) : null,
-    start_missing: true,
+    correlation: outcomeCorrelation(out, startsByKey),
     source: eventSource(out.e),
     outcome_source: eventSource(out.e),
   };
 }
 
-function makeChangeFromOutcome(out: OutcomeRecord): ChangeItem | null {
+function makeChangeFromOutcome(
+  out: OutcomeRecord,
+  startsByKey: Map<string, ToolStart[]>,
+): ChangeItem | null {
   const name = out.tool_name ?? "Tool";
   if (!isChangeTool(name)) return null;
   const input = out.input;
@@ -539,7 +555,7 @@ function makeChangeFromOutcome(out: OutcomeRecord): ChangeItem | null {
     file_path: out.file_path,
     tool_use_id: out.tool_use_id,
     outcome: out.outcome,
-    start_missing: true,
+    correlation: outcomeCorrelation(out, startsByKey),
     before: before != null ? clip(before, 12000) : null,
     after: after != null ? clip(after, 12000) : null,
     content: content != null ? clip(content, 12000) : null,
@@ -677,9 +693,9 @@ export function projectSessionEvents(events: SessionEvent[]): SessionProjection 
 
     // Surface missing-start outcome-only command/change evidence when not unambiguously correlated.
     if (correlatedOutcomeEventIds.has(out.e.event_id)) continue;
-    const cmd = makeCommandFromOutcome(out);
+    const cmd = makeCommandFromOutcome(out, startsByKey);
     if (cmd) commands.push(cmd);
-    const change = makeChangeFromOutcome(out);
+    const change = makeChangeFromOutcome(out, startsByKey);
     if (change) changes.push(change);
   }
 

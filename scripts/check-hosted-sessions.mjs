@@ -1759,6 +1759,68 @@ async function runDesktop(browser, base, axeSource) {
           tool_response: "ok",
         },
       }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2006),
+        source_sequence: 6,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PostToolUse",
+          tool_name: "Bash",
+          tool_use_id: "ws-missing",
+          tool_input: { command: "echo missing-start" },
+          tool_response: { stdout: "ok" },
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2007),
+        source_sequence: 7,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_use_id: "ws-dup",
+          tool_input: { command: "echo dup1" },
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2008),
+        source_sequence: 8,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_use_id: "ws-dup",
+          tool_input: { command: "echo dup2" },
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2009),
+        source_sequence: 9,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PostToolUse",
+          tool_name: "Bash",
+          tool_use_id: "ws-dup",
+          tool_input: { command: "echo dup1" },
+          tool_response: { stdout: "ambiguous-result" },
+        },
+      }),
     ];
     state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0ws2`] = [
       eventRow({
@@ -1792,6 +1854,26 @@ async function runDesktop(browser, base, axeSource) {
     await page.getByText("echo ship").first().waitFor({ timeout: 10_000 });
     await page.getByText("boom").first().waitFor({ timeout: 10_000 });
     await page.getByText("src/app.ts").first().waitFor({ timeout: 10_000 });
+    await page
+      .getByText("Start missing; outcome-only recorded evidence.", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+    await page
+      .getByText("Ambiguous tool_use_id correlation", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+    const prov = page
+      .locator('[role="tabpanel"]:not([hidden])')
+      .locator("summary", { hasText: "Evidence provenance" })
+      .first();
+    await prov.waitFor({ timeout: 10_000 });
+    await prov.click();
+    await page
+      .locator('[role="tabpanel"]:not([hidden])')
+      .getByText("Linked result/failure event:", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+    await page.screenshot({ path: join(out, "desktop-overview.png"), fullPage: true });
     record("desktop:workspace-tabs");
 
     // Changes tab
@@ -1805,6 +1887,12 @@ async function runDesktop(browser, base, axeSource) {
       .first()
       .waitFor({ timeout: 10_000 });
     await page.getByText("new", { exact: true }).first().waitFor({ timeout: 10_000 });
+    await page
+      .locator('[role="tabpanel"]:not([hidden])')
+      .getByText("Evidence provenance")
+      .first()
+      .waitFor({ timeout: 10_000 });
+    await page.screenshot({ path: join(out, "desktop-changes.png"), fullPage: true });
     // reload preserves tab
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByRole("tab", { name: "Changes", exact: true }).waitFor({ timeout: 10_000 });
@@ -2289,11 +2377,13 @@ async function runMobile(browser, base) {
   await page.getByRole("button", { name: /Mobile workspace/ }).click();
   await page.getByRole("tab", { name: "Overview", exact: true }).waitFor({ timeout: 10_000 });
   await page.getByText("Mobile prompt").first().waitFor({ timeout: 10_000 });
+  await page.screenshot({ path: join(out, "mobile-overview.png"), fullPage: true });
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   await page
     .getByText("Recorded before (inert)", { exact: false })
     .first()
     .waitFor({ timeout: 10_000 });
+  await page.screenshot({ path: join(out, "mobile-changes.png"), fullPage: true });
   record("mobile:workspace-tabs");
 
   // populated selected activity with expanded long real tool response/failure + review status/actions

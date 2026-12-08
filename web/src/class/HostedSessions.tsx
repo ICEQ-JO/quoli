@@ -1155,9 +1155,33 @@ function OverviewPanel({
                       </pre>
                     </details>
                   )}
-                  {c.outcome === "unknown" && (
-                    <p className="faint">No recorded result linked by tool_use_id.</p>
+                  {c.correlation === "missing_start" && (
+                    <p className="faint">Start missing; outcome-only recorded evidence.</p>
                   )}
+                  {c.correlation === "ambiguous" && (
+                    <p className="faint">
+                      Ambiguous tool_use_id correlation; outcome-only recorded evidence (not linked
+                      to a specific start).
+                    </p>
+                  )}
+                  {c.outcome === "unknown" && c.correlation === "start" && (
+                    <p className="faint">No unambiguous recorded result linked by tool_use_id.</p>
+                  )}
+                  <details className="class-event-more">
+                    <summary>Evidence provenance</summary>
+                    <p className="faint">
+                      {c.correlation === "start"
+                        ? "Start/input event:"
+                        : "Outcome event (no linked start):"}
+                    </p>
+                    <Provenance source={c.source} />
+                    {c.outcome_source && c.outcome_source.event_id !== c.source.event_id && (
+                      <>
+                        <p className="faint">Linked result/failure event:</p>
+                        <Provenance source={c.outcome_source} />
+                      </>
+                    )}
+                  </details>
                 </li>
               ))}
             </ul>
@@ -1184,6 +1208,11 @@ function OverviewPanel({
                   </p>
                   {f.is_interrupt === true && <p className="faint">Recorded as interrupt.</p>}
                   {f.is_interrupt === null && <p className="faint">Interrupt status: unknown.</p>}
+                  <details className="class-event-more">
+                    <summary>Failure provenance</summary>
+                    <p className="faint">Failure event:</p>
+                    <Provenance source={f.source} />
+                  </details>
                 </li>
               ))}
             </ul>
@@ -1220,10 +1249,16 @@ function OverviewPanel({
                   </div>
                   <p className="class-ov-text">{c.file_path ?? "File path unavailable."}</p>
                   <p className="faint">Recorded evidence only; not current repo state.</p>
-                  {c.start_missing && (
+                  {c.correlation === "missing_start" && (
                     <p className="faint">Start missing; outcome-only recorded evidence.</p>
                   )}
-                  {c.outcome === "unknown" && !c.start_missing && (
+                  {c.correlation === "ambiguous" && (
+                    <p className="faint">
+                      Ambiguous tool_use_id correlation; outcome-only recorded evidence (not linked
+                      to a specific start).
+                    </p>
+                  )}
+                  {c.outcome === "unknown" && c.correlation === "start" && (
                     <p className="faint">No unambiguous recorded result linked by tool_use_id.</p>
                   )}
                 </li>
@@ -1280,6 +1315,32 @@ function ChangesPanel({
                 Recorded evidence from this session only. No file reads, no command execution, no
                 current repo comparison.
               </p>
+              {c.correlation === "missing_start" && (
+                <p className="faint">Start missing; outcome-only recorded evidence.</p>
+              )}
+              {c.correlation === "ambiguous" && (
+                <p className="faint">
+                  Ambiguous tool_use_id correlation; outcome-only recorded evidence (not linked to a
+                  specific start).
+                </p>
+              )}
+              {c.outcome === "unknown" && c.correlation === "start" && (
+                <p className="faint">No unambiguous recorded result linked by tool_use_id.</p>
+              )}
+              <details className="class-event-more">
+                <summary>Evidence provenance</summary>
+                <p className="faint">Start/input event:</p>
+                <Provenance source={c.source} />
+                {c.outcome_source && c.outcome_source.event_id !== c.source.event_id && (
+                  <>
+                    <p className="faint">Linked result/failure event:</p>
+                    <Provenance source={c.outcome_source} />
+                  </>
+                )}
+                {c.correlation !== "start" && (
+                  <p className="faint">No unambiguous start event linked.</p>
+                )}
+              </details>
 
               {c.kind === "edit" && (
                 <div className="class-diff">

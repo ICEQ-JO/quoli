@@ -391,7 +391,7 @@ test("ambiguous duplicate tool_use_id does not correlate by position or reuse la
     }),
   ]);
   // ambiguous: 2 starts share tool_use_id with 1 outcome => no positional/last-result correlation
-  const starts = p.commands.filter((c) => !c.start_missing);
+  const starts = p.commands.filter((c) => c.correlation === "start");
   assert.equal(starts.length, 2);
   assert.equal(starts[0].command, "first");
   assert.equal(starts[0].outcome, "unknown");
@@ -400,7 +400,7 @@ test("ambiguous duplicate tool_use_id does not correlate by position or reuse la
   assert.equal(starts[1].outcome, "unknown");
   assert.equal(starts[1].result_text, null);
   // no fabricated command evidence from outcome without command input
-  assert.equal(p.commands.filter((c) => c.start_missing).length, 0);
+  assert.equal(p.commands.filter((c) => c.correlation !== "start").length, 0);
 });
 
 test("mixed sources with same tool_use_id never cross-correlate", () => {
@@ -430,13 +430,13 @@ test("mixed sources with same tool_use_id never cross-correlate", () => {
       },
     }),
   ]);
-  const starts = p.commands.filter((c) => !c.start_missing);
+  const starts = p.commands.filter((c) => c.correlation === "start");
   assert.equal(starts.length, 1);
   assert.equal(starts[0].command, "from-a");
   assert.equal(starts[0].outcome, "unknown");
   assert.equal(starts[0].source.source_id, SID);
   // outcome-only from other source is not correlated; no command input so not surfaced as command evidence
-  assert.equal(p.commands.filter((c) => c.start_missing).length, 0);
+  assert.equal(p.commands.filter((c) => c.correlation !== "start").length, 0);
 });
 
 test("failure provenance comes from PostToolUseFailure event, not synthesized from start", () => {
@@ -509,12 +509,12 @@ test("missing-start PostToolUse with tool_input surfaces outcome-only command/ch
     }),
   ]);
   assert.equal(p.commands.length, 1);
-  assert.equal(p.commands[0].start_missing, true);
+  assert.equal(p.commands[0].correlation, "missing_start");
   assert.equal(p.commands[0].command, "echo hi");
   assert.equal(p.commands[0].outcome, "ok");
   assert.equal(p.commands[0].source.event_id, EID(40));
   assert.equal(p.changes.length, 1);
-  assert.equal(p.changes[0].start_missing, true);
+  assert.equal(p.changes[0].correlation, "missing_start");
   assert.equal(p.changes[0].file_path, "a.ts");
   assert.equal(p.changes[0].before, "a");
 });
@@ -548,11 +548,11 @@ test("failure-only command/change with input surfaces outcome-only evidence", ()
   ]);
   assert.equal(p.failures.length, 2);
   assert.equal(p.commands.length, 1);
-  assert.equal(p.commands[0].start_missing, true);
+  assert.equal(p.commands[0].correlation, "missing_start");
   assert.equal(p.commands[0].outcome, "failure");
   assert.equal(p.commands[0].command, "rm -rf /tmp/nope");
   assert.equal(p.changes.length, 1);
-  assert.equal(p.changes[0].start_missing, true);
+  assert.equal(p.changes[0].correlation, "missing_start");
   assert.equal(p.changes[0].outcome, "failure");
   assert.equal(p.changes[0].content, "hello");
 });
@@ -659,7 +659,7 @@ test("bounded reader stops on cancellation and makes no further requests", async
 
 test("bounded reader returns ready on terminal page", async () => {
   let calls = 0;
-  const res = await readBounded(async (_cursor) => {
+  const res = await readBounded(async (cursor) => {
     calls++;
     if (!cursor) return page([rawEv(1, 1)], { source_sequence: 1, event_id: EID(1) });
     return page([rawEv(2, 2)], null);
@@ -669,4 +669,51 @@ test("bounded reader returns ready on terminal page", async () => {
   assert.equal(res.status.reason, null);
   assert.equal(res.events.length, 2);
   assert.equal(calls, 2);
+});
+
+test("ambiguous duplicate-id outcome with input surfaces outcome-only evidence as ambiguous, not missing-start", () => {
+  const p = projectSessionEvents([
+    ev({
+      event_id: EID(60),
+      source_sequence: 60,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "first" },
+      },
+    }),
+    ev({
+      event_id: EID(61),
+      source_sequence: 61,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "second" },
+      },
+    }),
+    ev({
+      event_id: EID(62),
+      source_sequence: 62,
+      payload: {
+        session_id: "s1",
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "t1",
+        tool_input: { command: "first" },
+        tool_response: { stdout: "ok" },
+      },
+    }),
+  ]);
+  const starts = p.commands.filter((c) => c.correlation === "start");
+  const ambiguous = p.commands.filter((c) => c.correlation === "ambiguous");
+  assert.equal(starts.length, 2);
+  assert.ok(starts.every((c) => c.outcome === "unknown"));
+  assert.equal(ambiguous.length, 1);
+  assert.equal(ambiguous[0].command, "first");
+  assert.equal(ambiguous[0].outcome, "ok");
+  assert.equal(ambiguous[0].source.event_id, EID(62));
 });
