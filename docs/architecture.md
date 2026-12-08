@@ -15,7 +15,8 @@ Phase 1.5/3 #137 adds opt-in `quoli project setup/doctor/remove <repo>` for Clau
 Code. A standalone hook validates the exact Git checkout before redacted, sealed
 loopback delivery; unrelated/nested repositories and other worktrees fail closed.
 Settings preserve unrelated hooks, and doctor separates configuration from evidence.
-This preview has no offline buffer, automatic receiver startup or hosted delivery.
+This local-mode setup has no offline buffer, automatic receiver startup or hosted delivery;
+the explicit delivery mode described below uses the durable outbox instead.
 See [project capture](project-capture.md) for coverage and limits. The release packer
 ships the standalone hook; legacy setup behavior is unchanged.
 

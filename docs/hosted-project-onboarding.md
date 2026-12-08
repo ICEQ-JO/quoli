@@ -53,6 +53,12 @@ This code is implemented in a review branch and is not deployed.
 
 ### #185 onboarding delivery instruction (this branch)
 
+Coordinator integration on top of the #186 fixture fix passed eight pure tests,
+typecheck, touched Biome (warnings only), build and the full synthetic onboarding
+matrix (55 milestones / 45 assertions). Desktop/mobile screenshots were inspected
+for the changed instruction and retry commands; grant-only status remains explicit.
+Browser checks use intercepted service fixtures, not managed Supabase authentication.
+
 Executed in `/home/iceq/orca/workspaces/quoli/project-saas-plan` on `ICEQ-JO/saas-onboarding-delivery` (from `origin/ICEQ-JO/saas-context-gateway-reviewed`):
 
 - `/home/iceq/.nvm/versions/node/v24.16.0/bin/node --import tsx --test tests/hosted-projects.test.ts` pass (7/7).
