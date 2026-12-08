@@ -1,5 +1,26 @@
 # Architecture
 
+## Hosted source publishing and Code reader (#196/#203)
+
+Explicit `project context publish-file <repo> <path>` captures one selected eligible
+text file with its inventory, settles the exact manifest acknowledgement, then
+durably queues redacted text against that revision. Existing pending work retries
+unchanged. Capture is best-effort, not an atomic filesystem snapshot; a lost
+manifest acknowledgement before file staging can leave metadata without queued
+file bytes. No source publication is automatic.
+
+The hosted Code destination reads owner-scoped source inventories and published
+text. Project/source/revision/digest/path validation and stored SHA-256 verification
+precede display. Source text is inert; detailed provenance is available in native
+disclosures. Missing published text differs from empty inventory. Inventory entries
+do not imply every file has bytes for that revision; one command publishes one file.
+
+The isolated managed preview passed copied-release publication and exact owner
+read-back using synthetic source, plus desktop/mobile Code/reload/hash checks and
+existing Activity/Overview/Changes/review checks. Combined Node24 tests passed
+118/118, typecheck, Biome and release packaging. This provides a bounded source
+reader, not codegraph, Routes/Database, Git or Infrastructure parity.
+
 ## Hosted session review workspace (#200)
 
 Selected hosted sessions open Overview with recorded prompts, commands, failures

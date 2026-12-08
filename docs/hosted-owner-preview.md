@@ -4,12 +4,12 @@ Deployed 2026-12-08 for the owner's requested test. This is a partial product pr
 
 App: https://quoli-owner-preview.vercel.app/app/
 
-Workspace deployment: `quoli-owner-preview-102d5tkgr-iceq-jos-projects.vercel.app` (UI source `e0b33a4`, #200).
+Workspace deployment: `quoli-owner-preview-face7778t-iceq-jos-projects.vercel.app` (integrated source `498a02c`, #196/#203).
 
 Infrastructure is separate: Vercel project `quoli-owner-preview`, Node 24.x; Supabase project `hrdqyrvinozsynmdgjrl` (`quoli-owner-preview`, Frankfurt, free organization/nano). The existing Quoli project, its database and production aliases were not changed. Only the new test project’s own `quoli-owner-preview.vercel.app` alias was advanced to the workspace preview. This is a stable test address, not a promotion of the existing Quoli production service. Auth redirects preserve earlier preview URLs and add the stable test address.
 
-The CLI artifact is pinned to the first immutable deployment:
-https://quoli-owner-preview-hdpnaouq9-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz
+The CLI artifact is pinned to an immutable deployment containing `publish-file`:
+https://quoli-owner-preview-80f8rjc9h-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz
 
 No administrative credentials or test-account sign-in links belong in this document. Temporary owner sign-in access is supplied privately. Test credentials are held outside the repository with private permissions.
 
@@ -32,7 +32,7 @@ Use a disposable Git checkout first. Install Node **24.16 or newer within Node 2
 5. If necessary, use the displayed **flush** command to retry queued events. The displayed **watch** command runs in a separate terminal for idle retries; it is a foreground runner, not an installed background service.
 6. Review recorded evidence in the hosted page, then revoke the source to stop future publication. Remove the project hooks with the same versioned package's `project remove <repo>` command. Stop a foreground watch with Ctrl+C.
 
-The **Open Quoli**, local getting-started and team-summary sections are the retained legacy product. For this test use the **Projects** section. The local getting-started Node-version copy predates the current package requirement; use Node 24.16 above.
+The hosted project workspace uses Activity, Code and Project settings. Legacy local/team onboarding is hidden in this mode. Use Node 24.16 above for the package.
 
 ## Verification performed
 
@@ -44,7 +44,19 @@ The **Open Quoli**, local getting-started and team-summary sections are the reta
 
 ## Remaining limits and cleanup
 
-No complete hosted Code/Git/Infrastructure/analytics parity, bulk source upload, native real-Claude acceptance, production operations/load/restore proof or general-user release is claimed. The selected-file command under #196 is excluded from this deployed artifact pending review. Redaction is best-effort; project consent is explicit; old local history is not imported.
+No complete codegraph/Git/Infrastructure/analytics parity, bulk source upload, comprehensive native-agent acceptance, production operations/load/restore proof or general-user release is claimed. The selected-file command under #196 and bounded Code reader under #203 are included in this test deployment. Redaction is best-effort; project consent is explicit; old local history is not imported.
+
+## Explicit source-file test (#196/#203)
+
+Code shows published source snapshots; it does not automatically upload the repository. In an already linked test checkout, explicitly publish one non-sensitive text file:
+
+```sh
+npx --yes 'https://quoli-owner-preview-80f8rjc9h-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz' project context publish-file . src/example.ts
+```
+
+Replace `src/example.ts` with the selected repo-relative path. This publishes inventory metadata and that file's redacted text; other inventory entries may not have stored bytes for the new revision. Open Code, select the source and file, and use Refresh code after another publication. Existing links need no new setup code.
+
+Primary validation: 118 integrated Node24 tests, typecheck, touched-file Biome and release packaging passed. Copied-release CLI publication to managed Supabase returned delivered and owner reads matched the exact synthetic content/hash/revision. Desktop/mobile managed Code reads, hash verification, collapsed details and reload passed with zero page errors/overflow; existing Overview/Changes/Activity and desktop review/undo passed too. Only synthetic fixtures were used. PRs #204/#205 remain reviewable; no main merge was performed. The unrelated preexisting SQL test edit is excluded from commits.
 
 The sign-in email provider is the new Supabase project's default setup; external-user email delivery/custom SMTP and GitHub OAuth have not been configured. Use the private one-time test-account access for the owner test. A sign-in link is a bearer credential; do not publish it.
 

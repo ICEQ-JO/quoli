@@ -1,6 +1,6 @@
 # Project context client (Slice A, #180)
 
-Status: **landed in this branch as bounded inventory capture + explicit publish**. No source bytes, no UI, no hooks/watcher/pack-config changes.
+Status: bounded inventory capture plus explicit metadata and selected-file publication (#180/#196). No automatic publication or uploader UI.
 
 ## Commands
 
@@ -26,10 +26,10 @@ quoli project context publish-file <absolute-repo-path> <repo-relative-path>
 - Sensitive-name paths are omitted before read/hash/lookup (`.env*`, key/cert/credential names, `.git`).
 - Symlink, nested repo/submodule/outside-root, binary/invalid-UTF8, oversized (>512 KiB), and unreadable entries become explicit omissions.
 - Unsafe/unrepresentable path names stop capture before persistence.
-- No file content is persisted or transmitted. The durable outbox stores manifest metadata only.
+- Metadata-only `publish` persists/transmits no file content. `publish-file` additionally queues and transmits redacted text for its explicitly selected file after the exact manifest ACK.
 - File bytes are probed only for bounded local classification using a no-follow descriptor read when available; unsupported no-follow platforms fail closed. Capture is not atomic: observable checkout/Git mutations detected by final checks fail recoverably.
 - Descriptor identity is checked against the file inspected before opening; root and ancestor boundaries are checked again before reads. A final pass compares device, inode, mode, size, modification/change times and Git index/status/HEAD. These checks detect ordinary concurrent edits, including edits to an already dirty file.
-- Hostile processes can still swap an ancestor between path-based checks and an open. Node's portable path APIs do not provide a descriptor-relative directory walk; this capture does not promise isolation against such an adversarial writer. No source bytes are stored or sent.
+- Hostile processes can still swap an ancestor between path-based checks and an open. Node's portable path APIs do not provide a descriptor-relative directory walk; this capture does not promise isolation against such an adversarial writer.
 
 ## Limits / fail-safe
 
