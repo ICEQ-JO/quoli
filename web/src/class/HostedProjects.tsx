@@ -82,8 +82,8 @@ export function HostedProjects({ client, userId }: Props) {
     new URLSearchParams(location.search).get("view") === "settings" ? "settings" : "activity",
   );
   const changeView = (nextView: string) => {
+    if (busy) return;
     selEpoch.current += 1;
-    setBusy(null);
     setActionError(null);
     setView(nextView);
     setCode(null);
@@ -455,6 +455,7 @@ export function HostedProjects({ client, userId }: Props) {
         <button
           type="button"
           className="btn"
+          disabled={!!busy}
           aria-pressed={view === "activity"}
           onClick={() => changeView("activity")}
         >
@@ -463,6 +464,7 @@ export function HostedProjects({ client, userId }: Props) {
         <button
           type="button"
           className="btn"
+          disabled={!!busy}
           aria-pressed={view === "settings"}
           onClick={() => changeView("settings")}
         >
@@ -559,8 +561,9 @@ export function HostedProjects({ client, userId }: Props) {
         <div className="class-project-detail">
           {!selectedId && (
             <p className="faint">
-              Choose a project to review its recorded work, or open Project settings to connect a
-              new project.
+              {view === "settings"
+                ? "Choose an existing project below, or enter a name above to create one."
+                : "Choose a project to review its recorded work, or open Project settings to connect a new project."}
             </p>
           )}
           {selectedId && !selected && !loading && (

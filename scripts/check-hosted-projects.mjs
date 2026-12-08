@@ -597,6 +597,10 @@ async function runDesktopOnly(browser, base) {
   };
   await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
   await waitFor(() => (state.delayMs?.started ?? 0) >= 1, "alpha mint started");
+  await assertDisabled(page.getByRole("button", { name: "Activity", exact: true }), true);
+  await assertDisabled(page.getByRole("button", { name: "Project settings", exact: true }), true);
+  assert.equal(state.delayMs.started, 1);
+  record("desktop:workspace-navigation-disabled-during-mutation");
   // switch to beta before alpha mint resolves
   await page.locator(".class-project-item", { hasText: /^beta/ }).first().click();
   await page

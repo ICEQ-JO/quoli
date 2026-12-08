@@ -57,7 +57,13 @@ preserve the Activity/settings destination; leaving settings clears the setup co
 This is a navigation improvement, not full hosted lens parity.
 
 Validation for this increment: 25 hosted pure tests, typecheck, build, onboarding
-browser matrix (56 milestones / 46 assertions), and session/review browser matrix
+browser matrix (57 milestones / 47 assertions), and session/review browser matrix
 (38 milestones / 31 required) passed. Synthetic desktop/mobile screenshots were
 inspected; scoped axe and overflow checks passed. Native owner capture had already
 produced five hosted events in one session; no private content was used as a fixture.
+
+Review follow-up: workspace tabs stay disabled during a connection mutation, so
+switching views cannot clear the busy guard and resubmit that request. The delayed
+mint browser case verifies both tabs stay disabled until selection changes or the
+request finishes. Independent read-only review found no blocking safety or layout
+issue; the primary inspected the synthetic desktop/mobile PNGs.
