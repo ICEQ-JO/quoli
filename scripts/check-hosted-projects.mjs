@@ -490,8 +490,9 @@ async function runMainMatrix(browser, base, name, viewport) {
     instruction?.includes(`project link '${alphaId}' '${codeValue}' --accept-project-storage`),
   );
   assert(instruction?.includes("https://example.test/quoli-0.0.0-test.tgz"));
-  assert(instruction?.includes("project setup ."));
+  assert(instruction?.includes("project setup . --delivery"));
   assert(instruction?.includes("project doctor ."));
+  assert(!instruction?.includes("project watch ."));
   // copy enabled while not expired
   const copyCodeBtn = codeBox.getByRole("button", { name: "Copy", exact: true });
   await assertDisabled(copyCodeBtn, false);

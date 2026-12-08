@@ -578,9 +578,19 @@ export function HostedProjects({ client, userId }: Props) {
                   <p className="field-label">Instruction for your coding agent</p>
                   <p className="faint">
                     Give this to the agent in the Git checkout you want to connect. Supported shell:
-                    POSIX sh/bash/zsh. It saves a project grant and installs project-only local
-                    capture setup. It does not start a receiver, upload evidence, or provide offline
-                    delivery in this preview.
+                    POSIX sh/bash/zsh. It saves a project grant and installs project-only capture
+                    with durable local delivery for supported Claude hook events (admitted locally;
+                    existing history is not imported). After setup, run{" "}
+                    <code>
+                      npx --yes {PACKAGE_URL ? PACKAGE_URL : "<package-url>"} project flush .
+                    </code>{" "}
+                    for a manual delivery attempt, or run{" "}
+                    <code>
+                      npx --yes {PACKAGE_URL ? PACKAGE_URL : "<package-url>"} project watch .
+                    </code>{" "}
+                    in the foreground in that checkout for idle retries (do not run watch as part of
+                    the sequential setup). It does not publish source bytes or project context
+                    automatically.
                   </p>
                   <pre className="class-command class-command-block">
                     <code>{instruction}</code>

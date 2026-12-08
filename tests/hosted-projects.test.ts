@@ -54,8 +54,9 @@ test("instruction is self-contained, quoted, and never interpolates project name
   assert.match(cmd, /^cd <your-git-checkout>\n/);
   assert.match(cmd, /npx --yes 'https:\/\/example\.test\/quoli-0\.0\.0-test\.tgz' project link/);
   assert.match(cmd, new RegExp(`project link '${projectId}' '${code}' --accept-project-storage`));
-  assert.match(cmd, /project setup \./);
+  assert.match(cmd, /project setup \. --delivery/);
   assert.match(cmd, /project doctor \./);
+  assert.doesNotMatch(cmd, /project watch/);
   assert.doesNotMatch(cmd, /QUOLI_PROJECT_SERVICE_URL/);
   assert.doesNotMatch(cmd, /Evil Name/);
 
