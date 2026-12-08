@@ -414,37 +414,38 @@ export class ProjectContextOutbox {
     };
   }
 
-  publishedReceiptFor(
-    seq: number,
-    manifestHash: string,
-    recordedAt: string,
-  ): { revisionId: string; revisionDigest: string; sequence: number } | null {
-    const row = this.db
+  publishedReceiptFor(seq: number, manifestHash: string, recordedAt: string): { revisionId: string; revisionDigest: string; sequence: number } | null {
+    const found = this.publishedReceiptForCapture(manifestHash, recordedAt);
+    if (!found || found.sequence !== seq) return null;
+    return found;
+  }
+
+  publishedReceiptForCapture(manifestHash: string, recordedAt: string): { revisionId: string; revisionDigest: string; sequence: number } | null {
+    const rows = this.db
       .prepare(
-        "SELECT revision_id,revision_digest,sequence,manifest_hash,recorded_at FROM published_receipts WHERE project_id=? AND source_id=? AND binding_key=? AND sequence=?",
+        "SELECT revision_id,revision_digest,sequence,manifest_hash,recorded_at FROM published_receipts WHERE project_id=? AND source_id=? AND binding_key=? AND manifest_hash=? AND recorded_at=? ORDER BY sequence ASC",
       )
-      .get(this.link.projectId, this.link.sourceId, this.key, seq) as
-      | {
-          revision_id: string;
-          revision_digest: string;
-          sequence: number;
-          manifest_hash: string;
-          recorded_at: string;
-        }
-      | undefined;
-    if (!row) return null;
-    if (row.manifest_hash !== manifestHash || row.recorded_at !== recordedAt) return null;
+      .all(this.link.projectId, this.link.sourceId, this.key, manifestHash, recordedAt) as Array<{ revision_id: string; revision_digest: string; sequence: number; manifest_hash: string; recorded_at: string }>;
+    if (rows.length === 0) return null;
+    if (rows.length !== 1) return null; // conflicting/ambiguous
+    const row = rows[0];
     if (typeof row.revision_id !== "string" || !UUID.test(row.revision_id)) return null;
-    if (
-      typeof row.revision_digest !== "string" ||
-      !/^sha256:[0-9a-f]{64}$/.test(row.revision_digest)
-    )
-      return null;
-    return {
-      revisionId: row.revision_id,
-      revisionDigest: row.revision_digest,
-      sequence: Number(row.sequence),
-    };
+    if (typeof row.revision_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(row.revision_digest)) return null;
+    if (!Number.isInteger(Number(row.sequence)) || Number(row.sequence) < 1) return null;
+    return { revisionId: row.revision_id, revisionDigest: row.revision_digest, sequence: Number(row.sequence) };
+  }
+
+  pendingForCapture(manifestHash: string, recordedAt: string): { sequence: number; recorded_at: string; manifest: string } | null {
+    const rows = this.db
+      .prepare(
+        "SELECT sequence,recorded_at,manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence ASC",
+      )
+      .all(this.link.projectId, this.link.sourceId, this.key) as Array<{ sequence: number; recorded_at: string; manifest: string }>;
+    const matches = rows.filter((r) => String(r.recorded_at) === recordedAt && createHash("sha256").update(String(r.manifest), "utf8").digest("hex") === manifestHash);
+    if (matches.length === 0) return null;
+    if (matches.length !== 1) return null;
+    const row = matches[0];
+    return { sequence: Number(row.sequence), recorded_at: String(row.recorded_at), manifest: String(row.manifest) };
   }
 
   pendingForCurrentBinding(): { sequence: number; recorded_at: string; manifest: string } | null {
@@ -1158,160 +1159,69 @@ export async function publishProjectContextFiles(
     // If batch has no revision yet, recover durable receipt or flush manifest (never renumber).
     if (!batch) err("Project file delivery is unavailable");
     if (!batch.revisionId || !batch.revisionDigest) {
-      if (!batch) err("Project file delivery is unavailable");
       let b: NonNullable<typeof batch> = batch;
       const manifest = JSON.parse(b.manifestJson) as ProjectContextManifest;
-      let receipt: { revisionId: string; revisionDigest: string; sequence: number } | null =
-        b.sequence > 0
-          ? manifestOutbox.publishedReceiptFor(b.sequence, b.manifestHash, b.recordedAt)
-          : null;
+      let receipt = manifestOutbox.publishedReceiptForCapture(b.manifestHash, b.recordedAt);
+      if (receipt && b.sequence > 0 && receipt.sequence !== b.sequence) {
+        const st = fileOutbox.status();
+        return { published: false, pending: true, blocked: true, incomplete: true, status: "blocked", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
+      }
       if (!receipt) {
         const pendingRow = manifestOutbox.db
-          .prepare(
-            "SELECT sequence,recorded_at,manifest,binding_key FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence DESC LIMIT 1",
-          )
-          .get(link.projectId, link.sourceId) as
-          | { sequence: number; recorded_at: string; manifest: string; binding_key: string }
-          | undefined;
+          .prepare("SELECT sequence,recorded_at,manifest,binding_key FROM pending WHERE project_id=? AND source_id=? AND binding_key=? ORDER BY sequence DESC LIMIT 1")
+          .get(link.projectId, link.sourceId) as { sequence: number; recorded_at: string; manifest: string; binding_key: string } | undefined;
         if (pendingRow) {
-          const pendingHash = createHash("sha256")
-            .update(String(pendingRow.manifest), "utf8")
-            .digest("hex");
+          const pendingHash = createHash("sha256").update(String(pendingRow.manifest), "utf8").digest("hex");
           const seqMatch = b.sequence === 0 || Number(pendingRow.sequence) === b.sequence;
-          if (
-            !seqMatch ||
-            pendingRow.recorded_at !== b.recordedAt ||
-            pendingHash !== b.manifestHash
-          ) {
+          if (!seqMatch || pendingRow.recorded_at !== b.recordedAt || pendingHash !== b.manifestHash) {
             const st = fileOutbox.status();
-            return {
-              published: false,
-              pending: true,
-              blocked: st.blocked,
-              incomplete: true,
-              status: "mismatch",
-              paths,
-              deliveredPaths: b.files.filter((f) => f.delivered).map((f) => f.path),
-              pendingPaths: b.files.filter((f) => !f.delivered).map((f) => f.path),
-              sequence: b.sequence,
-              revisionId: null,
-              revisionDigest: null,
-            };
+            return { published: false, pending: true, blocked: st.blocked, incomplete: true, status: "mismatch", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
           }
           if (b.sequence === 0) {
-            fileOutbox.stageBatch({
-              captureId: b.captureId,
-              manifestJson: b.manifestJson,
-              manifestHash: b.manifestHash,
-              recordedAt: b.recordedAt,
-              sequence: Number(pendingRow.sequence),
-              files: b.files.map((f) => ({ path: f.path, contentText: f.contentText })),
-            });
+            fileOutbox.stageBatch({ captureId: b.captureId, manifestJson: b.manifestJson, manifestHash: b.manifestHash, recordedAt: b.recordedAt, sequence: Number(pendingRow.sequence), files: b.files.map((f)=>({path:f.path, contentText:f.contentText})) });
             b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
             if (!b) err("Project file delivery is unavailable");
           }
         } else {
+          // No pending row. For seq>0 this means sent/unknown or conflicting state; do not renumber.
+          if (b.sequence > 0) {
+            const st = fileOutbox.status();
+            return { published: false, pending: true, blocked: true, incomplete: true, status: "blocked", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
+          }
           try {
             const staged = manifestOutbox.stageCaptured(manifest, b.recordedAt);
-            const stagedPending = manifestOutbox.db
-              .prepare(
-                "SELECT manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND sequence=?",
-              )
-              .get(link.projectId, link.sourceId, manifestOutbox.key, staged.sequence) as
-              | { manifest: string }
-              | undefined;
-            const stagedHash = stagedPending
-              ? createHash("sha256").update(String(stagedPending.manifest), "utf8").digest("hex")
-              : null;
-            if (
-              (b.sequence !== 0 && staged.sequence !== b.sequence) ||
-              stagedHash !== b.manifestHash
-            ) {
+            const stagedPending = manifestOutbox.db.prepare("SELECT manifest FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND sequence=?").get(link.projectId, link.sourceId, manifestOutbox.key, staged.sequence) as { manifest: string } | undefined;
+            const stagedHash = stagedPending ? createHash("sha256").update(String(stagedPending.manifest), "utf8").digest("hex") : null;
+            if (stagedHash !== b.manifestHash) {
               const st = fileOutbox.status();
-              return {
-                published: false,
-                pending: true,
-                blocked: true,
-                incomplete: true,
-                status: st.blocked ? "blocked" : "mismatch",
-                paths,
-                deliveredPaths: b.files.filter((f) => f.delivered).map((f) => f.path),
-                pendingPaths: b.files.filter((f) => !f.delivered).map((f) => f.path),
-                sequence: b.sequence,
-                revisionId: null,
-                revisionDigest: null,
-              };
+              return { published: false, pending: true, blocked: true, incomplete: true, status: st.blocked ? "blocked" : "mismatch", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
             }
-            if (b.sequence === 0) {
-              fileOutbox.stageBatch({
-                captureId: b.captureId,
-                manifestJson: b.manifestJson,
-                manifestHash: b.manifestHash,
-                recordedAt: b.recordedAt,
-                sequence: staged.sequence,
-                files: b.files.map((f) => ({ path: f.path, contentText: f.contentText })),
-              });
-              b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
-              if (!b) err("Project file delivery is unavailable");
-            }
+            fileOutbox.stageBatch({ captureId: b.captureId, manifestJson: b.manifestJson, manifestHash: b.manifestHash, recordedAt: b.recordedAt, sequence: staged.sequence, files: b.files.map((f)=>({path:f.path, contentText:f.contentText})) });
+            b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
+            if (!b) err("Project file delivery is unavailable");
           } catch (e) {
             const msg = e instanceof Error ? e.message : "";
             const st = fileOutbox.status();
-            return {
-              published: false,
-              pending: true,
-              blocked: st.blocked || msg.includes("blocked"),
-              incomplete: true,
-              status: st.blocked || msg.includes("blocked") ? "blocked" : "pending",
-              paths,
-              deliveredPaths: b.files.filter((f) => f.delivered).map((f) => f.path),
-              pendingPaths: b.files.filter((f) => !f.delivered).map((f) => f.path),
-              sequence: b.sequence,
-              revisionId: null,
-              revisionDigest: null,
-            };
+            return { published: false, pending: true, blocked: st.blocked || msg.includes("blocked"), incomplete: true, status: st.blocked || msg.includes("blocked") ? "blocked" : "pending", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
           }
         }
         const now = options.now ?? Date.now;
         const flushed = await manifestOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
-        receipt =
-          flushed.publishedReceipt ??
-          manifestOutbox.publishedReceiptFor(b.sequence, b.manifestHash, b.recordedAt) ??
-          null;
+        receipt = manifestOutbox.publishedReceiptForCapture(b.manifestHash, b.recordedAt);
         if (!receipt) {
           const st = manifestOutbox.status();
           const fst = fileOutbox.status();
           const blocked = st.blocked || fst.blocked;
-          return {
-            published: false,
-            pending: !blocked,
-            blocked,
-            incomplete: true,
-            status: blocked ? "blocked" : "pending",
-            paths,
-            deliveredPaths: b.files.filter((f) => f.delivered).map((f) => f.path),
-            pendingPaths: b.files.filter((f) => !f.delivered).map((f) => f.path),
-            sequence: b.sequence,
-            revisionId: null,
-            revisionDigest: null,
-          };
+          return { published: false, pending: !blocked, blocked, incomplete: true, status: blocked ? "blocked" : "pending", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
         }
       }
-      // Bind exact ACK to immutable queued capture/sequence. Do not require server digest to equal local compact JSON hash.
-      if (receipt.sequence !== b.sequence) {
-        return {
-          published: false,
-          pending: true,
-          blocked: true,
-          incomplete: true,
-          status: "blocked",
-          paths,
-          deliveredPaths: b.files.filter((f) => f.delivered).map((f) => f.path),
-          pendingPaths: b.files.filter((f) => !f.delivered).map((f) => f.path),
-          sequence: b.sequence,
-          revisionId: null,
-          revisionDigest: null,
-        };
+      if (receipt.sequence !== b.sequence && b.sequence > 0) {
+        return { published: false, pending: true, blocked: true, incomplete: true, status: "blocked", paths, deliveredPaths: b.files.filter(f=>f.delivered).map(f=>f.path), pendingPaths: b.files.filter(f=>!f.delivered).map(f=>f.path), sequence: b.sequence, revisionId: null, revisionDigest: null };
+      }
+      if (b.sequence === 0) {
+        fileOutbox.stageBatch({ captureId: b.captureId, manifestJson: b.manifestJson, manifestHash: b.manifestHash, recordedAt: b.recordedAt, sequence: receipt.sequence, files: b.files.map((f)=>({path:f.path, contentText:f.contentText})) });
+        b = fileOutbox.currentBatchState() as NonNullable<typeof b>;
+        if (!b) err("Project file delivery is unavailable");
       }
       fileOutbox.bindBatchRevision(b.captureId, receipt.revisionId, receipt.revisionDigest);
       batch = fileOutbox.currentBatchState();

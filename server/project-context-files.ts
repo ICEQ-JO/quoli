@@ -356,6 +356,8 @@ export class ProjectContextFileOutbox {
         PRIMARY KEY(project_id, source_id, path)
       );
     `);
+    try { this.db.exec("ALTER TABLE batch ADD COLUMN file_count INTEGER"); } catch {}
+    try { this.db.exec("ALTER TABLE batch ADD COLUMN paths_hash TEXT"); } catch {}
     this.migrateLegacyPending();
   }
 
@@ -834,6 +836,10 @@ export class ProjectContextFileOutbox {
             });
           if (sameFiles) {
             if (existing.sequence !== req.sequence && existing.revision_id === null) {
+              if (existing.sequence !== 0 && req.sequence !== 0) {
+                this.db.exec("COMMIT");
+                err("A different file delivery is already pending");
+              }
               this.db
                 .prepare(
                   "UPDATE batch SET sequence=? WHERE project_id=? AND source_id=? AND binding_key=? AND capture_id=?",
