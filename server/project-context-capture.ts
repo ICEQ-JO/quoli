@@ -249,6 +249,7 @@ export interface CapturedContext {
   manifest: ProjectContextManifest;
   recordedAt: string;
   selectedFile?: { path: string; contentText: string };
+  selectedFiles?: Array<{ path: string; contentText: string }>;
 }
 
 function normalizeGitPath(s: string): { path: string; nestedRepo: boolean } {
@@ -359,14 +360,31 @@ function readBoundedRegularFile(
 
 export function captureProjectContext(
   rootInput: string,
-  opts: { afterProbe?: (path: string) => void; selectPath?: string } = {},
+  opts: { afterProbe?: (path: string) => void; selectPath?: string; selectPaths?: string[] } = {},
 ): CapturedContext {
   const root = canonicalRoot(rootInput);
   const selectPath = opts.selectPath;
-  if (selectPath !== undefined) {
-    if (!validPathShape(selectPath) || sensitiveName(selectPath) || redactionChanges(selectPath))
-      throw new Error("Selected file path is not eligible for publication");
+  const selectPaths = opts.selectPaths;
+  if (selectPath !== undefined && selectPaths !== undefined)
+    throw new Error("Selected file path is not eligible for publication");
+  const wantPaths: string[] = [];
+  if (selectPath !== undefined) wantPaths.push(selectPath);
+  if (selectPaths !== undefined) {
+    if (!Array.isArray(selectPaths) || selectPaths.length < 1 || selectPaths.length > 32)
+      throw new Error("Selected file list is not eligible for publication");
+    for (const p of selectPaths) {
+      if (typeof p !== "string" || !validPathShape(p) || sensitiveName(p) || redactionChanges(p))
+        throw new Error("Selected file path is not eligible for publication");
+      wantPaths.push(p);
+    }
   }
+  const seenWant = new Set<string>();
+  for (const p of wantPaths) {
+    if (seenWant.has(p)) throw new Error("Selected file list contains duplicate paths");
+    seenWant.add(p);
+  }
+  wantPaths.sort(cmpUtf8);
+  const wantSet = new Set(wantPaths);
   const observed = new Map<string, Stats>();
   observe(root, lstatSync(root), observed);
   const recordedAt = new Date().toISOString();
@@ -444,6 +462,8 @@ export function captureProjectContext(
   const nestedRepoDirs = new Set<string>(nestedRepoCandidates);
   let totalBytes = 0;
   let selectedFile: { path: string; contentText: string } | undefined;
+  const selectedFiles: Array<{ path: string; contentText: string }> = [];
+  let selectedBytes = 0;
 
   const addOmission = (path: string, reason: ProjectContextOmissionReason) => {
     if (!validPathShape(path) || redactionChanges(path))
@@ -604,10 +624,16 @@ export function captureProjectContext(
     if (totalBytes > PROJECT_CONTEXT_MAX_TOTAL_BYTES)
       fail("Checkout inventory exceeds the supported limit");
     addFile({ path, kind, blob_sha, size_bytes: content.length, text: true, old_path: oldPath });
-    if (selectPath !== undefined && path === selectPath) {
+    if (wantSet.has(path)) {
       const decoded = decodeUtf8Strict(content);
       if (decoded === null) fail("Selected file is not eligible for publication");
-      selectedFile = { path, contentText: redact(decoded) };
+      const redacted = redact(decoded);
+      selectedBytes += Buffer.byteLength(redacted, "utf8");
+      if (selectedBytes > 8 * 1024 * 1024)
+        fail("Selected file content exceeds the supported limit");
+      const item = { path, contentText: redacted };
+      selectedFiles.push(item);
+      if (selectPath !== undefined && path === selectPath) selectedFile = item;
     }
   }
 
@@ -693,7 +719,17 @@ export function captureProjectContext(
     if (!sameIdentity(st, current)) fail("Checkout changed during capture; retry the publish");
   }
 
-  if (selectPath !== undefined && !selectedFile)
-    fail("Selected file is not eligible for publication");
-  return { manifest, recordedAt, ...(selectedFile ? { selectedFile } : {}) };
+  if (wantPaths.length > 0) {
+    const got = new Set(selectedFiles.map((f) => f.path));
+    for (const p of wantPaths)
+      if (!got.has(p)) fail("Selected file is not eligible for publication");
+    selectedFiles.sort((a, b) => cmpUtf8(a.path, b.path));
+  }
+  if (selectPath !== undefined) selectedFile = selectedFiles.find((f) => f.path === selectPath);
+  return {
+    manifest,
+    recordedAt,
+    ...(selectedFile ? { selectedFile } : {}),
+    ...(wantPaths.length > 0 ? { selectedFiles } : {}),
+  };
 }

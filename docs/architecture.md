@@ -1,5 +1,24 @@
 # Architecture
 
+## Selected-file source snapshots (#207)
+
+`project context publish-files <repo> <path>...` publishes 1..32 explicitly selected
+text files as one revision, capped at 8 MiB redacted text. Immutable selected bytes,
+count/hash identity and manifest/time are durable before the manifest request.
+The shared metadata sequence is reserved once; exact ACK receipts are persisted
+atomically with pending removal. Restart recovers the same revision after manifest
+or file interruption. Corrupt rows and incompatible selections cannot replace work.
+Metadata/single-file commands wait for incompatible selected-file work to finish.
+
+Primary validation: Node24 full suite 487/487, typecheck, Biome and release
+packaging passed. Tests include actual process exits at manifest/file ACK boundaries,
+reservation recovery, dropped responses, real competing processes, source mutation,
+corruption, caps and redaction. The copied and downloaded immutable CLI published two
+synthetic files; actual managed Supabase reads and desktop/mobile Code verified
+both under one revision. No server API/schema or reader UI change was required.
+This remains an explicit bounded snapshot, not automatic whole-repository sync or
+graph/Git/Infrastructure parity. Runtime hooks/watch do not publish source snapshots.
+
 ## Hosted source publishing and Code reader (#196/#203)
 
 Explicit `project context publish-file <repo> <path>` captures one selected eligible
@@ -13,7 +32,8 @@ The hosted Code destination reads owner-scoped source inventories and published
 text. Project/source/revision/digest/path validation and stored SHA-256 verification
 precede display. Source text is inert; detailed provenance is available in native
 disclosures. Missing published text differs from empty inventory. Inventory entries
-do not imply every file has bytes for that revision; one command publishes one file.
+do not imply every file has bytes for that revision. The single-file command
+publishes one file; #207 adds explicit selected-file snapshots under one revision.
 
 The isolated managed preview passed copied-release publication and exact owner
 read-back using synthetic source, plus desktop/mobile Code/reload/hash checks and

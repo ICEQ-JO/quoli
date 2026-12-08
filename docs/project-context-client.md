@@ -1,19 +1,21 @@
-# Project context client (Slice A, #180)
+# Project context client (#180/#196/#207)
 
-Status: bounded inventory capture plus explicit metadata and selected-file publication (#180/#196). No automatic publication or uploader UI.
+Status: bounded inventory capture plus explicit metadata, single-file and selected-file snapshot publication. No automatic publication or uploader UI.
 
 ## Commands
 
 ```sh
 quoli project context publish <absolute-repo-path>
 quoli project context publish-file <absolute-repo-path> <repo-relative-path>
+quoli project context publish-files <absolute-repo-path> <path>...
 ```
 
 - Requires an existing exact full-project-v1 project binding for that checkout (`quoli project link ... --accept-project-storage`).
 - `publish` captures a bounded Git inventory manifest (metadata only) and durably stages it before HTTP delivery.
 - If a pending manifest capture already exists for the same binding, `publish` retries that pending request unchanged (no recapture/overwrite). A new capture is staged only when there is no pending capture.
 - `publish-file` explicitly publishes one selected repo-relative file's redacted source text for the current admitted manifest revision. It retries an existing queued file delivery unchanged before any new filesystem capture.
-- If a different file is already queued, `publish-file` reports a pending mismatch and does not capture or upload the newly requested file.
+- `publish-files <absolute-repo-path> <path>...` explicitly publishes 1..32 selected eligible repo-relative files as one captured manifest revision. It durably stages redacted bytes + manifest identity before manifest request, binds file uploads to the exact manifest ACK revision/digest, and resumes undelivered files without recapturing changed bytes.
+- If a different file/batch is already queued, the command reports a pending mismatch and does not capture or upload the newly requested set.
 - For a new file request, it settles any prior metadata pending first, then captures the current manifest and the selected eligible file's redacted text in the same safe capture pass. It stages/sends the manifest and requires an exact manifest ACK receipt for that staged sequence before staging/sending file bytes.
 - If the manifest ACK is lost before file staging, only metadata pending may remain (selected bytes are not durably queued). Retry settles the immutable metadata pending, then captures a new revision if needed (partial-coverage limitation).
 - Once file bytes are staged, retries use the immutable queued redacted text/identity regardless of source changes/deletion.
@@ -35,6 +37,7 @@ quoli project context publish-file <absolute-repo-path> <repo-relative-path>
 
 - 5000 combined entries (files + omissions).
 - 512 KiB max admitted file size, 512 MiB max declared total.
+- `publish-files`: 1..32 unique selected text paths, at most 8 MiB aggregate redacted selected bytes. Invalid selections fail before a new batch is sent.
 - 1 MiB conservative manifest JSON byte limit (includes jsonb spacing overhead budget; server remains authoritative).
 - Observable checkout changes during capture fail with a recoverable error.
 
@@ -46,10 +49,14 @@ quoli project context publish-file <absolute-repo-path> <repo-relative-path>
 - Delivery revalidates the full project binding before every transmission; changed authority blocks old backlog and is not reassigned to a replacement authority.
 - HTTPS only except explicit loopback; `redirect: "error"`; 10s timeout; strict JSON reply validation.
 - Server-returned JSONB digest/status is authoritative (`inventory_ready`).
+- Selected-file batches retain the captured manifest/time, redacted bytes and selected-set integrity identity before the first manifest request. Sequence reservation is shared with metadata publication; durable exact ACK receipts are stored atomically with manifest pending removal. Restart can recover an unbound capture from its pending row or receipt without allocating a new revision.
+- A batch retries its original bytes even if source files change or disappear. Different selections and incompatible metadata/single-file commands cannot replace its work. Corrupted selected rows/ordinals/count/hash/manifest block with no transmission. Completed file ACKs are tracked until every selected path is acknowledged.
+- Finish any existing metadata-only pending publication before starting a new batch. Metadata/single-file commands do not start another snapshot while an incompatible batch is pending. Retry the original batch command to resume it; hooks and `project watch` do not flush source snapshots.
+- Existing single-file journals migrate without discarding pending bytes. Malformed unreleased batch journals lacking selected-set integrity metadata are retained and blocked, not silently repaired or uploaded.
 
 ## Not delivered / limits
 
-- No automatic source-file upload, no bulk upload, no watcher/hook-driven publish, no hosted Code/Routes/Database/Infra lens behavior, no UI.
+- No automatic or whole-repository source upload, no watcher/hook-driven publication, no graph/Routes/Database/Infra behavior. The separate hosted Code reader can display admitted text.
 - `publish-file` uploads only the explicitly selected eligible file's redacted text after an exact manifest ACK for the same captured revision. Other files remain metadata-only.
 - If manifest publish is interrupted before file staging, metadata pending may exist without durably queued file bytes; retry settles metadata and recaptures as needed.
 - Local sequence state is monotonic and durable in the local outbox DB; an irrecoverably lost local sequence state requires a new source identity (the client does not claim all counter-reset cases are detectable).
