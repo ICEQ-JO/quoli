@@ -1,6 +1,6 @@
 # Project gateway check (Phase 1.5/3/5 + Phase 2/5 manifest publish, #160, #170, #182)
 
-Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, owner session-read/review-state RPCs, and packaged `project context publish` manifest metadata flow through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
+Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, owner session-read/review-state RPCs, packaged `project context publish` manifest metadata flow, and source-text file admission/read RPCs through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
 
 ## What it covers
 
@@ -15,6 +15,7 @@ Reproducible disposable-local check that exercises the packaged project connecti
   - `supabase/migrations/20261207120000_project_sessions.sql` (inside `psql --single-transaction`; the migration's first `LOCK TABLE public.project_events IN SHARE ROW EXCLUSIVE MODE` fails outside an explicit transaction by design)
   - `supabase/migrations/20261207130000_project_review_state.sql`
   - `supabase/migrations/20261207140000_project_context_manifest.sql`
+  - `supabase/migrations/20261208100000_project_context_file_blobs.sql`
 - through real gateway HTTP (PostgREST RPC): owner `project_create` + `project_setup_start` succeed; foreign owner and anon owner-RPC calls are denied;
 - runs the actual copied release `project link` CLI against the loopback gateway with an explicit `QUOLI_PROJECT_SERVICE_URL` and synthetic public `apikey`; replay of the one-use setup code is rejected by the gateway;
 - installs `project setup --delivery` with the actual copied CLI in an isolated synthetic Git checkout/HOME/QUOLI_HOME;
@@ -23,8 +24,9 @@ Reproducible disposable-local check that exercises the packaged project connecti
 - replays the identical batch through HTTP and verifies idempotent acknowledgement with no duplicate row;
 - runs packaged `project context publish <repo>` through the real gateway against a synthetic dirty/untracked checkout: `.env.local` and `id_rsa` are present locally but omitted by sensitive-name handling before manifest persistence/upload; first publish commits at the gateway but the proxy drops the downstream HTTP response, so the packaged CLI reports pending/failure; SQL shows one committed `inventory_ready` revision; the retained pending row keeps the same sequence/time/manifest; after the persisted backoff window a public packaged retry acknowledges the same sequence/digest and no second revision is created;
 - verifies owner HTTP `project_context_read_manifest` returns expected source/revision/inventory_ready status and server digest; denies foreign owner (500/P0002), anon read RPC (401/42501), and anon/authenticated direct `project_context_revisions` table reads (401/403 + 42501/PGRST301);
+- exercises real gateway source-text admission/read (`project_context_publish_file` / `project_context_read_file`): exact envelope/hash/revision/path provenance, synthetic secret redacted before stored/read response (canary never returned), literal backslash-000 and empty text round-trip, dropped-response commit then identical retry returns duplicate with one immutable row, conflicting content (including different received content that redacts to identical stored bytes) returns HTTP 409/PT409 with unchanged owner read, foreign/anon owner-read and anon/authenticated direct `project_context_file_blobs` table access denied with exact HTTP/SQLSTATE, invalid path/hash/digest rejected with no insert;
 - revokes the source as owner via gateway HTTP, verifies a new local admission is retained and direct ingest/flush fail with authorization block (no leaked credentials);
-- attempts packaged `project context publish` after revoke and asserts nonzero/auth failure with pending retained and no new context revision;
+- attempts packaged `project context publish` after revoke and asserts nonzero/auth failure with pending retained and no new context revision; verifies revoked source file publish is denied (403/28000) while retained owner file read still succeeds;
 - verifies owner HTTP reads after packaged admission/flush: `project_read_events`, `project_list_sessions`, and `project_read_session_events` return exact namespaced identity and recorded/received/stored-redacted evidence for the revoked source's session (revoked history stays readable);
 - denies foreign owner and anonymous callers for read/review RPCs and direct table access with asserted HTTP status + SQLSTATE (`project not found`/`P0002` for foreign owner, `401`/`42501` for anon RPCs, `401`/`42501` for anon direct table reads, `403`/`42501` for authenticated direct table reads);
 - exercises a real HTTP review-state roundtrip (`get` -> `finish` -> `get` -> stale `finish` -> `undo` -> `finish`) and asserts version/revision contracts, stale-state rejection (409/PT409), new accepted evidence invalidation, and idempotent replay not dirtying review;
@@ -86,6 +88,8 @@ Observed (nonsecret, this run):
 - Review roundtrip over real HTTP passed: get/finish/get; stale state finish rejected (409/PT409 `stale review state`); stale evidence finish rejected (409/PT409 `stale evidence revision`); stale undo rejected (409/PT409 `stale review state`); unchanged snapshot confirmed by HTTP get; undo/finish-again; new accepted evidence invalidated review; idempotent replay did not dirty reviewed state.
 - Final JSON report: `"ok": true` with asserted counts/IDs/terminal-pagination/review flags; cleanup verified (owned resources removed).
 
+#192 source-text gateway verification (2026-12-08, same local disposable harness, Node v24.16.0): after adding `project_context_file_blobs` migration + file publish/read/drop-retry/conflict/denial/revoked-read checks, `node --check` and `biome check` passed, full `node scripts/check-project-gateway.mjs` exited 0 with cleanup verified (`gateway-check: cleanup verified (owned resources removed)`). Deliberate `QUOLI_GWCHECK_FAIL_AFTER=start-postgres` exited 1 with `deliberate fail-after:start-postgres` and no `quoli.gwcheck.run` containers/networks remained. No managed Supabase Auth/deploy/real credentials were used.
+
 Pinned images:
 
 - Postgres: `postgres:15-alpine` (local Postgres 15)
@@ -114,7 +118,7 @@ The coordinator also reran the final harness after restoring native `fetch` and
 removing the extra transport workaround: the complete flow and cleanup passed.
 The demonstrated cause was the application conflict code, not fetch keep-alive.
 
-- **Synthetic JWT/auth schema, not full Supabase Auth.** The bootstrap creates only minimal `auth.users`/`auth.uid()` and local roles. It does not provide Supabase Auth API, sessions, refresh tokens, providers, RLS policies beyond what migrations define, Storage, Realtime, or managed Supabase behavior.
+- **Synthetic JWT/auth schema, not full Supabase Auth.** The bootstrap creates only minimal `auth.users`/`auth.uid()` and local roles plus a local HS256 JWT secret. It does not provide Supabase Auth API, sessions, refresh tokens, providers, RLS policies beyond what migrations define, Storage, Realtime, managed key rotation, or managed Supabase behavior. PostgREST is local/pinned (`postgrest/postgrest:v12.2.12`) behind a loopback Node proxy for `/rest/v1/*` path parity; this is not hosted Supabase gateway/Auth deployment proof.
 - **No hosted service/deploy.** Everything runs on disposable local containers and loopback HTTP.
 - **Real Claude/session UI/read API still unverified.** The hook payload and HTTP-ingested events are synthetic; no real Claude Code runtime, no real user session, and no project read UI is exercised.
 - **No production PostgREST/Supabase hardening proof.** TLS, external network policy, rate limits, managed secrets, backups, observability, and multi-tenant operations are out of scope.

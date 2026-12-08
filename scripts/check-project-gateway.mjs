@@ -27,6 +27,7 @@ const MIGRATIONS = [
   join(ROOT, "supabase/migrations/20261207120000_project_sessions.sql"),
   join(ROOT, "supabase/migrations/20261207130000_project_review_state.sql"),
   join(ROOT, "supabase/migrations/20261207140000_project_context_manifest.sql"),
+  join(ROOT, "supabase/migrations/20261208100000_project_context_file_blobs.sql"),
 ];
 const BOOTSTRAP = join(ROOT, "supabase/tests/fixtures/project_gateway_bootstrap.sql");
 const PGRST_IMAGE = "postgrest/postgrest:v12.2.12"; // pinned; v12 config/JWT docs cited in docs/project-gateway-check.md
@@ -726,6 +727,7 @@ async function main() {
     psqlFile(MIGRATIONS[3], { singleTransaction: true }); // project_sessions: LOCK requires explicit tx
     psqlFile(MIGRATIONS[4]); // project_review_state (idempotent session-read index)
     psqlFile(MIGRATIONS[5]); // project_context_manifest
+    psqlFile(MIGRATIONS[6]); // project_context_file_blobs (B1 source text)
 
     mark("start-postgrest");
     const dbUri = `postgres://authenticator:${pgPassword}@pg:5432/quoli_test`;
@@ -1377,6 +1379,541 @@ async function main() {
     );
     log("manifest read/table denials asserted (foreign/anon/authenticated direct)");
 
+    // --- source-text file admission (B1) over real gateway HTTP ---
+    mark("context-file-publish");
+    const sourceCredential = binding.credential;
+    const revisionId = revRowsAfterDrop[0].revision_id;
+    const revisionDigest = revRowsAfterDrop[0].revision_digest;
+    const fileCanary = `sk-${"s".repeat(24)}`; // synthetic canary; must be redacted before persistence/read
+    const admittedText = `const token = "${fileCanary}";\nexport const x = 1;\n`;
+    const admittedSha = createHash("sha256").update(admittedText).digest("hex");
+    const publishFile = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: revisionId,
+        p_revision_digest: revisionDigest,
+        p_path: "src.ts",
+        p_content_text: admittedText,
+        p_client_content_sha256: admittedSha,
+      },
+    });
+    const publishFileRaw = JSON.stringify(publishFile.json ?? publishFile.text);
+    assertNoSecrets(publishFileRaw, "context file publish response");
+    assert.equal(
+      publishFile.status,
+      200,
+      `file publish status ${publishFile.status}: ${safe(publishFileRaw).slice(0, 400)}`,
+    );
+    assert.equal(publishFile.json?.schema_version, 1);
+    assert.equal(publishFile.json?.project_id, projectId);
+    assert.equal(publishFile.json?.source_id, sourceId);
+    assert.equal(publishFile.json?.revision_id, revisionId);
+    assert.equal(publishFile.json?.path, "src.ts");
+    assert.equal(publishFile.json?.status, "admitted");
+    assert.equal(publishFile.json?.duplicate, false);
+    assert.equal(publishFile.json?.redaction_applied, true);
+    assert.equal(publishFile.json?.client_content_sha256, admittedSha);
+    assert.match(String(publishFile.json?.stored_sha256 || ""), /^[0-9a-f]{64}$/);
+    assert.notEqual(publishFile.json?.stored_sha256, admittedSha);
+
+    mark("context-file-owner-read");
+    const fileRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: revisionId,
+        p_path: "src.ts",
+      },
+    });
+    const fileReadRaw = JSON.stringify(fileRead.json ?? fileRead.text);
+    assertNoSecrets(fileReadRaw, "context file owner read");
+    assert.equal(
+      fileRead.status,
+      200,
+      `file read status ${fileRead.status}: ${safe(fileReadRaw).slice(0, 400)}`,
+    );
+    assert.equal(fileRead.json?.schema_version, 1);
+    assert.equal(fileRead.json?.project_id, projectId);
+    assert.equal(fileRead.json?.source_id, sourceId);
+    assert.equal(fileRead.json?.revision_id, revisionId);
+    assert.equal(fileRead.json?.revision_digest, revisionDigest);
+    assert.equal(fileRead.json?.path, "src.ts");
+    assert.equal(fileRead.json?.client_content_sha256, admittedSha);
+    assert.equal(fileRead.json?.stored_sha256, publishFile.json?.stored_sha256);
+    assert.equal(fileRead.json?.redaction_applied, true);
+    assert.equal(fileRead.json?.size_bytes, publishFile.json?.size_bytes);
+    assert.equal(typeof fileRead.json?.admitted_at, "string");
+    assert.equal(
+      fileRead.json?.content_text.includes(fileCanary),
+      false,
+      "redacted canary must not be returned",
+    );
+    assert.equal(
+      fileRead.json?.content_text.includes("[redacted]"),
+      true,
+      "redacted marker expected",
+    );
+    assert.equal(fileRead.json?.content_text.includes("export const x = 1;"), true);
+    log("file publish/read returned exact envelope and redacted stored text");
+
+    // Literal backslash-000 and empty text round-trip.
+    mark("context-file-literal-and-empty");
+    const literalText = "prefix \\\\000 suffix";
+    const literalSha = createHash("sha256").update(literalText).digest("hex");
+    const literalPub = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: revisionId,
+        p_revision_digest: revisionDigest,
+        p_path: "note.txt",
+        p_content_text: literalText,
+        p_client_content_sha256: literalSha,
+      },
+    });
+    assertNoSecrets(JSON.stringify(literalPub.json ?? literalPub.text), "literal publish");
+    assert.equal(literalPub.status, 200, `literal publish status ${literalPub.status}`);
+    assert.equal(literalPub.json?.duplicate, false);
+    const literalRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: revisionId,
+        p_path: "note.txt",
+      },
+    });
+    assertNoSecrets(JSON.stringify(literalRead.json ?? literalRead.text), "literal read");
+    assert.equal(literalRead.status, 200);
+    assert.equal(literalRead.json?.content_text, literalText);
+
+    const emptySha = createHash("sha256").update("").digest("hex");
+    const emptyManifest = {
+      schema_version: 1,
+      policy_version: "project-context-manifest-v1",
+      root_kind: "git-checkout",
+      head_commit: null,
+      worktree_state: "unknown",
+      files: [
+        {
+          path: "empty.txt",
+          kind: "tracked",
+          blob_sha: null,
+          size_bytes: 0,
+          text: true,
+          old_path: null,
+        },
+      ],
+      omissions: [],
+    };
+    // Publish a manifest revision that admits empty.txt (use HTTP RPC directly, synthetic).
+    const emptyManifestPub = await httpJson(`${base}/rpc/project_context_publish_manifest`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_manifest: emptyManifest,
+        p_client_sequence: 2,
+        p_client_recorded_at: "2026-12-07T00:00:10Z",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(emptyManifestPub.json ?? emptyManifestPub.text),
+      "empty manifest publish",
+    );
+    assert.equal(
+      emptyManifestPub.status,
+      200,
+      `empty manifest publish status ${emptyManifestPub.status}`,
+    );
+    const emptyRevId = emptyManifestPub.json?.revision_id;
+    const emptyRevDigest = emptyManifestPub.json?.revision_digest;
+    const emptyPub = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: emptyRevId,
+        p_revision_digest: emptyRevDigest,
+        p_path: "empty.txt",
+        p_content_text: "",
+        p_client_content_sha256: emptySha,
+      },
+    });
+    assertNoSecrets(JSON.stringify(emptyPub.json ?? emptyPub.text), "empty file publish");
+    assert.equal(emptyPub.status, 200);
+    assert.equal(emptyPub.json?.size_bytes, 0);
+    const emptyRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: emptyRevId,
+        p_path: "empty.txt",
+      },
+    });
+    assertNoSecrets(JSON.stringify(emptyRead.json ?? emptyRead.text), "empty read");
+    assert.equal(emptyRead.status, 200);
+    assert.equal(emptyRead.json?.content_text, "");
+    log("literal backslash-000 and empty text round-tripped");
+
+    // Dropped response after committed publish then identical retry duplicate + one row.
+    mark("context-file-drop-retry");
+    const droppedPath = "dropped.txt";
+    const droppedManifest2 = {
+      schema_version: 1,
+      policy_version: "project-context-manifest-v1",
+      root_kind: "git-checkout",
+      head_commit: null,
+      worktree_state: "unknown",
+      files: [
+        {
+          path: droppedPath,
+          kind: "tracked",
+          blob_sha: null,
+          size_bytes: 5,
+          text: true,
+          old_path: null,
+        },
+      ],
+      omissions: [],
+    };
+    const droppedManifestPub = await httpJson(`${base}/rpc/project_context_publish_manifest`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_manifest: droppedManifest2,
+        p_client_sequence: 3,
+        p_client_recorded_at: "2026-12-07T00:00:11Z",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(droppedManifestPub.json ?? droppedManifestPub.text),
+      "dropped manifest publish",
+    );
+    assert.equal(droppedManifestPub.status, 200);
+    const dropRevId = droppedManifestPub.json?.revision_id;
+    const dropRevDigest = droppedManifestPub.json?.revision_digest;
+    const droppedText = "hello";
+    const droppedSha = createHash("sha256").update(droppedText).digest("hex");
+    let droppedFileCount = 0;
+    proxyControl.shouldDropResponse = ({ path }) => {
+      if (path === "/rpc/project_context_publish_file" && droppedFileCount === 0) {
+        droppedFileCount += 1;
+        return true;
+      }
+      return false;
+    };
+    let dropErr = null;
+    try {
+      await httpJson(`${base}/rpc/project_context_publish_file`, {
+        method: "POST",
+        headers: anonHeaders(),
+        timeout: 5_000,
+        body: {
+          p_project_id: projectId,
+          p_source_id: sourceId,
+          p_credential: sourceCredential,
+          p_revision_id: dropRevId,
+          p_revision_digest: dropRevDigest,
+          p_path: droppedPath,
+          p_content_text: droppedText,
+          p_client_content_sha256: droppedSha,
+        },
+      });
+    } catch (e) {
+      dropErr = e;
+    }
+    proxyControl.shouldDropResponse = null;
+    assert.ok(dropErr, "dropped file publish should fail at client transport");
+
+    const rowCountAfterDrop = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}' and revision_id='${dropRevId}' and path='${droppedPath}';`,
+      ),
+    );
+    assert.equal(rowCountAfterDrop, 1, "dropped response should still commit one file row");
+
+    const retryFile = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: dropRevId,
+        p_revision_digest: dropRevDigest,
+        p_path: droppedPath,
+        p_content_text: droppedText,
+        p_client_content_sha256: droppedSha,
+      },
+    });
+    assertNoSecrets(JSON.stringify(retryFile.json ?? retryFile.text), "file retry response");
+    assert.equal(retryFile.status, 200);
+    assert.equal(retryFile.json?.duplicate, true);
+    assert.equal(
+      retryFile.json?.stored_sha256,
+      createHash("sha256").update(droppedText).digest("hex"),
+    );
+    const rowCountAfterRetry = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}' and revision_id='${dropRevId}' and path='${droppedPath}';`,
+      ),
+    );
+    assert.equal(rowCountAfterRetry, 1, "retry must not create second row");
+    log("dropped file publish committed once; retry returned duplicate with one row");
+
+    // Conflict: different received content including same redacted bytes -> PT409, unchanged read.
+    mark("context-file-conflict");
+    const conflictA = `token=sk-${"a".repeat(20)}`;
+    const conflictB = `token=sk-${"b".repeat(20)}`;
+    const conflictShaA = createHash("sha256").update(conflictA).digest("hex");
+    const conflictShaB = createHash("sha256").update(conflictB).digest("hex");
+    const conflictManifest = {
+      schema_version: 1,
+      policy_version: "project-context-manifest-v1",
+      root_kind: "git-checkout",
+      head_commit: null,
+      worktree_state: "unknown",
+      files: [
+        {
+          path: "secret.ts",
+          kind: "tracked",
+          blob_sha: null,
+          size_bytes: 10,
+          text: true,
+          old_path: null,
+        },
+      ],
+      omissions: [],
+    };
+    const conflictManifestPub = await httpJson(`${base}/rpc/project_context_publish_manifest`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_manifest: conflictManifest,
+        p_client_sequence: 4,
+        p_client_recorded_at: "2026-12-07T00:00:12Z",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(conflictManifestPub.json ?? conflictManifestPub.text),
+      "conflict manifest publish",
+    );
+    assert.equal(conflictManifestPub.status, 200);
+    const confRevId = conflictManifestPub.json?.revision_id;
+    const confRevDigest = conflictManifestPub.json?.revision_digest;
+    const conflictPubA = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: confRevId,
+        p_revision_digest: confRevDigest,
+        p_path: "secret.ts",
+        p_content_text: conflictA,
+        p_client_content_sha256: conflictShaA,
+      },
+    });
+    assertNoSecrets(JSON.stringify(conflictPubA.json ?? conflictPubA.text), "conflict publish A");
+    assert.equal(conflictPubA.status, 200);
+    const readBeforeConflict = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: confRevId,
+        p_path: "secret.ts",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(readBeforeConflict.json ?? readBeforeConflict.text),
+      "read before conflict",
+    );
+    assert.equal(readBeforeConflict.status, 200);
+    assert.equal(
+      readBeforeConflict.json?.content_text,
+      "token=[redacted]",
+      "conflict fixture should redact to stable text",
+    );
+    const conflictPubB = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: confRevId,
+        p_revision_digest: confRevDigest,
+        p_path: "secret.ts",
+        p_content_text: conflictB,
+        p_client_content_sha256: conflictShaB,
+      },
+    });
+    assertNoSecrets(JSON.stringify(conflictPubB.json ?? conflictPubB.text), "conflict publish B");
+    assert.equal(conflictPubB.status, 409, `conflict status ${conflictPubB.status}`);
+    assert.equal(conflictPubB.json?.code, "PT409");
+    const readAfterConflict = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: confRevId,
+        p_path: "secret.ts",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(readAfterConflict.json ?? readAfterConflict.text),
+      "read after conflict",
+    );
+    assert.equal(readAfterConflict.status, 200);
+    assert.deepEqual(
+      readAfterConflict.json,
+      readBeforeConflict.json,
+      "conflict must not change stored read",
+    );
+    log("conflicting file publish rejected (409/PT409) and stored read unchanged");
+
+    // Denials: foreign/anon read and direct table access.
+    mark("context-file-denials");
+    const foreignFileRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerB)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: revisionId,
+        p_path: "src.ts",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(foreignFileRead.json ?? foreignFileRead.text),
+      "foreign file read",
+    );
+    assert.equal(foreignFileRead.status, 500);
+    assert.equal(foreignFileRead.json?.code, "P0002");
+    const anonFileRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: revisionId,
+        p_path: "src.ts",
+      },
+    });
+    assertNoSecrets(JSON.stringify(anonFileRead.json ?? anonFileRead.text), "anon file read");
+    assert.equal(anonFileRead.status, 401);
+    assert.equal(anonFileRead.json?.code, "42501");
+    const fileTableAnon = await httpJson(`${base}/project_context_file_blobs?select=path&limit=1`, {
+      headers: anonHeaders(),
+    });
+    assertNoSecrets(JSON.stringify(fileTableAnon.json ?? fileTableAnon.text), "anon file table");
+    assert.equal(fileTableAnon.status, 401);
+    assert.equal(String(fileTableAnon.json?.code || ""), "42501");
+    const fileTableAuth = await httpJson(`${base}/project_context_file_blobs?select=path&limit=1`, {
+      headers: authHeaders(ownerToken(ownerA)),
+    });
+    assertNoSecrets(JSON.stringify(fileTableAuth.json ?? fileTableAuth.text), "auth file table");
+    assert.equal(fileTableAuth.status, 403);
+    assert.equal(String(fileTableAuth.json?.code || ""), "42501");
+    log("file read/table denials asserted (foreign/anon/authenticated direct)");
+
+    // Invalid path/hash/digest rejection with no insert.
+    mark("context-file-invalid");
+    const rowsBeforeInvalid = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}';`,
+      ),
+    );
+    const badPath = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: revisionId,
+        p_revision_digest: revisionDigest,
+        p_path: "../bad.ts",
+        p_content_text: "x",
+        p_client_content_sha256: createHash("sha256").update("x").digest("hex"),
+      },
+    });
+    assertNoSecrets(JSON.stringify(badPath.json ?? badPath.text), "bad path publish");
+    assert.equal(badPath.status, 400);
+    assert.equal(badPath.json?.code, "22023");
+    const badHash = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: revisionId,
+        p_revision_digest: revisionDigest,
+        p_path: "src.ts",
+        p_content_text: "x",
+        p_client_content_sha256: "0".repeat(64),
+      },
+    });
+    assertNoSecrets(JSON.stringify(badHash.json ?? badHash.text), "bad hash publish");
+    assert.equal(badHash.status, 400);
+    assert.equal(badHash.json?.code, "22023");
+    const badDigest = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: revisionId,
+        p_revision_digest: `sha256:${"0".repeat(64)}`,
+        p_path: "src.ts",
+        p_content_text: "x",
+        p_client_content_sha256: createHash("sha256").update("x").digest("hex"),
+      },
+    });
+    assertNoSecrets(JSON.stringify(badDigest.json ?? badDigest.text), "bad digest publish");
+    assert.equal(badDigest.status, 409);
+    assert.equal(badDigest.json?.code, "PT409");
+    const rowsAfterInvalid = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}';`,
+      ),
+    );
+    assert.equal(
+      rowsAfterInvalid,
+      rowsBeforeInvalid,
+      "invalid publish attempts must not insert rows",
+    );
+    log("invalid file publish requests rejected with no inserts");
+
     mark("revoke-source");
     const revokeRes = await httpJson(`${base}/rpc/project_source_revoke`, {
       method: "POST",
@@ -1496,6 +2033,11 @@ async function main() {
 
     // revoked source must also block packaged context publish (no new revision, pending retained)
     mark("context-publish-after-revoke");
+    const revCountBeforeRevokePublish = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_revisions where project_id='${projectId}' and source_id='${sourceId}';`,
+      ),
+    );
     writeFileSync(join(root, "note.txt"), "untracked changed after revoke\n");
     const publishRevoked = await runAsync(
       process.execPath,
@@ -1533,11 +2075,65 @@ async function main() {
     );
     assert.equal(
       revRowsAfterRevoke.length,
-      1,
+      revCountBeforeRevokePublish,
       "revoked context publish must not create a new revision",
     );
-    assert.equal(Number(revRowsAfterRevoke[0].client_sequence), 1);
     log("context publish after revoke blocked, pending retained, no new revision");
+
+    // Revoked source cannot publish file; owner can still read retained admitted file.
+    mark("context-file-after-revoke");
+    const revokedFilePub = await httpJson(`${base}/rpc/project_context_publish_file`, {
+      method: "POST",
+      headers: anonHeaders(),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_credential: sourceCredential,
+        p_revision_id: revisionId,
+        p_revision_digest: revisionDigest,
+        p_path: "src.ts",
+        p_content_text: "after revoke",
+        p_client_content_sha256: createHash("sha256").update("after revoke").digest("hex"),
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(revokedFilePub.json ?? revokedFilePub.text),
+      "revoked file publish",
+    );
+    assert.equal(
+      revokedFilePub.status,
+      403,
+      `revoked file publish status ${revokedFilePub.status}`,
+    );
+    assert.equal(revokedFilePub.json?.code, "28000");
+    const retainedRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: revisionId,
+        p_path: "src.ts",
+      },
+    });
+    assertNoSecrets(
+      JSON.stringify(retainedRead.json ?? retainedRead.text),
+      "retained file read after revoke",
+    );
+    assert.equal(retainedRead.status, 200);
+    assert.equal(retainedRead.json?.content_text.includes("[redacted]"), true);
+    assert.equal(retainedRead.json?.content_text.includes(fileCanary), false);
+    const rowsAfterRevokedPub = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}';`,
+      ),
+    );
+    assert.equal(
+      rowsAfterRevokedPub,
+      rowsAfterInvalid,
+      "revoked file publish must not insert rows",
+    );
+    log("revoked file publish denied; retained owner read still works");
 
     // --- owner reads remain available after source revocation (synthetic evidence) ---
     mark("owner-read-revoked-history");
