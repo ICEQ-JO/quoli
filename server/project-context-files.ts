@@ -92,9 +92,6 @@ function validPendingRow(row: PendingRow, link: ProjectLink, key: string): boole
   )
     return false;
   const bytes = Buffer.byteLength(row.content_text, "utf8");
-  if (bytes <= 0 && row.content_text !== "") {
-    return false;
-  }
   if (bytes > PROJECT_CONTEXT_MAX_FILE_BYTES) return false;
   if (typeof row.bytes !== "number" || !Number.isInteger(row.bytes) || row.bytes !== bytes)
     return false;
@@ -317,7 +314,7 @@ export class ProjectContextFileOutbox {
       link.root === this.root &&
       link.projectId === this.link.projectId &&
       link.sourceId === this.link.sourceId;
-    const pending = sameBinding ? this.currentPending() : null;
+    const ownPending = this.currentPending();
     const foreignPending = this.anyPending();
     const foreign =
       !!foreignPending &&
@@ -327,9 +324,9 @@ export class ProjectContextFileOutbox {
     const state = sameBinding
       ? (this.db
           .prepare(
-            "SELECT blocked,error,retry_at,last_delivered_digest,last_delivered_path,last_delivered_at FROM delivery WHERE project_id=? AND source_id=?",
+            "SELECT blocked,error,retry_at,last_delivered_digest,last_delivered_path,last_delivered_at FROM delivery WHERE project_id=? AND source_id=? AND binding_key=?",
           )
-          .get(this.link.projectId, this.link.sourceId) as
+          .get(this.link.projectId, this.link.sourceId, this.key) as
           | {
               blocked: number;
               error: string | null;
@@ -344,11 +341,11 @@ export class ProjectContextFileOutbox {
       connected: sameBinding,
       projectId: this.link.projectId,
       sourceId: this.link.sourceId,
-      pending: !!pending || !!foreignPending,
-      pendingRevisionId: pending?.revision_id ?? null,
-      pendingPath: pending?.path ?? null,
-      pendingBytes: pending?.bytes ?? null,
-      blocked: !sameBinding || !!state?.blocked || !!foreignPending,
+      pending: !!ownPending || foreign,
+      pendingRevisionId: ownPending?.revision_id ?? null,
+      pendingPath: ownPending?.path ?? null,
+      pendingBytes: ownPending?.bytes ?? null,
+      blocked: !sameBinding || !!state?.blocked || foreign,
       lastError: sameBinding ? (state?.error ?? null) : null,
       retryAt: sameBinding ? Number(state?.retry_at ?? 0) : 0,
       lastDeliveredDigest: sameBinding ? (state?.last_delivered_digest ?? null) : null,
@@ -501,80 +498,85 @@ export class ProjectContextFileOutbox {
         failure = "network";
       }
       if (!failure && res) {
-        let reply: unknown;
-        try {
-          reply = await readProjectReply(res);
-        } catch {
-          failure = "protocol";
-        }
-        if (!failure) {
-          if (!res.ok) {
-            const code = (reply as { code?: unknown } | null)?.code;
-            failure =
-              res.status === 401 || res.status === 403 || code === "28000"
-                ? "authorization"
-                : code === "PT409"
-                  ? "conflict"
-                  : code === "22023" || code === "54000"
-                    ? "schema"
-                    : "service";
-          } else if (!isAck(reply, live, row)) {
+        if (res.status === 401 || res.status === 403) {
+          await res.body?.cancel().catch(() => {});
+          failure = "authorization";
+        } else {
+          let reply: unknown;
+          try {
+            reply = await readProjectReply(res);
+          } catch {
             failure = "protocol";
-          } else {
-            const post = loadProjectLink(this.root);
-            const postKey = post ? bindingKey(post) : null;
-            const same =
-              !!post &&
-              postKey === this.key &&
-              post.root === this.root &&
-              post.projectId === live.projectId &&
-              post.sourceId === live.sourceId;
-            if (!same) {
-              failure = "authorization";
+          }
+          if (!failure) {
+            if (!res.ok) {
+              const code = (reply as { code?: unknown } | null)?.code;
+              failure =
+                code === "28000"
+                  ? "authorization"
+                  : code === "PT409"
+                    ? "conflict"
+                    : code === "22023" || code === "54000"
+                      ? "schema"
+                      : "service";
+            } else if (!isAck(reply, live, row)) {
+              failure = "protocol";
             } else {
-              delivered = {
-                digest: reply.stored_sha256,
-                path: reply.path,
-                at: new Date().toISOString(),
-              };
-              this.db.exec("BEGIN IMMEDIATE");
-              try {
-                const active = this.db
-                  .prepare(
-                    "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
-                  )
-                  .get(live.projectId, live.sourceId) as
-                  | { lease: string | null; binding_key: string }
-                  | undefined;
-                if (active?.lease === lease && active.binding_key === this.key) {
-                  this.db
+              const post = loadProjectLink(this.root);
+              const postKey = post ? bindingKey(post) : null;
+              const same =
+                !!post &&
+                postKey === this.key &&
+                post.root === this.root &&
+                post.projectId === live.projectId &&
+                post.sourceId === live.sourceId;
+              if (!same) {
+                failure = "authorization";
+              } else {
+                delivered = {
+                  digest: reply.stored_sha256,
+                  path: reply.path,
+                  at: new Date().toISOString(),
+                };
+                this.db.exec("BEGIN IMMEDIATE");
+                try {
+                  const active = this.db
                     .prepare(
-                      "DELETE FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND revision_id=? AND path=? AND client_content_sha256=?",
+                      "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
                     )
-                    .run(
-                      live.projectId,
-                      live.sourceId,
-                      this.key,
-                      row.revision_id,
-                      row.path,
-                      row.client_content_sha256,
-                    );
-                  this.db
-                    .prepare(
-                      "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0,lease=NULL,lease_until=0,last_delivered_digest=?,last_delivered_path=?,last_delivered_at=? WHERE project_id=? AND source_id=?",
-                    )
-                    .run(
-                      delivered.digest,
-                      delivered.path,
-                      delivered.at,
-                      live.projectId,
-                      live.sourceId,
-                    );
+                    .get(live.projectId, live.sourceId) as
+                    | { lease: string | null; binding_key: string }
+                    | undefined;
+                  if (active?.lease === lease && active.binding_key === this.key) {
+                    this.db
+                      .prepare(
+                        "DELETE FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND revision_id=? AND path=? AND client_content_sha256=?",
+                      )
+                      .run(
+                        live.projectId,
+                        live.sourceId,
+                        this.key,
+                        row.revision_id,
+                        row.path,
+                        row.client_content_sha256,
+                      );
+                    this.db
+                      .prepare(
+                        "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0,lease=NULL,lease_until=0,last_delivered_digest=?,last_delivered_path=?,last_delivered_at=? WHERE project_id=? AND source_id=?",
+                      )
+                      .run(
+                        delivered.digest,
+                        delivered.path,
+                        delivered.at,
+                        live.projectId,
+                        live.sourceId,
+                      );
+                  }
+                  this.db.exec("COMMIT");
+                } catch (e) {
+                  if (this.db.isTransaction) this.db.exec("ROLLBACK");
+                  throw e;
                 }
-                this.db.exec("COMMIT");
-              } catch (e) {
-                if (this.db.isTransaction) this.db.exec("ROLLBACK");
-                throw e;
               }
             }
           }

@@ -788,6 +788,136 @@ test("held response with binding changed before ack application keeps pending an
   }
 });
 
+test("newly staged and network-failed pending are not reported as blocked; real auth failure is", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    const staged = outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "ok",
+    });
+    assert.equal(staged.staged, true);
+    const fresh = outbox.status();
+    assert.equal(fresh.pending, true);
+    assert.equal(fresh.blocked, false);
+
+    const failed = await outbox.flush({
+      now: 1,
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+    });
+    assert.equal(failed.pending, true);
+    assert.equal(failed.blocked, false);
+    assert.equal(failed.lastError, "network");
+
+    const auth = await outbox.flush({
+      now: 10_000,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: "28000" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    assert.equal(auth.pending, true);
+    assert.equal(auth.blocked, true);
+    assert.equal(auth.lastError, "authorization");
+    outbox.close();
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("credential replacement after successful delivery does not expose stale delivered state", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "ok",
+    });
+    const delivered = await outbox.flush({
+      now: 1,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const hash = String(body.p_client_content_sha256);
+        return Response.json(
+          ack({
+            client_content_sha256: hash,
+            redaction_applied: false,
+            size_bytes: Buffer.byteLength(String(body.p_content_text), "utf8"),
+            stored_sha256: hash,
+          }),
+        );
+      },
+    });
+    assert.equal(delivered.pending, false);
+    assert.equal(delivered.lastDeliveredPath, "src/app.ts");
+    outbox.close();
+
+    const file = projectLinkFile(f.root);
+    const link = JSON.parse((await import("node:fs")).readFileSync(file, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    link.credential = `qp_${"e".repeat(64)}`;
+    writeFileSync(file, JSON.stringify(link));
+
+    const reopened = new ProjectContextFileOutbox(f.root);
+    const status = reopened.status();
+    reopened.close();
+    assert.equal(status.connected, true);
+    assert.equal(status.lastDeliveredDigest, null);
+    assert.equal(status.lastDeliveredPath, null);
+    assert.equal(status.lastDeliveredAt, null);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("non-JSON 401/403 is treated as authorization without echoing body", async () => {
+  for (const statusCode of [401, 403]) {
+    const f = await fixture();
+    try {
+      const outbox = new ProjectContextFileOutbox(f.root);
+      outbox.stage({
+        revisionId: REV,
+        revisionDigest: DIGEST,
+        path: "src/app.ts",
+        contentText: "ok",
+      });
+      const s = await outbox.flush({
+        now: 1,
+        fetchImpl: async () =>
+          new Response("SECRET-BODY", {
+            status: statusCode,
+            headers: { "content-type": "text/plain" },
+          }),
+      });
+      assert.equal(s.pending, true);
+      assert.equal(s.blocked, true);
+      assert.equal(s.lastError, "authorization");
+      outbox.close();
+      const db = new DatabaseSync(dbPath(f.root), { readOnly: true });
+      try {
+        const row = db
+          .prepare("SELECT blocked, error FROM delivery WHERE project_id=? AND source_id=?")
+          .get(PROJECT, SOURCE) as { blocked: number; error: string };
+        assert.equal(row.blocked, 1);
+        assert.equal(row.error, "authorization");
+      } finally {
+        db.close();
+      }
+    } finally {
+      f.cleanup();
+    }
+  }
+});
+
 test("two real Node processes: leased send blocks second process and pending is not replaced", async () => {
   let server: ReturnType<typeof createServer> | null = null;
   const children: Array<ReturnType<typeof spawn>> = [];
@@ -963,6 +1093,44 @@ test("two real Node processes: leased send blocks second process and pending is 
       during.close();
     }
     assert.equal(calls.length, 1, "second process must not send or replace pending");
+
+    // Second process also attempts flush while first is held.
+    const child3 = spawn(process.execPath, ["--import", "tsx", flushScript], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(child3);
+    let out3 = "";
+    let err3 = "";
+    child3.stdout.on("data", (d) => {
+      out3 += String(d);
+    });
+    child3.stderr.on("data", (d) => {
+      err3 += String(d);
+    });
+    const code3 = await Promise.race([
+      new Promise<number>((r) => child3.on("close", (code) => r(code ?? 1))),
+      delay(10_000).then(() => -1),
+    ]);
+    assert.equal(code3, 0, `child3 exit ${code3} ${err3}`);
+    const flush3 = JSON.parse(out3 || "{}") as {
+      ok?: boolean;
+      status?: { pending?: boolean; blocked?: boolean };
+    };
+    assert.equal(flush3.ok, true);
+    assert.equal(flush3.status?.pending, true);
+    assert.equal(flush3.status?.blocked, false);
+    assert.equal(calls.length, 1, "second process must not send while lease is held");
+
+    const during2 = new DatabaseSync(dbPath(root), { readOnly: true });
+    try {
+      const rowDuring2 = during2
+        .prepare("SELECT * FROM pending WHERE project_id=? AND source_id=?")
+        .get(PROJECT, SOURCE) as Record<string, unknown>;
+      assert.deepEqual(rowDuring2, rowBefore);
+    } finally {
+      during2.close();
+    }
 
     // Release first request.
     const rel = release as (() => void) | null;
