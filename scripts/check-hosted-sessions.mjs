@@ -99,6 +99,13 @@ async function newContext(browser, viewport) {
   return context;
 }
 
+async function showActivityTab(page) {
+  const tab = page.getByRole("tab", { name: "Activity", exact: true });
+  if (await tab.count()) {
+    await tab.click();
+  }
+}
+
 function makeGate() {
   let release = () => {};
   const promise = new Promise((r) => {
@@ -691,6 +698,10 @@ async function main() {
     "desktop:aba-stale-ignored",
     "desktop:rejected-recovery",
     "desktop:malformed-envelope",
+    "desktop:workspace-tabs",
+    "desktop:workspace-partial",
+    "desktop:workspace-stale-selection",
+    "mobile:workspace-tabs",
     "desktop:wrong-cursor-rejected",
     "desktop:stale-event-ignored",
     "desktop:full-result-visible",
@@ -797,6 +808,7 @@ async function runDesktop(browser, base, axeSource) {
   // go back to codex same (6 events, limit 5)
   await page.getByRole("button", { name: /Alpha codex/ }).click();
   await page.getByText("hello same").first().waitFor({ timeout: 10_000 });
+  await showActivityTab(page);
   const nextEvent = page
     .locator(".class-session-detail")
     .getByRole("button", { name: "Next", exact: true });
@@ -937,6 +949,7 @@ async function runDesktop(browser, base, axeSource) {
   const hostileUrl = page.url();
   assert(hostileUrl.includes("session="));
   assert(!hostileUrl.includes("<script>")); // must be encoded
+  await showActivityTab(page);
   await page.getByText("Tool: Bash").first().waitFor({ timeout: 10_000 });
   // open details and confirm markup rendered as text (no injected img/svg nodes from payload)
   await page
@@ -1161,9 +1174,13 @@ async function runDesktop(browser, base, axeSource) {
   state.reviewGetError = null;
   state.reviewFinishError = null;
   state.reviewUndoError = null;
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   record("desktop:review-unreviewed");
 
@@ -1178,6 +1195,7 @@ async function runDesktop(browser, base, axeSource) {
 
   // reload keeps reviewed
   await page.reload({ waitUntil: "domcontentloaded" });
+  await showActivityTab(page);
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1225,9 +1243,12 @@ async function runDesktop(browser, base, axeSource) {
     reviewed_max_source_sequence: 902,
     reviewed_at: "2026-12-07T12:01:00Z",
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1271,9 +1292,13 @@ async function runDesktop(browser, base, axeSource) {
     reviewed_max_source_sequence: null,
     reviewed_at: null,
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
+  await showActivityTab(page);
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   state.reviewFinishError = { status: 409, body: { message: "stale review state", code: "PT409" } };
   const finishBefore = state.reviewFinishCalls.length;
@@ -1288,6 +1313,7 @@ async function runDesktop(browser, base, axeSource) {
 
   // rejected/malformed review get recovers
   state.reviewGetResponse = () => ({ schema_version: 999 });
+  await showActivityTab(page);
   await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
   await page
     .getByText("The project service returned an unexpected response.", { exact: false })
@@ -1356,9 +1382,12 @@ async function runDesktop(browser, base, axeSource) {
     reviewed_max_source_sequence: null,
     reviewed_at: null,
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const markBtn = page.getByRole("button", { name: "Mark reviewed", exact: true });
   await markBtn.focus();
@@ -1418,9 +1447,12 @@ async function runDesktop(browser, base, axeSource) {
     reviewed_max_source_sequence: 902,
     reviewed_at: "2026-12-07T12:00:00Z",
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -1484,9 +1516,12 @@ async function runDesktop(browser, base, axeSource) {
     reviewed_max_source_sequence: null,
     reviewed_at: null,
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateFinishBusy = makeGate();
   state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishBusy };
@@ -1510,9 +1545,12 @@ async function runDesktop(browser, base, axeSource) {
     reviewed_max_source_sequence: null,
     reviewed_at: null,
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   const gateFinishSignout = makeGate();
   state.delayReviewFinish = { key: `${ALPHA}:alpha-s`, gate: gateFinishSignout };
@@ -1555,6 +1593,229 @@ async function runDesktop(browser, base, axeSource) {
     authStateFor("user-1", "owner@example.test", 1),
   );
   await page.getByText("alpha").first().waitFor({ timeout: 10_000 });
+
+  // Workspace tabs + projection + partial/stale selection
+  {
+    const wsKey = `${ALPHA}\0${SRC_A}\0codex\0ws1`;
+    state.sessionsByProject[ALPHA] = [
+      sessionRow({
+        session_id: "ws1",
+        source_id: SRC_A,
+        agent: "codex",
+        prompt_hint: "Workspace session",
+        last_received_at: "2026-12-07T05:00:00.000001Z",
+        event_count: 3,
+      }),
+      sessionRow({
+        session_id: "ws2",
+        source_id: SRC_A,
+        agent: "codex",
+        prompt_hint: "Other session",
+        last_received_at: "2026-12-07T04:00:00.000001Z",
+        event_count: 1,
+      }),
+    ];
+    state.eventsBySession[wsKey] = [
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2001),
+        source_sequence: 1,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "UserPromptSubmit",
+          prompt: "Ship workspace",
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2002),
+        source_sequence: 2,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_use_id: "ws-t1",
+          tool_input: { command: "echo ship" },
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2003),
+        source_sequence: 3,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PostToolUseFailure",
+          tool_name: "Bash",
+          tool_use_id: "ws-t1",
+          error: "boom",
+          is_interrupt: false,
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2004),
+        source_sequence: 4,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PreToolUse",
+          tool_name: "Edit",
+          tool_use_id: "ws-t2",
+          tool_input: { file_path: "src/app.ts", old_string: "old", new_string: "new" },
+        },
+      }),
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws1",
+        event_id: EVT(2005),
+        source_sequence: 5,
+        payload: {
+          session_id: "ws1",
+          hook_event_name: "PostToolUse",
+          tool_name: "Edit",
+          tool_use_id: "ws-t2",
+          tool_response: "ok",
+        },
+      }),
+    ];
+    state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0ws2`] = [
+      eventRow({
+        project_id: ALPHA,
+        source_id: SRC_A,
+        agent: "codex",
+        session_id: "ws2",
+        event_id: EVT(2101),
+        source_sequence: 1,
+        payload: { session_id: "ws2", hook_event_name: "UserPromptSubmit", prompt: "Other prompt" },
+      }),
+    ];
+
+    await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+    await page
+      .getByRole("heading", { name: "Recorded sessions", exact: true })
+      .waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+    await page.getByText("Workspace session").waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /Workspace session/ }).click();
+    await page
+      .getByRole("heading", { name: "Recorded activity", exact: true })
+      .waitFor({ timeout: 10_000 });
+    // default Overview
+    await page.getByRole("tab", { name: "Overview", exact: true }).waitFor({ timeout: 10_000 });
+    assert.equal(
+      await page.getByRole("tab", { name: "Overview", exact: true }).getAttribute("aria-selected"),
+      "true",
+    );
+    await page.getByText("Ship workspace").first().waitFor({ timeout: 10_000 });
+    await page.getByText("echo ship").first().waitFor({ timeout: 10_000 });
+    await page.getByText("boom").first().waitFor({ timeout: 10_000 });
+    await page.getByText("src/app.ts").first().waitFor({ timeout: 10_000 });
+    record("desktop:workspace-tabs");
+
+    // Changes tab
+    await page.getByRole("tab", { name: "Changes", exact: true }).click();
+    await page
+      .getByText("not the current repository state", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+    await page
+      .getByText("Recorded before (inert)", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+    await page.getByText("new", { exact: true }).first().waitFor({ timeout: 10_000 });
+    // reload preserves tab
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("tab", { name: "Changes", exact: true }).waitFor({ timeout: 10_000 });
+    assert.equal(
+      await page.getByRole("tab", { name: "Changes", exact: true }).getAttribute("aria-selected"),
+      "true",
+    );
+    await page
+      .getByText("Recorded before (inert)", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+
+    // back/forward keeps session context
+    await page.getByRole("tab", { name: "Activity", exact: true }).click();
+    await page.getByText("Full recorded details").first().waitFor({ timeout: 10_000 });
+    await page.goBack();
+    await page.getByRole("tab", { name: "Changes", exact: true }).waitFor({ timeout: 10_000 });
+    await page.goForward();
+    await page.getByRole("tab", { name: "Activity", exact: true }).waitFor({ timeout: 10_000 });
+
+    // partial projection: page 1 ok, page 2 invalid
+    state.listResponse = null;
+    state.eventsResponse = (req) => {
+      if (req.p_session_id !== "ws1") {
+        const key = `${req.p_project_id}\0${req.p_source_id}\0${req.p_agent}\0${req.p_session_id}`;
+        const all = (state.eventsBySession[key] ?? []).slice();
+        return {
+          schema_version: 1,
+          project_id: req.p_project_id,
+          source_id: req.p_source_id,
+          agent: req.p_agent,
+          session_id: req.p_session_id,
+          events: all,
+          next_cursor: null,
+        };
+      }
+      if (!req.p_cursor) {
+        const key = `${req.p_project_id}\0${req.p_source_id}\0${req.p_agent}\0${req.p_session_id}`;
+        const all = (state.eventsBySession[key] ?? []).slice();
+        const page = all.slice(0, 2);
+        const last = page.at(-1);
+        return {
+          schema_version: 1,
+          project_id: req.p_project_id,
+          source_id: req.p_source_id,
+          agent: req.p_agent,
+          session_id: req.p_session_id,
+          events: page,
+          next_cursor: { source_sequence: last.source_sequence, event_id: last.event_id },
+        };
+      }
+      return { schema_version: 999, bad: true };
+    };
+    await page.getByRole("tab", { name: "Overview", exact: true }).click();
+    await page.getByRole("button", { name: "Refresh activity", exact: true }).click();
+    await page
+      .getByText("This view is partial.", { exact: false })
+      .first()
+      .waitFor({ timeout: 10_000 });
+    record("desktop:workspace-partial");
+
+    // stale selection A-B-A for projection
+    state.eventsResponse = null;
+    state.delayEvents = { project: ALPHA, session_id: "ws1", gate: makeGate() };
+    await page.goto(
+      `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=ws1&tab=overview`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await waitFor(() => state.delayEvents.gate.started >= 1, "ws1 delayed projection started");
+    // switch to ws2
+    await page.getByRole("button", { name: /Other session/ }).click();
+    await page.getByText("Other prompt").first().waitFor({ timeout: 10_000 });
+    state.delayEvents.gate.release();
+    await page.waitForTimeout(300);
+    // ws1 prompt must not overwrite ws2
+    assert.equal(await page.getByText("Ship workspace").count(), 0);
+    await page.getByText("Other prompt").first().waitFor({ timeout: 10_000 });
+    state.delayEvents = null;
+    record("desktop:workspace-stale-selection");
+  }
 
   // wrong-row cursor is rejected by UI
   state.sessionsByProject[ALPHA] = [
@@ -1916,6 +2177,57 @@ async function runMobile(browser, base) {
     return bad.slice(0, 10);
   });
   assert.deepEqual(overflow, [], `mobile overflow: ${JSON.stringify(overflow)}`);
+
+  // workspace tabs on mobile
+  state.sessionsByProject[ALPHA] = [
+    sessionRow({
+      session_id: "mws",
+      source_id: SRC_A,
+      agent: "codex",
+      prompt_hint: "Mobile workspace",
+      last_received_at: "2026-12-07T05:00:00.000001Z",
+      event_count: 1,
+    }),
+  ];
+  state.eventsBySession[`${ALPHA}\0${SRC_A}\0codex\0mws`] = [
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "mws",
+      event_id: EVT(3001),
+      source_sequence: 1,
+      payload: { session_id: "mws", hook_event_name: "UserPromptSubmit", prompt: "Mobile prompt" },
+    }),
+    eventRow({
+      project_id: ALPHA,
+      source_id: SRC_A,
+      agent: "codex",
+      session_id: "mws",
+      event_id: EVT(3002),
+      source_sequence: 2,
+      payload: {
+        session_id: "mws",
+        hook_event_name: "PreToolUse",
+        tool_name: "Edit",
+        tool_use_id: "mt1",
+        tool_input: { file_path: "m.ts", old_string: "a", new_string: "b" },
+      },
+    }),
+  ];
+  await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+  await page.getByText("Mobile workspace").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Mobile workspace/ }).click();
+  await page.getByRole("tab", { name: "Overview", exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByText("Mobile prompt").first().waitFor({ timeout: 10_000 });
+  await page.getByRole("tab", { name: "Changes", exact: true }).click();
+  await page
+    .getByText("Recorded before (inert)", { exact: false })
+    .first()
+    .waitFor({ timeout: 10_000 });
+  record("mobile:workspace-tabs");
+
   // populated selected activity with expanded long real tool response/failure + review status/actions
   state.reviewByKey[`${ALPHA}\0${SRC_A}\0codex\0alpha-s`] = {
     state_version: 1,
@@ -1923,9 +2235,12 @@ async function runMobile(browser, base) {
     reviewed_max_source_sequence: 502,
     reviewed_at: "2026-12-07T12:00:00Z",
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s`, {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&source=${SRC_A}&agent=codex&session=alpha-s&tab=activity`,
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page.getByText("hello alpha-s").first().waitFor({ timeout: 10_000 });
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })

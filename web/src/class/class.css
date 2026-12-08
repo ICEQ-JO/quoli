@@ -830,3 +830,85 @@ body {
     position: static;
   }
 }
+
+/* Hosted session workspace (overview/changes/activity) */
+.class-session-tabs {
+  margin-top: 8px;
+}
+.class-session-panel[hidden] {
+  display: none !important;
+}
+.class-proj-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 10px 0;
+}
+.class-proj-banner-text { margin: 0; }
+.class-proj-label { font-weight: 600; color: var(--ink); }
+.class-proj-warn { border-color: #e8d7a8; background: #fffaf0; }
+.class-proj-error { border-color: #efcaca; background: #fff7f7; }
+.class-proj-ok { background: var(--paper); }
+.class-overview-note { margin: 0 0 10px; }
+.class-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.class-overview-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  background: #fff;
+  min-width: 0;
+}
+.class-overview-card h5 { margin: 0 0 4px; font-size: 13px; }
+.class-ov-list,
+.class-change-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.class-ov-item,
+.class-change-item {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  min-width: 0;
+}
+.class-ov-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.class-ov-meta { margin: 4px 0 0; font-size: 12px; }
+.class-ov-pre { margin: 8px 0 0; }
+.class-ov-error { margin: 8px 0 0; color: #9f2d20; white-space: pre-wrap; overflow-wrap: anywhere; }
+.class-pill.good { background: #edf7f1; color: #1f6a4a; }
+.class-pill.bad { background: #fdebec; color: #9f2d20; }
+.class-change-scope { margin: 6px 0 0; }
+.class-provenance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.class-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.class-diff-col { min-width: 0; }
+.class-diff-label {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  .class-overview-grid,
+  .class-diff { grid-template-columns: 1fr; }
+}
