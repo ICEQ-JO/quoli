@@ -225,7 +225,7 @@ export function buildProjectInstruction(input: CommandInputs): string {
   const lines = [
     `cd <your-git-checkout>`,
     `${env}npx --yes ${pkg} project link ${pid} ${code} --accept-project-storage`,
-    `npx --yes ${pkg} project setup .`,
+    `npx --yes ${pkg} project setup . --delivery`,
     `npx --yes ${pkg} project doctor .`,
   ];
   return lines.join("\n");
