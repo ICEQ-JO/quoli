@@ -4,6 +4,7 @@ import { ago } from "../format.ts";
 import { HostedSessions } from "./HostedSessions.tsx";
 import { withoutSessionParams } from "./hosted-sessions.ts";
 import {
+  buildProjectCommand,
   buildProjectInstruction,
   expiryLabel,
   formatError,
@@ -262,6 +263,23 @@ export function HostedProjects({ client, userId }: Props) {
       return null;
     }
   }, [code, selectedId, expired, packageProblem, serviceProblem]);
+
+  const flushCommand = useMemo(() => {
+    if (packageProblem) return null;
+    try {
+      return buildProjectCommand(PACKAGE_URL, "project flush .");
+    } catch {
+      return null;
+    }
+  }, [packageProblem]);
+  const watchCommand = useMemo(() => {
+    if (packageProblem) return null;
+    try {
+      return buildProjectCommand(PACKAGE_URL, "project watch .");
+    } catch {
+      return null;
+    }
+  }, [packageProblem]);
 
   const createProject = async () => {
     const trimmed = name.trim();
@@ -577,21 +595,18 @@ export function HostedProjects({ client, userId }: Props) {
                 <div className="class-instruction">
                   <p className="field-label">Instruction for your coding agent</p>
                   <p className="faint">
-                    Give this to the agent in the Git checkout you want to connect. Supported shell:
-                    POSIX sh/bash/zsh. It saves a project grant and installs project-only capture
-                    with durable local delivery for supported Claude hook events (admitted locally;
-                    existing history is not imported). After setup, run{" "}
-                    <code>
-                      npx --yes {PACKAGE_URL ? PACKAGE_URL : "<package-url>"} project flush .
-                    </code>{" "}
-                    for a manual delivery attempt, or run{" "}
-                    <code>
-                      npx --yes {PACKAGE_URL ? PACKAGE_URL : "<package-url>"} project watch .
-                    </code>{" "}
-                    in the foreground in that checkout for idle retries (do not run watch as part of
-                    the sequential setup). It does not publish source bytes or project context
-                    automatically.
+                    Give this to the agent in the Git checkout you want to connect (POSIX
+                    sh/bash/zsh). It saves a project grant and enables new supported Claude Code
+                    activity capture and cloud delivery for this checkout. Existing history is not
+                    imported.
                   </p>
+                  {flushCommand && watchCommand && (
+                    <p className="faint">
+                      After setup: run <code>{flushCommand}</code> to retry delivery now. Run{" "}
+                      <code>{watchCommand}</code> in a separate terminal to keep idle retries
+                      running. No source bytes or project context are published automatically.
+                    </p>
+                  )}
                   <pre className="class-command class-command-block">
                     <code>{instruction}</code>
                   </pre>

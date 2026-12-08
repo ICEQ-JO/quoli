@@ -42,13 +42,14 @@ with an explicit message.
   foreground.
 - A "connected" source means a project grant was exchanged. It does not prove hook
   installation, capture admission, delivery, indexing, or ready state.
-- No context publish/source-byte automation is provided by this onboarding flow. Existing
-  local history is not automatically imported.
+- No context publish/source-byte automation is provided by this onboarding flow.
 - Setup codes are short-lived secrets kept in React memory only (not URL/storage/logs).
   "Cancel pending codes" cancels pending codes for the project.
 - The instruction is POSIX sh/bash/zsh oriented; shell quoting is applied to values.
 
 ## Verification
+
+This code is implemented in a review branch and is not deployed.
 
 ### #185 onboarding delivery instruction (this branch)
 
@@ -63,7 +64,7 @@ Executed in `/home/iceq/orca/workspaces/quoli/project-saas-plan` on `ICEQ-JO/saa
 
 Command behavior verified against actual CLI: `project link`/`project setup . --delivery`/`project doctor .` are supported (`server/cli.ts`, `server/project-setup.ts`); the sequential instruction does not include `project watch .` (foreground idle-retry command) and the UI text explains manual `project flush .` / foreground `project watch .` separately.
 
-### Prior #161 browser matrix evidence (same harness)
+### Prior #139 / account-scope browser matrix evidence (same harness)
 
 Executed in `/home/iceq/orca/workspaces/quoli/saas-project-capture` on
 `ICEQ-JO/saas-account-scope` (from `origin/ICEQ-JO/saas-onboarding-reviewed`, e2fe4de):

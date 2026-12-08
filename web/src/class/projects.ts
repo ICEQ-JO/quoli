@@ -206,6 +206,12 @@ export type CommandInputs = {
   defaultPublishableKey: string;
 };
 
+export function buildProjectCommand(packageUrl: string, args: string): string {
+  if (packageUrlProblem(packageUrl)) throw new Error("Invalid package URL.");
+  if (!args.trim() || /[\r\n\0]/.test(args)) throw new Error("Invalid command.");
+  return `npx --yes ${shQuotePosix(packageUrl)} ${args}`;
+}
+
 export function buildProjectInstruction(input: CommandInputs): string {
   if (packageUrlProblem(input.packageUrl)) throw new Error("Invalid package URL.");
   if (!isUuid(input.projectId)) throw new Error("Invalid project id.");
@@ -225,8 +231,8 @@ export function buildProjectInstruction(input: CommandInputs): string {
   const lines = [
     `cd <your-git-checkout>`,
     `${env}npx --yes ${pkg} project link ${pid} ${code} --accept-project-storage`,
-    `npx --yes ${pkg} project setup . --delivery`,
-    `npx --yes ${pkg} project doctor .`,
+    `${buildProjectCommand(input.packageUrl, "project setup . --delivery")}`,
+    `${buildProjectCommand(input.packageUrl, "project doctor .")}`,
   ];
   return lines.join("\n");
 }
