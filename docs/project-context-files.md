@@ -21,11 +21,11 @@ No Edge runtime, no object Storage, no raw bytes table, no UI/client/config chan
 - Credential-bound source auth (`qp_` hash lookup) + project/source/revoked revalidation under the same project-row lock used by revoke/ingest/manifest.
 - Revision must exist for project/source; `revision_digest` must match (mismatch `PT409`).
 - Path is validated by manifest path rules and must exist in the manifest as an eligible admitted text file (`kind` in tracked/untracked/modified/added/renamed/conflicted/typechange, `text=true`, not omission/sensitive/deleted/non-text).
-- Received text: must be present, UTF-8 text, NUL-free, `octet_length <= 524288` (512 KiB). Empty string is valid. Invalid Unicode/NUL may be rejected by Postgres/JSON codecs before the function body with a Postgres SQLSTATE (not normalized to 22023 by this function).
+- Received text: must be present and `octet_length <= 524288` (512 KiB). Empty string is valid. Literal backslash escape text such as `\000` is valid UTF-8 text and round-trips unchanged. Actual NUL/invalid UTF-8 bytes are rejected by Postgres codecs before/around RPC execution (observed SQLSTATEs: JSON Unicode NUL `22P05`, invalid UTF-8 `22021`), not normalized to 22023 by this function.
 - `client_content_sha256` is lowercase hex sha256 of the exact received text; mismatch rejected (`22023`).
 - Server computes `stored = project_redact_text(received)` before INSERT and stores only `stored`. `redaction_applied = stored is distinct from received`. `stored_sha256` is sha256 of stored bytes.
 - Immutable namespace `(project_id, source_id, revision_id, path)`. Exact duplicate (`same stored_sha256` and same `client_content_sha256`) returns the admitted envelope with `duplicate=true`. Any other replay for an existing row is conflict (`PT409`), including different received content that redacts to identical stored bytes.
-- Quotas (serialized under project-row lock): max 10000 rows/project, max 67108864 stored bytes/project. Duplicate is checked before quota; new rows fail with `54000`.
+- Quotas (serialized under project-row lock): max 10000 rows/project, max 67108864 stored bytes/project. Duplicate is checked before quota; new rows fail with `54000`. Stored-byte overflow is also guarded after redaction (`stored content too large`, `22023`); current redactor replaces secrets with a fixed short token so expansion past 512KiB was not producible in local tests, but the guard remains.
 - No raw unredacted content is stored. The function does not return content.
 
 Envelope (`schema_version=1`): `project_id, source_id, revision_id, path, status='admitted', duplicate, stored_sha256, client_content_sha256, redaction_applied, size_bytes` (stored bytes).
@@ -45,8 +45,9 @@ Envelope (`schema_version=1`): `project_id, source_id, revision_id, path, status
 - `redaction_applied` means server redaction changed received text. False does not guarantee absence of secrets; redaction is conservative.
 - Exact original source bytes are not promised or stored. Client hash proves what was received for admission; stored hash proves stored bytes.
 - Revoked source cannot publish; owner may still read retained admitted data.
+- `project_context_read_file` validates project ownership before detailed path/source/revision argument validation; foreign-owner malformed path returns generic `P0002`.
 
 ## Validation
 
-- `scripts/test-project-context-file-blobs.sh` (disposable `quoli_project_test_*` DB, required prior migrations applied transactionally, pgTAP plan/exact-count canaries, NUL/codec rejection observed, duplicate/conflict/revoke/quota two-session races with observed `pg_blocking_pids` barrier).
+- `scripts/test-project-context-file-blobs.sh` (disposable `quoli_project_test_*` DB, required prior migrations applied transactionally, pgTAP plan/exact-count canaries, precise codec SQLSTATE assertions for JSON Unicode NUL / invalid UTF-8 with no inserted rows, duplicate/conflict/revoke/quota two-session races with named waiter + advisory ready marker + `pg_blocking_pids` observed barrier).
 - Regressions: `scripts/test-project-connections.sh`, `scripts/test-project-ingest.sh`, `scripts/test-project-context-manifest.sh`.

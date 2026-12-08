@@ -35,8 +35,6 @@ create table public.project_context_file_blobs (
     check (size_bytes >= 0 and size_bytes <= 524288),
   constraint project_context_file_blobs_size_matches
     check (size_bytes = octet_length(content_text)),
-  constraint project_context_file_blobs_no_nul
-    check (position(E'\\000' in content_text) = 0),
   constraint project_context_file_blobs_admitted_at_finite
     check (isfinite(admitted_at))
 );
@@ -100,9 +98,6 @@ begin
   end if;
   if octet_length(p_content_text) > 524288 then
     raise exception 'content_text too large' using errcode = '22023';
-  end if;
-  if position(E'\\000' in p_content_text) > 0 then
-    raise exception 'invalid content_text' using errcode = '22023';
   end if;
   if p_client_content_sha256 is null or p_client_content_sha256 !~ '^[0-9a-f]{64}$' then
     raise exception 'invalid client_content_sha256' using errcode = '22023';
@@ -176,9 +171,6 @@ begin
   v_size_bytes := octet_length(v_redacted);
   if v_size_bytes > 524288 then
     raise exception 'stored content too large' using errcode = '22023';
-  end if;
-  if position(E'\\000' in v_redacted) > 0 then
-    raise exception 'invalid content_text' using errcode = '22023';
   end if;
 
   select b.client_content_sha256, b.stored_sha256
@@ -257,20 +249,20 @@ begin
     raise exception 'not authenticated' using errcode = '42501';
   end if;
 
-  if p_project_id is null or p_source_id is null or p_revision_id is null then
-    raise exception 'invalid request' using errcode = '22023';
-  end if;
-  if p_path is null or jsonb_typeof(to_jsonb(p_path)) <> 'string' then
-    raise exception 'invalid path' using errcode = '22023';
-  end if;
-  perform public.project_context_validate_path(p_path);
-
   if not exists (
     select 1 from public.projects p
     where p.id = p_project_id and p.owner_id = v_owner
   ) then
     raise exception 'project not found' using errcode = 'P0002';
   end if;
+
+  if p_source_id is null or p_revision_id is null then
+    raise exception 'invalid request' using errcode = '22023';
+  end if;
+  if p_path is null then
+    raise exception 'invalid path' using errcode = '22023';
+  end if;
+  perform public.project_context_validate_path(p_path);
 
   select b.project_id, b.source_id, b.revision_id, b.revision_digest, b.path,
          b.client_content_sha256, b.stored_sha256, b.redaction_applied,
