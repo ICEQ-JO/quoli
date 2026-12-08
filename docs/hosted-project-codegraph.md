@@ -30,7 +30,7 @@ Response (200): `ArtifactCodeGraph` JSON (scoped source identity + graph + expli
 
 Missing-file classification: only an exact file-read `P0002` with message `file not found` (after successful manifest authorization) becomes a coverage gap (`missingEligibleFiles`). HTTP 401/403, project/source/revision not-found, malformed envelopes, identity/digest/hash mismatch, oversized/timeout/redirect/network/stream errors fail closed with generic JSON errors (no source/credential leakage).
 
-Errors (generic): 400 invalid request/rejected/aborted body, 401 sign-in required, 403 not authorized/same-origin, 404 requested context not found, 413 too large, 405 method, 502 context service unavailable/invalid, 503 not configured.
+Errors (generic): 400 invalid request/rejected/aborted, 401 sign-in required, 403 not authorized/same-origin, 404 requested context not found, 413 too large, 405 method, 502 context service unavailable/invalid/timeout, 503 not configured. Client abort returns 400; deadline/stream/upstream failures return 502/413 as bounded.
 
 ## Limits / boundaries
 

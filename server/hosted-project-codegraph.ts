@@ -16,7 +16,7 @@ const TOTAL_MS = 20_000; // safely below Vercel function maxDuration (30s)
 
 type Env = Record<string, string | undefined>;
 type Fetch = typeof fetch;
-type Opts = { totalMs?: number; now?: () => number };
+type Opts = { totalMs?: number };
 
 type Req = {
   project_id: string;
@@ -79,47 +79,64 @@ function serviceConfig(env: Env): { url: string; key: string } | null {
   }
 }
 
+function abortPromise(signal: AbortSignal): Promise<never> {
+  if (signal.aborted) return Promise.reject(new Error("aborted"));
+  return new Promise((_, rej) => {
+    signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true });
+  });
+}
+
 async function readBoundedUtf8(
   res: Response,
   maxBytes: number,
-  remainingMs: () => number,
+  signal: AbortSignal,
+  requestBody = false,
+  requestSignal?: AbortSignal,
 ): Promise<string | Response> {
+  const over = () => err(413, requestBody ? "Request is too large." : "Response is too large.");
+  const bad = () => {
+    if (requestSignal?.aborted) return err(400, "Request was aborted.");
+    return err(
+      requestBody ? 400 : 502,
+      requestBody ? "Invalid request body." : "Context service unavailable.",
+    );
+  };
   const len = res.headers.get("content-length");
   if (len) {
     const n = Number(len);
     if (Number.isFinite(n) && n > maxBytes) {
-      await res.body?.cancel().catch(() => {});
-      return err(413, "Response is too large.");
+      void res.body?.cancel().catch(() => {});
+      return over();
     }
   }
-  if (!res.body) return "";
+  if (!res.body) return signal.aborted ? bad() : "";
+  if (signal.aborted) {
+    void res.body.cancel().catch(() => {});
+    return bad();
+  }
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  const timer = { id: undefined as ReturnType<typeof setTimeout> | undefined };
-  const deadline = new Promise<never>((_, rej) => {
-    const ms = remainingMs();
-    if (ms <= 0) return rej(new Error("timeout"));
-    timer.id = setTimeout(() => rej(new Error("timeout")), ms);
-  });
+  const onAbort = abortPromise(signal);
   try {
     for (;;) {
-      const ms = remainingMs();
-      if (ms <= 0) throw new Error("timeout");
-      const part = await Promise.race([reader.read(), deadline]);
+      if (signal.aborted) throw new Error("aborted");
+      const part = await Promise.race([reader.read(), onAbort]);
       if (part.done) break;
       total += part.value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return err(413, "Response is too large.");
+        void reader.cancel().catch(() => {});
+        return over();
       }
       chunks.push(part.value);
     }
   } catch {
-    await reader.cancel().catch(() => {});
-    return err(502, "Context service unavailable.");
+    void reader.cancel().catch(() => {});
+    return bad();
   } finally {
-    if (timer.id !== undefined) clearTimeout(timer.id);
+    try {
+      reader.releaseLock();
+    } catch {}
   }
   const buf = new Uint8Array(total);
   let off = 0;
@@ -130,28 +147,28 @@ async function readBoundedUtf8(
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(buf);
   } catch {
-    return err(502, "Context service unavailable.");
+    return bad();
   }
 }
 
 async function readRequestBody(
   request: Request,
   maxBytes: number,
-  remainingMs: () => number,
+  signal: AbortSignal,
 ): Promise<unknown | Response> {
   const len = request.headers.get("content-length");
   if (len) {
     const n = Number(len);
     if (Number.isFinite(n) && n > maxBytes) return err(413, "Request is too large.");
   }
-  // Reuse bounded reader via a synthetic Response wrapper.
   const text = await readBoundedUtf8(
     new Response(request.body, { headers: request.headers }),
     maxBytes,
-    remainingMs,
+    signal,
+    true,
+    request.signal,
   );
-  if (text instanceof Response)
-    return text.status === 502 ? err(400, "Invalid request body.") : text;
+  if (text instanceof Response) return text;
   try {
     return JSON.parse(text);
   } catch {
@@ -171,11 +188,19 @@ async function rpc(
   bearer: string,
   name: "project_context_read_manifest" | "project_context_read_file",
   body: Record<string, unknown>,
-  remainingMs: () => number,
+  signal: AbortSignal,
+  requestSignal?: AbortSignal,
 ): Promise<{ ok: true; value: unknown } | { ok: false; response: Response; missingFile: boolean }> {
-  const ms = remainingMs();
-  if (ms <= 0)
-    return { ok: false, response: err(502, "Context service unavailable."), missingFile: false };
+  const unavailable = () => {
+    if (requestSignal?.aborted)
+      return { ok: false as const, response: err(400, "Request was aborted."), missingFile: false };
+    return {
+      ok: false as const,
+      response: err(502, "Context service unavailable."),
+      missingFile: false,
+    };
+  };
+  if (signal.aborted) return unavailable();
   let res: Response;
   try {
     res = await send(`${cfg.url}/rest/v1/rpc/${name}`, {
@@ -187,22 +212,18 @@ async function rpc(
       },
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(ms),
+      signal,
     });
   } catch {
-    return { ok: false, response: err(502, "Context service unavailable."), missingFile: false };
+    return unavailable();
   }
-  const text = await readBoundedUtf8(res, MAX_RPC_BYTES, remainingMs);
+  const text = await readBoundedUtf8(res, MAX_RPC_BYTES, signal, false, requestSignal);
   if (text instanceof Response) return { ok: false, response: text, missingFile: false };
   let value: unknown = null;
   try {
     value = text ? JSON.parse(text) : null;
   } catch {
-    return {
-      ok: false,
-      response: err(res.ok ? 502 : 502, "Context service unavailable."),
-      missingFile: false,
-    };
+    return unavailable();
   }
   if (!res.ok) {
     if (res.status === 401 || res.status === 403)
@@ -218,7 +239,7 @@ async function rpc(
       };
     if (res.status === 400 || res.status === 409)
       return { ok: false, response: err(400, "Request was rejected."), missingFile: false };
-    return { ok: false, response: err(502, "Context service unavailable."), missingFile: false };
+    return unavailable();
   }
   return { ok: true, value };
 }
@@ -269,12 +290,17 @@ export async function handleProjectCodegraph(
   const cfg = serviceConfig(env);
   if (!cfg) return err(503, "Project service is not configured.");
 
-  const now = opts.now ?? Date.now;
-  const deadlineAt = now() + (opts.totalMs ?? TOTAL_MS);
-  const remainingMs = () => deadlineAt - now();
-  if (request.signal.aborted) return err(400, "Request was aborted.");
+  const deadline = AbortSignal.timeout(opts.totalMs ?? TOTAL_MS);
+  const signal = AbortSignal.any([request.signal, deadline]);
+  const aborted = () =>
+    err(
+      request.signal.aborted ? 400 : 502,
+      request.signal.aborted ? "Request was aborted." : "Context service unavailable.",
+    );
 
-  const raw = await readRequestBody(request, MAX_BODY_BYTES, remainingMs);
+  if (signal.aborted) return aborted();
+
+  const raw = await readRequestBody(request, MAX_BODY_BYTES, signal);
   if (raw instanceof Response) return raw;
   const parsed = parseRequestBody(raw);
   if (parsed instanceof Response) return parsed;
@@ -290,7 +316,8 @@ export async function handleProjectCodegraph(
       p_source_id: parsed.source_id,
       p_revision_id: parsed.revision_id,
     },
-    remainingMs,
+    signal,
+    request.signal,
   );
   if (!manifestRes.ok) return manifestRes.response;
   const manifestEnv = parseManifestEnvelope(manifestRes.value, {
@@ -312,12 +339,11 @@ export async function handleProjectCodegraph(
     if (!eligible.has(p)) return err(400, "Requested path is not available in this revision.");
   }
 
-  // 2) File reads (bounded, exact revision binding, shared deadline).
+  // 2) File reads (bounded, exact revision binding, shared deadline/signal).
   const files: ArtifactFileEnvelope[] = [];
   let admittedBytes = 0;
   for (const path of parsed.paths) {
-    if (remainingMs() <= 0) return err(502, "Context service unavailable.");
-    if (request.signal.aborted) return err(400, "Request was aborted.");
+    if (signal.aborted) return aborted();
     const fileRes = await rpc(
       send,
       cfg,
@@ -329,7 +355,8 @@ export async function handleProjectCodegraph(
         p_revision_id: parsed.revision_id,
         p_path: path,
       },
-      remainingMs,
+      signal,
+      request.signal,
     );
     if (!fileRes.ok) {
       if (fileRes.missingFile) {
@@ -365,6 +392,8 @@ export async function handleProjectCodegraph(
     });
   }
 
+  if (signal.aborted) return aborted();
+
   // 3) Build graph (no cache, no source/checkout fallback).
   let graph: unknown;
   try {
@@ -386,6 +415,8 @@ export async function handleProjectCodegraph(
   } catch {
     return err(400, "Graph could not be built from the selected context.");
   }
+
+  if (signal.aborted) return aborted();
 
   let body: string;
   try {

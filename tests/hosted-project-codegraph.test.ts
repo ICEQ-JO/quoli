@@ -98,11 +98,9 @@ function req(body: unknown, headers: Record<string, string> = {}) {
 const GOOD_BODY = { project_id: PID, source_id: SID, revision_id: RID, paths: ["src/a.ts"] };
 
 async function readJson(res: Response) {
-  return {
-    status: res.status,
-    body: (await res.json()) as Record<string, unknown>,
-    headers: res.headers,
-  };
+  // biome-ignore lint/suspicious/noExplicitAny: test response body shape varies per case
+  const body = (await res.json()) as any;
+  return { status: res.status, body, headers: res.headers };
 }
 
 test("success builds bounded graph from exact manifest+file RPC envelopes (auth forwarded)", async () => {
@@ -589,4 +587,175 @@ test("aggregate admitted bytes over 8MiB fails before build", async () => {
   const r = await readJson(await handleProjectCodegraph(req({ ...GOOD_BODY, paths }), ENV, send));
   assert.equal(r.status, 413);
   assert.ok(fileCalls < 18); // stopped before reading remaining files / build
+});
+
+test("abort while manifest fetch waits returns controlled response promptly with no file reads", async () => {
+  const ac = new AbortController();
+  let fileCalls = 0;
+  const send: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("read_file")) fileCalls++;
+    const signal = init?.signal as AbortSignal | undefined;
+    return await new Promise<Response>((_resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("late")), 500);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    });
+  };
+  const p = handleProjectCodegraph(
+    new Request("https://app.example.test/api/project-codegraph", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://app.example.test",
+        host: "app.example.test",
+        authorization: "Bearer tok",
+      },
+      body: JSON.stringify(GOOD_BODY),
+      signal: ac.signal,
+    }),
+    ENV,
+    send,
+    { totalMs: 5000 },
+  );
+  setTimeout(() => ac.abort(), 20);
+  const start = Date.now();
+  const out = await readJson(await p);
+  assert.ok(Date.now() - start < 1000);
+  assert.equal(out.status, 400);
+  assert.equal(out.body.error, "Request was aborted.");
+  assert.equal(fileCalls, 0);
+});
+
+test("abort after file headers with stalled body stops promptly with no further RPC/build", async () => {
+  const ac = new AbortController();
+  let manifestCalls = 0;
+  let fileCalls = 0;
+  const send: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest")) {
+      manifestCalls++;
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    }
+    fileCalls++;
+    return new Response(
+      new ReadableStream({
+        start() {
+          /* never close */
+        },
+      }),
+      { status: 200 },
+    );
+  };
+  const p = handleProjectCodegraph(
+    new Request("https://app.example.test/api/project-codegraph", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://app.example.test",
+        host: "app.example.test",
+        authorization: "Bearer tok",
+      },
+      body: JSON.stringify({ ...GOOD_BODY, paths: ["src/a.ts", "src/b.ts"] }),
+      signal: ac.signal,
+    }),
+    ENV,
+    send,
+    { totalMs: 5000 },
+  );
+  setTimeout(() => ac.abort(), 30);
+  const start = Date.now();
+  const out = await readJson(await p);
+  assert.ok(Date.now() - start < 1000);
+  assert.equal(out.status, 400);
+  assert.equal(out.body.error, "Request was aborted.");
+  assert.equal(manifestCalls, 1);
+  assert.equal(fileCalls, 1);
+});
+
+test("early oversize resolves promptly even if underlying cancel never settles", async () => {
+  let pulls = 0;
+  const chunk = new Uint8Array(300 * 1024).fill(97); // 300KiB per chunk
+  const send: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest")) {
+      return new Response(
+        new ReadableStream({
+          pull(c) {
+            pulls++;
+            c.enqueue(chunk); // never ends, would exceed 2MiB cap
+          },
+          cancel() {
+            return new Promise(() => {
+              /* never settles */
+            });
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("no", { status: 404 });
+  };
+  const start = Date.now();
+  const out = await readJson(
+    await handleProjectCodegraph(req(GOOD_BODY), ENV, send, { totalMs: 5000 }),
+  );
+  assert.ok(Date.now() - start < 1000);
+  assert.equal(out.status, 413);
+  assert.ok(pulls <= 10);
+});
+
+test("shared total deadline applies across individually successful delayed RPCs", async () => {
+  let fileCalls = 0;
+  const send: typeof fetch = async (url, init) => {
+    const signal = init?.signal as AbortSignal | undefined;
+    if (String(url).endsWith("read_manifest")) {
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, 20);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(t);
+            reject(new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    }
+    fileCalls++;
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, 40);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    });
+    const b = JSON.parse(String(init?.body ?? "{}"));
+    return new Response(JSON.stringify(fileEnvelope(b.p_path, "export const a = 1;\n")), {
+      status: 200,
+    });
+  };
+  const start = Date.now();
+  const out = await readJson(
+    await handleProjectCodegraph(
+      req({ ...GOOD_BODY, paths: ["src/a.ts", "src/b.ts"] }),
+      ENV,
+      send,
+      { totalMs: 70 }, // 20 (manifest) + 40 (file 1) = 60 ok, but 60+40 (file 2) would exceed
+    ),
+  );
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 1000);
+  assert.equal(out.status, 502); // deadline hit (not a per-request reset)
+  assert.equal(out.body.error, "Context service unavailable.");
+  assert.ok(fileCalls >= 1); // first file started
+  assert.ok(fileCalls <= 2); // did not complete all reads/build after total budget
 });
