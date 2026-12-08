@@ -391,6 +391,403 @@ test("rejects sensitive paths, invalid UTF-8 bytes, and oversized content", asyn
   }
 });
 
+test("rejects NUL content but allows empty and exact 512KiB content", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    assert.throws(
+      () =>
+        outbox.stage({
+          revisionId: REV,
+          revisionDigest: DIGEST,
+          path: "src/a.ts",
+          contentText: "a\0b",
+        }),
+      /invalid/i,
+    );
+
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/empty.ts",
+      contentText: "",
+    });
+    let calls: Array<Record<string, unknown>> = [];
+    const s1 = await outbox.flush({
+      now: 1,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        calls.push(body);
+        return Response.json(
+          ack({
+            path: "src/empty.ts",
+            client_content_sha256: String(body.p_client_content_sha256),
+            redaction_applied: false,
+            size_bytes: 0,
+            stored_sha256: String(body.p_client_content_sha256),
+          }),
+        );
+      },
+    });
+    assert.equal(s1.pending, false);
+    assert.equal(calls[0].p_content_text, "");
+    outbox.close();
+
+    const outbox2 = new ProjectContextFileOutbox(f.root);
+    const exact = "x".repeat(512 * 1024);
+    outbox2.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/big.ts",
+      contentText: exact,
+    });
+    calls = [];
+    const s2 = await outbox2.flush({
+      now: 2,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        calls.push(body);
+        return Response.json(
+          ack({
+            path: "src/big.ts",
+            revision_id: REV,
+            client_content_sha256: String(body.p_client_content_sha256),
+            redaction_applied: false,
+            size_bytes: 512 * 1024,
+            stored_sha256: String(body.p_client_content_sha256),
+          }),
+        );
+      },
+    });
+    assert.equal(s2.pending, false);
+    assert.equal(Buffer.byteLength(String(calls[0].p_content_text), "utf8"), 512 * 1024);
+    outbox2.close();
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("authorization/schema/PT409 responses block and retain pending without clearing", async () => {
+  const cases = [
+    {
+      name: "authorization",
+      res: () =>
+        new Response(JSON.stringify({ code: "28000" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        }),
+    },
+    {
+      name: "schema",
+      res: () =>
+        new Response(JSON.stringify({ code: "22023" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    },
+    {
+      name: "conflict",
+      res: () =>
+        new Response(JSON.stringify({ code: "PT409" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+    },
+  ] as const;
+  for (const c of cases) {
+    const f = await fixture();
+    try {
+      const outbox = new ProjectContextFileOutbox(f.root);
+      outbox.stage({
+        revisionId: REV,
+        revisionDigest: DIGEST,
+        path: "src/app.ts",
+        contentText: "ok",
+      });
+      const s = await outbox.flush({ now: 1, fetchImpl: async () => c.res() });
+      assert.equal(s.pending, true, c.name);
+      assert.equal(s.blocked, true, c.name);
+      assert.equal(
+        s.lastError,
+        c.name === "authorization"
+          ? "authorization"
+          : c.name === "conflict"
+            ? "conflict"
+            : "schema",
+      );
+      outbox.close();
+      const db = new DatabaseSync(dbPath(f.root), { readOnly: true });
+      try {
+        const pending = db.prepare("SELECT COUNT(*) AS n FROM pending").get() as { n: number };
+        assert.equal(pending.n, 1, c.name);
+      } finally {
+        db.close();
+      }
+    } finally {
+      f.cleanup();
+    }
+  }
+});
+
+test("mismatching redaction_applied=false ACK keeps pending", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "hello",
+    });
+    const badHash = await outbox.flush({
+      now: 1,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Response.json(
+          ack({
+            client_content_sha256: String(body.p_client_content_sha256),
+            redaction_applied: false,
+            size_bytes: Buffer.byteLength(String(body.p_content_text), "utf8"),
+            stored_sha256: "0".repeat(64),
+          }),
+        );
+      },
+    });
+    assert.equal(badHash.pending, true);
+    assert.equal(badHash.lastError, "protocol");
+
+    const badSize = await outbox.flush({
+      now: 10_000,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const hash = String(body.p_client_content_sha256);
+        return Response.json(
+          ack({
+            client_content_sha256: hash,
+            redaction_applied: false,
+            size_bytes: 1,
+            stored_sha256: hash,
+          }),
+        );
+      },
+    });
+    assert.equal(badSize.pending, true);
+    assert.equal(badSize.lastError, "protocol");
+    outbox.close();
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("corrupted pending row is blocked without transmission", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "token=sk-abcdefghijklmnopqrstuvwxyz1234567890",
+    });
+    outbox.close();
+    const db = new DatabaseSync(dbPath(f.root));
+    try {
+      // Corrupt: put raw secret back and break hash/bytes.
+      db.prepare(
+        "UPDATE pending SET content_text=?, client_content_sha256=?, bytes=? WHERE project_id=? AND source_id=?",
+      ).run("token=sk-abcdefghijklmnopqrstuvwxyz1234567890", "f".repeat(64), 999, PROJECT, SOURCE);
+    } finally {
+      db.close();
+    }
+
+    const outbox2 = new ProjectContextFileOutbox(f.root);
+    let calls = 0;
+    const s = await outbox2.flush({
+      now: 1,
+      fetchImpl: async () => {
+        calls += 1;
+        return Response.json(ack());
+      },
+    });
+    outbox2.close();
+    assert.equal(calls, 0);
+    assert.equal(s.pending, true);
+    assert.equal(s.blocked, true);
+    assert.equal(s.lastError, "schema");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("new source/project binding cannot stage second pending row or send old backlog", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "ok",
+    });
+    outbox.close();
+    const original = new DatabaseSync(dbPath(f.root), { readOnly: true });
+    let rowBefore: Record<string, unknown>;
+    try {
+      rowBefore = original.prepare("SELECT * FROM pending").get() as Record<string, unknown>;
+    } finally {
+      original.close();
+    }
+
+    const variants = [
+      {
+        name: "source",
+        projectId: PROJECT,
+        sourceId: "20000000-0000-4000-8000-000000000099",
+        credential: CREDENTIAL,
+        serviceUrl: "http://127.0.0.1:9",
+        key: "public-synthetic",
+      },
+      {
+        name: "project",
+        projectId: "10000000-0000-4000-8000-000000000099",
+        sourceId: SOURCE,
+        credential: CREDENTIAL,
+        serviceUrl: "http://127.0.0.1:9",
+        key: "public-synthetic",
+      },
+      {
+        name: "credential",
+        projectId: PROJECT,
+        sourceId: SOURCE,
+        credential: `qp_${"c".repeat(64)}`,
+        serviceUrl: "http://127.0.0.1:9",
+        key: "public-synthetic",
+      },
+      {
+        name: "service",
+        projectId: PROJECT,
+        sourceId: SOURCE,
+        credential: CREDENTIAL,
+        serviceUrl: "http://127.0.0.1:10",
+        key: "public-synthetic",
+      },
+      {
+        name: "key",
+        projectId: PROJECT,
+        sourceId: SOURCE,
+        credential: CREDENTIAL,
+        serviceUrl: "http://127.0.0.1:9",
+        key: "other-key",
+      },
+    ];
+    for (const v of variants) {
+      const file = projectLinkFile(f.root);
+      const link = JSON.parse((await import("node:fs")).readFileSync(file, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      link.projectId = v.projectId;
+      link.sourceId = v.sourceId;
+      link.credential = v.credential;
+      link.service = { url: v.serviceUrl, publishableKey: v.key };
+      writeFileSync(file, JSON.stringify(link));
+      let calls = 0;
+      const o = new ProjectContextFileOutbox(f.root);
+      assert.throws(
+        () =>
+          o.stage({
+            revisionId: "40000000-0000-4000-8000-000000000001",
+            revisionDigest: DIGEST,
+            path: "src/other.ts",
+            contentText: "other",
+          }),
+        /reconnect explicitly|connection changed|blocked|pending/i,
+        v.name,
+      );
+      // Flush must not transmit old backlog under a different authority.
+      try {
+        await o.flush({
+          now: 1000,
+          fetchImpl: async () => {
+            calls += 1;
+            return Response.json(ack());
+          },
+        });
+      } catch {
+        // acceptable when binding/key changed for same source row
+      }
+      o.close();
+      assert.equal(calls, 0, v.name);
+      const db = new DatabaseSync(dbPath(f.root), { readOnly: true });
+      try {
+        const rows = db.prepare("SELECT * FROM pending").all() as Array<Record<string, unknown>>;
+        assert.equal(rows.length, 1, v.name);
+        assert.deepEqual(rows[0], rowBefore, v.name);
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("held response with binding changed before ack application keeps pending and applies no success", async () => {
+  const f = await fixture();
+  try {
+    let release: (() => void) | null = null;
+    const hold = new Promise<void>((r) => {
+      release = () => r();
+    });
+    const outbox = new ProjectContextFileOutbox(f.root);
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "ok",
+    });
+    const flush = outbox.flush({
+      now: 1,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        await hold;
+        return Response.json(
+          ack({
+            client_content_sha256: String(body.p_client_content_sha256),
+            redaction_applied: false,
+            size_bytes: Buffer.byteLength(String(body.p_content_text), "utf8"),
+            stored_sha256: String(body.p_client_content_sha256),
+          }),
+        );
+      },
+    });
+    await delay(50);
+    const file = projectLinkFile(f.root);
+    const link = JSON.parse((await import("node:fs")).readFileSync(file, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    link.credential = `qp_${"d".repeat(64)}`;
+    writeFileSync(file, JSON.stringify(link));
+    (release as (() => void) | null)?.();
+    const status = await flush;
+    outbox.close();
+    assert.equal(status.pending, true);
+    assert.equal(status.lastDeliveredDigest, null);
+    const db = new DatabaseSync(dbPath(f.root), { readOnly: true });
+    try {
+      const row = db
+        .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
+        .get(PROJECT, SOURCE) as { n: number };
+      assert.equal(Number(row.n), 1);
+    } finally {
+      db.close();
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("two real Node processes: leased send blocks second process and pending is not replaced", async () => {
   let server: ReturnType<typeof createServer> | null = null;
   const children: Array<ReturnType<typeof spawn>> = [];
@@ -404,7 +801,7 @@ test("two real Node processes: leased send blocks second process and pending is 
 
     let release: (() => void) | null = null;
     const hold = new Promise<void>((r) => {
-      release = r;
+      release = () => r();
     });
     const calls: Array<Record<string, unknown>> = [];
     server = createServer(async (req, res) => {
@@ -432,9 +829,8 @@ test("two real Node processes: leased send blocks second process and pending is 
       res.end(JSON.stringify(reply));
     });
     const srv = server;
-    if (!srv) throw new Error("server not started");
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-    const port = (server.address() as { port: number }).port;
+    const port = (srv.address() as { port: number }).port;
 
     await linkProject(
       root,
@@ -461,17 +857,40 @@ test("two real Node processes: leased send blocks second process and pending is 
       contentText: "hello",
     });
     outbox.close();
+    const before = new DatabaseSync(dbPath(root), { readOnly: true });
+    const rowBefore = before
+      .prepare("SELECT * FROM pending WHERE project_id=? AND source_id=?")
+      .get(PROJECT, SOURCE) as Record<string, unknown>;
+    before.close();
 
     const modulePath = join(process.cwd(), "server/project-context-files.ts");
-    const script = join(temp, "worker.mjs");
+    const flushScript = join(temp, "flush.mjs");
     writeFileSync(
-      script,
+      flushScript,
       `
       import { ProjectContextFileOutbox } from ${JSON.stringify(modulePath)};
       const outbox = new ProjectContextFileOutbox(process.env.ROOT);
       try {
         const s = await outbox.flush({ now: Date.now() });
-        process.stdout.write(JSON.stringify(s));
+        process.stdout.write(JSON.stringify({ ok: true, status: s }));
+      } catch (e) {
+        process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
+      } finally {
+        outbox.close();
+      }
+    `,
+    );
+    const stageScript = join(temp, "stage.mjs");
+    writeFileSync(
+      stageScript,
+      `
+      import { ProjectContextFileOutbox } from ${JSON.stringify(modulePath)};
+      const outbox = new ProjectContextFileOutbox(process.env.ROOT);
+      try {
+        const s = outbox.stage({ revisionId: ${JSON.stringify("40000000-0000-4000-8000-000000000001")}, revisionDigest: ${JSON.stringify(DIGEST)}, path: "src/other.ts", contentText: "different" });
+        process.stdout.write(JSON.stringify({ ok: true, status: s }));
+      } catch (e) {
+        process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
       } finally {
         outbox.close();
       }
@@ -479,13 +898,21 @@ test("two real Node processes: leased send blocks second process and pending is 
     );
 
     const env = { ...process.env, ROOT: root, QUOLI_HOME: join(temp, "home") };
-    const child1 = spawn(process.execPath, ["--import", "tsx", script], {
+    const child1 = spawn(process.execPath, ["--import", "tsx", flushScript], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     children.push(child1);
+    let out1 = "";
+    let err1 = "";
+    child1.stdout.on("data", (d) => {
+      out1 += String(d);
+    });
+    child1.stderr.on("data", (d) => {
+      err1 += String(d);
+    });
 
-    // Explicit barrier: wait until server received first request and lease is visible.
+    // Explicit barrier: request received and lease visible.
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       if (calls.length === 1) {
@@ -503,42 +930,72 @@ test("two real Node processes: leased send blocks second process and pending is 
     }
     assert.equal(calls.length, 1, "first process should have sent one request");
 
-    // Second process attempts flush while first is leased/held.
-    const child2 = spawn(process.execPath, ["--import", "tsx", script], {
+    // Child2 attempts a different stage while first request/lease is held.
+    const child2 = spawn(process.execPath, ["--import", "tsx", stageScript], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     children.push(child2);
     let out2 = "";
+    let err2 = "";
     child2.stdout.on("data", (d) => {
       out2 += String(d);
+    });
+    child2.stderr.on("data", (d) => {
+      err2 += String(d);
     });
     const code2 = await Promise.race([
       new Promise<number>((r) => child2.on("close", (code) => r(code ?? 1))),
       delay(10_000).then(() => -1),
     ]);
-    assert.equal(code2, 0, `child2 exit ${code2}`);
-    const status2 = JSON.parse(out2 || "{}") as { pending?: boolean };
-    assert.equal(status2.pending, true);
-    assert.equal(calls.length, 1, "second process must not send while lease is held");
+    assert.equal(code2, 0, `child2 exit ${code2} ${err2}`);
+    const stage2 = JSON.parse(out2 || "{}") as { ok?: boolean; error?: string };
+    assert.equal(stage2.ok, false);
+    assert.match(String(stage2.error), /pending|changed|blocked|reconnect/i);
+
+    const during = new DatabaseSync(dbPath(root), { readOnly: true });
+    try {
+      const rowDuring = during
+        .prepare("SELECT * FROM pending WHERE project_id=? AND source_id=?")
+        .get(PROJECT, SOURCE) as Record<string, unknown>;
+      assert.deepEqual(rowDuring, rowBefore);
+    } finally {
+      during.close();
+    }
+    assert.equal(calls.length, 1, "second process must not send or replace pending");
 
     // Release first request.
-    if (release) release();
-    let out1 = "";
-    child1.stdout.on("data", (d) => {
-      out1 += String(d);
-    });
-    const code1 = await new Promise<number>((r) => child1.on("close", (code) => r(code ?? 1)));
-    assert.equal(code1, 0);
-    const status1 = JSON.parse(out1 || "{}") as { pending?: boolean };
-    assert.equal(status1.pending, false);
+    const rel = release as (() => void) | null;
+    rel?.();
+    const code1 = await Promise.race([
+      new Promise<number>((r) => child1.on("close", (code) => r(code ?? 1))),
+      delay(10_000).then(() => -1),
+    ]);
+    assert.equal(code1, 0, `child1 exit ${code1} ${err1}`);
+    const flush1 = JSON.parse(out1 || "{}") as { ok?: boolean; status?: { pending?: boolean } };
+    assert.equal(flush1.ok, true);
+    assert.equal(flush1.status?.pending, false);
     assert.equal(calls.length, 1);
   } finally {
-    for (const c of children)
+    for (const c of children) {
       try {
         c.kill("SIGKILL");
       } catch {}
-    await new Promise<void>((r) => server?.close(() => r()) ?? r());
+    }
+    for (const c of children) {
+      if (c.exitCode === null && c.signalCode === null) {
+        await Promise.race([
+          new Promise<void>((r) => c.once("close", () => r())),
+          delay(2_000).then(() => undefined),
+        ]);
+      }
+    }
+    await new Promise<void>((r) => {
+      if (!server) return r();
+      (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      server.close(() => r());
+    });
+    assert.equal(children.filter((c) => c.exitCode === null && c.signalCode === null).length, 0);
     if (oldHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = oldHome;
     rmSync(temp, { recursive: true, force: true });

@@ -68,19 +68,43 @@ export function isSafeContextFilePath(path: unknown): path is string {
 }
 
 function wellFormed(text: string): boolean {
-  // Node 20+: isWellFormed exists; fallback to encodeURIComponent check.
-  const s = text as string & { isWellFormed?: () => boolean };
-  if (typeof s.isWellFormed === "function") return s.isWellFormed();
-  try {
-    encodeURIComponent(text);
-    return true;
-  } catch {
-    return false;
-  }
+  return (text as string & { isWellFormed: () => boolean }).isWellFormed();
+}
+
+function hasNul(text: string): boolean {
+  return text.includes("\0");
 }
 
 function sha256Hex(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function validPendingRow(row: PendingRow, link: ProjectLink, key: string): boolean {
+  if (row.project_id !== link.projectId || row.source_id !== link.sourceId) return false;
+  if (row.binding_key !== key) return false;
+  if (typeof row.revision_id !== "string" || !UUID.test(row.revision_id)) return false;
+  if (typeof row.revision_digest !== "string" || !DIGEST.test(row.revision_digest)) return false;
+  if (!isSafeContextFilePath(row.path) || !wellFormed(row.path)) return false;
+  if (
+    typeof row.content_text !== "string" ||
+    !wellFormed(row.content_text) ||
+    hasNul(row.content_text)
+  )
+    return false;
+  const bytes = Buffer.byteLength(row.content_text, "utf8");
+  if (bytes <= 0 && row.content_text !== "") {
+    return false;
+  }
+  if (bytes > PROJECT_CONTEXT_MAX_FILE_BYTES) return false;
+  if (typeof row.bytes !== "number" || !Number.isInteger(row.bytes) || row.bytes !== bytes)
+    return false;
+  if (typeof row.client_content_sha256 !== "string" || !HEX64.test(row.client_content_sha256))
+    return false;
+  if (row.client_content_sha256 !== sha256Hex(row.content_text)) return false;
+  // Immutable request: stored content must already be redaction-stable.
+  if (redact(row.content_text) !== row.content_text) return false;
+  if (typeof row.created_at !== "string" || !row.created_at) return false;
+  return true;
 }
 
 export interface ProjectContextFileRequest {
@@ -137,8 +161,11 @@ function isAck(value: unknown, link: ProjectLink, req: PendingRow): value is Pro
     v.size_bytes > PROJECT_CONTEXT_MAX_FILE_BYTES
   )
     return false;
-  // Server may redact further; stored hash/size correspond to stored content the server reports.
-  // We cannot verify stored hash without stored text, but we require strict shape and identity.
+  if (v.redaction_applied === false) {
+    if (v.stored_sha256 !== req.client_content_sha256) return false;
+    if (v.size_bytes !== req.bytes) return false;
+  }
+  // When redaction_applied is true, server may redact further; hash/size may differ.
   return true;
 }
 
@@ -276,9 +303,9 @@ export class ProjectContextFileOutbox {
   private anyPending(): PendingRow | null {
     const row = this.db
       .prepare(
-        "SELECT project_id,source_id,binding_key,revision_id,revision_digest,path,content_text,client_content_sha256,bytes,created_at FROM pending WHERE project_id=? AND source_id=?",
+        "SELECT project_id,source_id,binding_key,revision_id,revision_digest,path,content_text,client_content_sha256,bytes,created_at FROM pending LIMIT 1",
       )
-      .get(this.link.projectId, this.link.sourceId) as PendingRow | undefined;
+      .get() as PendingRow | undefined;
     return row ?? null;
   }
 
@@ -291,34 +318,42 @@ export class ProjectContextFileOutbox {
       link.projectId === this.link.projectId &&
       link.sourceId === this.link.sourceId;
     const pending = sameBinding ? this.currentPending() : null;
-    const state = this.db
-      .prepare(
-        "SELECT blocked,error,retry_at,last_delivered_digest,last_delivered_path,last_delivered_at FROM delivery WHERE project_id=? AND source_id=?",
-      )
-      .get(this.link.projectId, this.link.sourceId) as
-      | {
-          blocked: number;
-          error: string | null;
-          retry_at: number;
-          last_delivered_digest: string | null;
-          last_delivered_path: string | null;
-          last_delivered_at: string | null;
-        }
-      | undefined;
+    const foreignPending = this.anyPending();
+    const foreign =
+      !!foreignPending &&
+      (foreignPending.binding_key !== this.key ||
+        foreignPending.project_id !== this.link.projectId ||
+        foreignPending.source_id !== this.link.sourceId);
+    const state = sameBinding
+      ? (this.db
+          .prepare(
+            "SELECT blocked,error,retry_at,last_delivered_digest,last_delivered_path,last_delivered_at FROM delivery WHERE project_id=? AND source_id=?",
+          )
+          .get(this.link.projectId, this.link.sourceId) as
+          | {
+              blocked: number;
+              error: string | null;
+              retry_at: number;
+              last_delivered_digest: string | null;
+              last_delivered_path: string | null;
+              last_delivered_at: string | null;
+            }
+          | undefined)
+      : undefined;
     return {
       connected: sameBinding,
       projectId: this.link.projectId,
       sourceId: this.link.sourceId,
-      pending: !!pending,
+      pending: !!pending || !!foreignPending,
       pendingRevisionId: pending?.revision_id ?? null,
       pendingPath: pending?.path ?? null,
       pendingBytes: pending?.bytes ?? null,
-      blocked: !sameBinding || !!state?.blocked,
-      lastError: state?.error ?? null,
-      retryAt: Number(state?.retry_at ?? 0),
-      lastDeliveredDigest: state?.last_delivered_digest ?? null,
-      lastDeliveredPath: state?.last_delivered_path ?? null,
-      lastDeliveredAt: state?.last_delivered_at ?? null,
+      blocked: !sameBinding || !!state?.blocked || !!foreignPending,
+      lastError: sameBinding ? (state?.error ?? null) : null,
+      retryAt: sameBinding ? Number(state?.retry_at ?? 0) : 0,
+      lastDeliveredDigest: sameBinding ? (state?.last_delivered_digest ?? null) : null,
+      lastDeliveredPath: sameBinding ? (state?.last_delivered_path ?? null) : null,
+      lastDeliveredAt: sameBinding ? (state?.last_delivered_at ?? null) : null,
     };
   }
 
@@ -330,7 +365,11 @@ export class ProjectContextFileOutbox {
       err("Revision digest is invalid");
     if (!isSafeContextFilePath(req.path) || !wellFormed(req.path))
       err("File path is not eligible for publication");
-    if (typeof req.contentText !== "string" || !wellFormed(req.contentText))
+    if (
+      typeof req.contentText !== "string" ||
+      !wellFormed(req.contentText) ||
+      hasNul(req.contentText)
+    )
       err("File content is invalid");
     const bytes = Buffer.byteLength(req.contentText, "utf8");
     if (bytes > PROJECT_CONTEXT_MAX_FILE_BYTES) err("File content exceeds the supported limit");
@@ -353,7 +392,11 @@ export class ProjectContextFileOutbox {
         err("Project file delivery is blocked; resolve the connection before publishing");
       const existing = this.anyPending();
       if (existing) {
-        if (existing.binding_key !== this.key) {
+        if (
+          existing.binding_key !== this.key ||
+          existing.project_id !== link.projectId ||
+          existing.source_id !== link.sourceId
+        ) {
           this.db.exec("COMMIT");
           err("Project connection changed; reconnect explicitly");
         }
@@ -420,6 +463,14 @@ export class ProjectContextFileOutbox {
         return this.status();
       }
       const live = this.requireCurrentBinding();
+      if (!validPendingRow(row, live, this.key)) {
+        this.db
+          .prepare(
+            "UPDATE delivery SET attempts=0,retry_at=0,blocked=1,error=?,lease=NULL,lease_until=0 WHERE project_id=? AND source_id=? AND lease=?",
+          )
+          .run("schema", link.projectId, link.sourceId, lease);
+        return this.status();
+      }
       const svc = projectService(live.service);
       const url = `${svc.url}/rest/v1/rpc/project_context_publish_file`;
       const body = JSON.stringify({
@@ -470,49 +521,61 @@ export class ProjectContextFileOutbox {
           } else if (!isAck(reply, live, row)) {
             failure = "protocol";
           } else {
-            delivered = {
-              digest: reply.stored_sha256,
-              path: reply.path,
-              at: new Date().toISOString(),
-            };
-            this.db.exec("BEGIN IMMEDIATE");
-            try {
-              const active = this.db
-                .prepare(
-                  "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
-                )
-                .get(live.projectId, live.sourceId) as
-                | { lease: string | null; binding_key: string }
-                | undefined;
-              if (active?.lease === lease && active.binding_key === this.key) {
-                this.db
+            const post = loadProjectLink(this.root);
+            const postKey = post ? bindingKey(post) : null;
+            const same =
+              !!post &&
+              postKey === this.key &&
+              post.root === this.root &&
+              post.projectId === live.projectId &&
+              post.sourceId === live.sourceId;
+            if (!same) {
+              failure = "authorization";
+            } else {
+              delivered = {
+                digest: reply.stored_sha256,
+                path: reply.path,
+                at: new Date().toISOString(),
+              };
+              this.db.exec("BEGIN IMMEDIATE");
+              try {
+                const active = this.db
                   .prepare(
-                    "DELETE FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND revision_id=? AND path=? AND client_content_sha256=?",
+                    "SELECT lease,binding_key FROM delivery WHERE project_id=? AND source_id=?",
                   )
-                  .run(
-                    live.projectId,
-                    live.sourceId,
-                    this.key,
-                    row.revision_id,
-                    row.path,
-                    row.client_content_sha256,
-                  );
-                this.db
-                  .prepare(
-                    "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0,lease=NULL,lease_until=0,last_delivered_digest=?,last_delivered_path=?,last_delivered_at=? WHERE project_id=? AND source_id=?",
-                  )
-                  .run(
-                    delivered.digest,
-                    delivered.path,
-                    delivered.at,
-                    live.projectId,
-                    live.sourceId,
-                  );
+                  .get(live.projectId, live.sourceId) as
+                  | { lease: string | null; binding_key: string }
+                  | undefined;
+                if (active?.lease === lease && active.binding_key === this.key) {
+                  this.db
+                    .prepare(
+                      "DELETE FROM pending WHERE project_id=? AND source_id=? AND binding_key=? AND revision_id=? AND path=? AND client_content_sha256=?",
+                    )
+                    .run(
+                      live.projectId,
+                      live.sourceId,
+                      this.key,
+                      row.revision_id,
+                      row.path,
+                      row.client_content_sha256,
+                    );
+                  this.db
+                    .prepare(
+                      "UPDATE delivery SET attempts=0,retry_at=0,error=NULL,blocked=0,lease=NULL,lease_until=0,last_delivered_digest=?,last_delivered_path=?,last_delivered_at=? WHERE project_id=? AND source_id=?",
+                    )
+                    .run(
+                      delivered.digest,
+                      delivered.path,
+                      delivered.at,
+                      live.projectId,
+                      live.sourceId,
+                    );
+                }
+                this.db.exec("COMMIT");
+              } catch (e) {
+                if (this.db.isTransaction) this.db.exec("ROLLBACK");
+                throw e;
               }
-              this.db.exec("COMMIT");
-            } catch (e) {
-              if (this.db.isTransaction) this.db.exec("ROLLBACK");
-              throw e;
             }
           }
         }

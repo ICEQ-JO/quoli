@@ -70,3 +70,7 @@ Date: 2026-12-08. Status: local component + synthetic tests (not wired into CLI/
 - `/home/iceq/.nvm/versions/node/v24.16.0/bin/node --import tsx --test tests/project-context-files.test.ts` (synthetic loopback/isolated homes): pass.
 - Targeted regressions: `tests/project-link.test.ts`, `tests/project-context-delivery.test.ts`, `tests/project-outbox.test.ts` pass on Node 24.
 - `npm run -s typecheck`, `npm run -s build`, and Biome check on touched files: pass (see worker report for exact output).
+
+Review fixes (#193 follow-up): one-pending-total is enforced across the whole journal (not only current source/project); a different binding cannot stage a second row and cannot send old backlog. Flush revalidates persisted row shape/identity/bytes/hash/redaction stability (and rejects NUL) before transmit and blocks invalid rows with no send. ACKs with `redaction_applied=false` must match client hash and queued UTF-8 size. After a response, binding is revalidated before deleting pending/recording success. Status hides stale delivered fields when binding differs.
+
+Limits remain: no CLI/capture/UI/SQL wiring, no real service/runtime proof, redaction is best-effort (known secret shapes only), and no end-user/production readiness claim.
