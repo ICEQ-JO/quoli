@@ -1,6 +1,6 @@
 # Hosted Code reader (Phase 2 / #203)
 
-Date: 2026-12-08. Status: bounded hosted Code reader in the project workspace (local code + synthetic checks).
+Date: 2026-12-08. Status: bounded hosted Code reader in the isolated owner-test preview; not production promotion.
 
 Issue: [#203](https://github.com/ICEQ-JO/quoli/issues/203) (Phase 2/5, M). Depends on #142/#177/#189/#193 and #199/#200.
 
@@ -31,6 +31,6 @@ Issue: [#203](https://github.com/ICEQ-JO/quoli/issues/203) (Phase 2/5, M). Depen
 
 ## Evidence / limits
 
-- No real Supabase/Auth/Storage/project RPCs were called; no private sessions/credentials/source code used.
+- Primary verified the integrated reader against managed Supabase Auth/RPCs using a synthetic account and explicitly published synthetic file: exact content/hash/revision, collapsed details, reload, desktop/mobile, zero page errors/overflow. No private sessions or captured user source was used. Storage is not used by this bounded Postgres text path.
 - Browser check requires local Playwright module + Chrome (`QUOLI_PLAYWRIGHT_MODULE`, `QUOLI_CHROME`).
 - Screenshots are synthetic populated Code views (`desktop-code.png`, `mobile-code.png`).

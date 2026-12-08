@@ -467,6 +467,40 @@ test("rejects NUL content but allows empty and exact 512KiB content", async () =
   }
 });
 
+test("file publish sends apikey without Authorization bearer", async () => {
+  const f = await fixture();
+  try {
+    const outbox = new ProjectContextFileOutbox(f.root);
+    outbox.stage({
+      revisionId: REV,
+      revisionDigest: DIGEST,
+      path: "src/app.ts",
+      contentText: "ok",
+    });
+    let headers: Record<string, string> = {};
+    await outbox.flush({
+      now: 1,
+      fetchImpl: async (_u, init) => {
+        headers = Object.fromEntries(new Headers(init?.headers).entries());
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Response.json(
+          ack({
+            client_content_sha256: String(body.p_client_content_sha256),
+            stored_sha256: String(body.p_client_content_sha256),
+            redaction_applied: false,
+            size_bytes: Buffer.byteLength(String(body.p_content_text), "utf8"),
+          }),
+        );
+      },
+    });
+    assert.equal(headers.apikey, "public-synthetic");
+    assert.equal("authorization" in headers, false);
+    outbox.close();
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("authorization/schema/PT409 responses block and retain pending without clearing", async () => {
   const cases = [
     {

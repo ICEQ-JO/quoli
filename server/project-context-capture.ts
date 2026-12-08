@@ -248,6 +248,7 @@ function fail(reason: string): never {
 export interface CapturedContext {
   manifest: ProjectContextManifest;
   recordedAt: string;
+  selectedFile?: { path: string; contentText: string };
 }
 
 function normalizeGitPath(s: string): { path: string; nestedRepo: boolean } {
@@ -358,9 +359,14 @@ function readBoundedRegularFile(
 
 export function captureProjectContext(
   rootInput: string,
-  hooks: { afterProbe?: (path: string) => void } = {},
+  opts: { afterProbe?: (path: string) => void; selectPath?: string } = {},
 ): CapturedContext {
   const root = canonicalRoot(rootInput);
+  const selectPath = opts.selectPath;
+  if (selectPath !== undefined) {
+    if (!validPathShape(selectPath) || sensitiveName(selectPath) || redactionChanges(selectPath))
+      throw new Error("Selected file path is not eligible for publication");
+  }
   const observed = new Map<string, Stats>();
   observe(root, lstatSync(root), observed);
   const recordedAt = new Date().toISOString();
@@ -437,6 +443,7 @@ export function captureProjectContext(
   const seen = new Set<string>();
   const nestedRepoDirs = new Set<string>(nestedRepoCandidates);
   let totalBytes = 0;
+  let selectedFile: { path: string; contentText: string } | undefined;
 
   const addOmission = (path: string, reason: ProjectContextOmissionReason) => {
     if (!validPathShape(path) || redactionChanges(path))
@@ -575,7 +582,7 @@ export function captureProjectContext(
     }
     if (real2 !== real) fail("Checkout changed during capture; retry the publish");
     observe(abs, lst2, observed);
-    hooks.afterProbe?.(path);
+    opts.afterProbe?.(path);
 
     if (content.length > PROJECT_CONTEXT_MAX_FILE_BYTES) {
       addOmission(path, "oversized");
@@ -597,6 +604,11 @@ export function captureProjectContext(
     if (totalBytes > PROJECT_CONTEXT_MAX_TOTAL_BYTES)
       fail("Checkout inventory exceeds the supported limit");
     addFile({ path, kind, blob_sha, size_bytes: content.length, text: true, old_path: oldPath });
+    if (selectPath !== undefined && path === selectPath) {
+      const decoded = decodeUtf8Strict(content);
+      if (decoded === null) fail("Selected file is not eligible for publication");
+      selectedFile = { path, contentText: redact(decoded) };
+    }
   }
 
   files.sort((a, b) => cmpUtf8(a.path, b.path));
@@ -681,5 +693,7 @@ export function captureProjectContext(
     if (!sameIdentity(st, current)) fail("Checkout changed during capture; retry the publish");
   }
 
-  return { manifest, recordedAt };
+  if (selectPath !== undefined && !selectedFile)
+    fail("Selected file is not eligible for publication");
+  return { manifest, recordedAt, ...(selectedFile ? { selectedFile } : {}) };
 }

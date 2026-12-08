@@ -75,3 +75,13 @@ Review fixes (#193 follow-up): one-pending-total is enforced across the whole jo
 
 Limits remain: no CLI/capture/UI/SQL wiring, no real service/runtime proof, redaction is best-effort (known secret shapes only), and no end-user/production readiness claim.
 Follow-up fix: status reports pending/blocked from actual foreign-pending rows (own staged/offline pending is not blocked), filters delivered state by binding_key, classifies non-JSON 401/403 as authorization without parsing body, and the two-process test also proves a concurrent flush cannot send while leased.
+
+## Explicit CLI capture/publish (B2/#196)
+
+Date: 2026-12-08. Status: local CLI wiring + synthetic tests (not deployed).
+
+- `quoli project context publish-file <absolute-repo-path> <repo-relative-path>` publishes one explicitly selected eligible file.
+- The command validates the requested path before capture, retries existing queued file delivery unchanged before new filesystem capture, and reports a pending mismatch when a different file is already queued.
+- New captures settle prior metadata pending first, then capture manifest + selected file text in the same safe no-follow/mutation-checked pass. Selected file redacted text is held only in memory for that attempt.
+- Manifest is staged/flushed first; file bytes are staged only after an exact manifest ACK receipt for that staged sequence. A lost manifest ACK may leave metadata pending with no durably queued file bytes (partial coverage); retry settles metadata then captures a new revision if needed.
+- No watcher/hook/bulk upload. Output is generic non-secret JSON; nonzero on pending/blocked/mismatch/incomplete/failure.

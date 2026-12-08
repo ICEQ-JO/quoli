@@ -10,6 +10,7 @@ import {
 } from "../shared/project-context.ts";
 import { validateRepo } from "./connect.ts";
 import { captureProjectContext } from "./project-context-capture.ts";
+import { isSafeContextFilePath, ProjectContextFileOutbox } from "./project-context-files.ts";
 import {
   loadProjectLink,
   type ProjectLink,
@@ -480,7 +481,11 @@ export class ProjectContextOutbox {
   }: {
     fetchImpl?: typeof fetch;
     now?: number;
-  } = {}): Promise<ContextDeliveryStatus> {
+  } = {}): Promise<
+    ContextDeliveryStatus & {
+      publishedReceipt?: { revisionId: string; revisionDigest: string; sequence: number };
+    }
+  > {
     const link = this.requireCurrentBinding();
     const lease = randomUUID();
     const claimed = this.db
@@ -491,6 +496,9 @@ export class ProjectContextOutbox {
     let failure: Failure | null = null;
     let publishedDigest: string | null = null;
     let publishedAt: string | null = null;
+    let publishedReceipt:
+      | { revisionId: string; revisionDigest: string; sequence: number }
+      | undefined;
     try {
       const row = this.db
         .prepare(
@@ -585,7 +593,7 @@ export class ProjectContextOutbox {
                         | { lease: string | null; binding_key: string }
                         | undefined;
                       if (active?.lease === lease && active.binding_key === this.key) {
-                        this.db
+                        const deleted = this.db
                           .prepare(
                             "DELETE FROM pending WHERE project_id=? AND source_id=? AND sequence=? AND binding_key=?",
                           )
@@ -600,6 +608,13 @@ export class ProjectContextOutbox {
                             "UPDATE source_state SET last_published_digest=?, last_published_at=? WHERE project_id=? AND source_id=?",
                           )
                           .run(publishedDigest, publishedAt, live.projectId, live.sourceId);
+                        if (Number(deleted.changes) > 0) {
+                          publishedReceipt = {
+                            revisionId: reply.revision_id,
+                            revisionDigest: reply.revision_digest,
+                            sequence: Number(row.sequence),
+                          };
+                        }
                       }
                       this.db.exec("COMMIT");
                     } catch (e) {
@@ -643,7 +658,7 @@ export class ProjectContextOutbox {
         )
         .run(this.link.projectId, this.link.sourceId, lease);
     }
-    return this.status();
+    return { ...this.status(), ...(publishedReceipt ? { publishedReceipt } : {}) };
   }
 
   close() {
@@ -696,51 +711,260 @@ export async function publishProjectContext(
   }
 }
 
-export async function projectContextCli(args: string[]): Promise<number> {
-  if (args.length !== 2 || args[0] !== "publish") {
-    console.error("Usage: quoli project context publish <absolute-repo-path>");
-    return 1;
-  }
+export async function publishProjectContextFile(
+  rootInput: string,
+  requestedPath: string,
+  options: { fetchImpl?: typeof fetch; now?: () => number } = {},
+): Promise<{
+  published: boolean;
+  pending: boolean;
+  blocked: boolean;
+  incomplete: boolean;
+  status: "delivered" | "pending" | "blocked" | "mismatch" | "incomplete";
+  path: string;
+  pendingPath?: string;
+  sequence: number | null;
+  revisionId: string | null;
+  revisionDigest: string | null;
+}> {
+  const root = validateRepo(rootInput);
+  if (!isSafeContextFilePath(requestedPath))
+    err("Selected file path is not eligible for publication");
+  const path = requestedPath;
+
+  const link = loadProjectLink(root);
+  if (!link) err("No valid project connection for this checkout");
+  if (link.root !== root) err("Project connection does not match this checkout");
+  if (link.consent !== "full-project-v1") err("Project connection is missing required consent");
+  projectService(link.service);
+
+  const fileOutbox = new ProjectContextFileOutbox(root);
+  const manifestOutbox = new ProjectContextOutbox(root);
   try {
-    const result = await publishProjectContext(args[1]);
-    const published =
-      result.lastPublishedDigest !== null && result.pendingForSource === 0 && !result.blocked;
-    console.log(
-      JSON.stringify({
-        published,
-        pending: result.pendingForSource > 0,
-        blocked: result.blocked,
-        status: published ? PROJECT_CONTEXT_STATUS : "pending",
-        sequence: result.sequence,
-        digest: result.lastPublishedDigest,
-      }),
-    );
-    return published ? 0 : 1;
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : "Project context publish unavailable";
-    const safe = [
-      "No valid project connection for this checkout",
-      "Project connection is missing required consent",
-      "Project connection does not match this checkout",
-      "Project delivery state is unavailable",
-      "Project connection changed; reconnect explicitly",
-      "Project context delivery is blocked; resolve the connection before publishing",
-      "Manifest exceeds the supported limit",
-      "Manifest is invalid",
-      "Manifest timestamp is invalid",
-      "Checkout inventory exceeds the supported limit",
-      "Checkout changed during capture; retry the publish",
-      "Unable to inspect checkout status",
-      "Unable to inspect tracked files",
-      "Not a git repository top level",
-      "Unsupported checkout state",
-      "Checkout contains a path that cannot be represented safely",
-      "Checkout inventory is invalid",
-      "Checkout cannot be captured safely on this platform",
-    ].includes(msg)
-      ? msg
-      : "Project context publish unavailable";
-    console.error(safe);
-    return 1;
+    const now = options.now ?? Date.now;
+
+    // Retry existing file pending unchanged before any new capture.
+    const existingFile = fileOutbox.pendingForCurrentBinding();
+    if (existingFile) {
+      if (existingFile.path !== path) {
+        const st = fileOutbox.status();
+        return {
+          published: false,
+          pending: true,
+          blocked: !!st.blocked,
+          incomplete: false,
+          status: "mismatch",
+          path,
+          pendingPath: existingFile.path,
+          sequence: null,
+          revisionId: existingFile.revisionId,
+          revisionDigest: existingFile.revisionDigest,
+        };
+      }
+      const flushed = await fileOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
+      const delivered = !!flushed.deliveredReceipt;
+      return {
+        published: delivered,
+        pending: !delivered,
+        blocked: !!flushed.blocked,
+        incomplete: !delivered,
+        status: delivered ? "delivered" : flushed.blocked ? "blocked" : "pending",
+        path,
+        sequence: null,
+        revisionId: existingFile.revisionId,
+        revisionDigest: existingFile.revisionDigest,
+      };
+    }
+
+    // Settle any prior metadata pending before capturing a new file.
+    await manifestOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
+    const afterSettle = manifestOutbox.status();
+    if (afterSettle.blocked || afterSettle.pendingForSource > 0) {
+      return {
+        published: false,
+        pending: afterSettle.pendingForSource > 0,
+        blocked: !!afterSettle.blocked,
+        incomplete: true,
+        status: afterSettle.blocked ? "blocked" : "incomplete",
+        path,
+        sequence: null,
+        revisionId: null,
+        revisionDigest: null,
+      };
+    }
+
+    // Capture manifest + selected file bytes together (single pass).
+    const captured = captureProjectContext(root, { selectPath: path });
+    if (!captured.selectedFile) err("Selected file is not eligible for publication");
+
+    // Revalidate before persistence.
+    const live = loadProjectLink(root);
+    if (!live || bindingKey(live) !== bindingKey(link))
+      err("Project connection changed; reconnect explicitly");
+
+    const staged = manifestOutbox.stageCaptured(captured.manifest, captured.recordedAt);
+    if (staged.reused) {
+      // Another process won/reused a different pending; do not attach selected bytes.
+      const st = manifestOutbox.status();
+      return {
+        published: false,
+        pending: st.pendingForSource > 0,
+        blocked: !!st.blocked,
+        incomplete: true,
+        status: st.blocked ? "blocked" : "incomplete",
+        path,
+        sequence: staged.sequence,
+        revisionId: null,
+        revisionDigest: null,
+      };
+    }
+
+    const manifestFlush = await manifestOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
+    const receipt = manifestFlush.publishedReceipt;
+    if (!receipt || receipt.sequence !== staged.sequence) {
+      const st = manifestOutbox.status();
+      return {
+        published: false,
+        pending: st.pendingForSource > 0,
+        blocked: !!st.blocked,
+        incomplete: true,
+        status: st.blocked ? "blocked" : "incomplete",
+        path,
+        sequence: staged.sequence,
+        revisionId: null,
+        revisionDigest: null,
+      };
+    }
+
+    // Revalidate authority before staging file against the receipt.
+    const post = loadProjectLink(root);
+    if (!post || bindingKey(post) !== bindingKey(link))
+      err("Project connection changed; reconnect explicitly");
+
+    fileOutbox.stage({
+      revisionId: receipt.revisionId,
+      revisionDigest: receipt.revisionDigest,
+      path: captured.selectedFile.path,
+      contentText: captured.selectedFile.contentText,
+    });
+    const fileFlush = await fileOutbox.flush({ fetchImpl: options.fetchImpl, now: now() });
+    const delivered = !!fileFlush.deliveredReceipt;
+    return {
+      published: delivered,
+      pending: !delivered,
+      blocked: !!fileFlush.blocked,
+      incomplete: !delivered,
+      status: delivered ? "delivered" : fileFlush.blocked ? "blocked" : "pending",
+      path,
+      sequence: receipt.sequence,
+      revisionId: receipt.revisionId,
+      revisionDigest: receipt.revisionDigest,
+    };
+  } finally {
+    fileOutbox.close();
+    manifestOutbox.close();
   }
+}
+
+export async function projectContextCli(args: string[]): Promise<number> {
+  if (args.length === 2 && args[0] === "publish") {
+    try {
+      const result = await publishProjectContext(args[1]);
+      const published =
+        result.lastPublishedDigest !== null && result.pendingForSource === 0 && !result.blocked;
+      console.log(
+        JSON.stringify({
+          published,
+          pending: result.pendingForSource > 0,
+          blocked: result.blocked,
+          status: published ? PROJECT_CONTEXT_STATUS : "pending",
+          sequence: result.sequence,
+          digest: result.lastPublishedDigest,
+        }),
+      );
+      return published ? 0 : 1;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Project context publish unavailable";
+      const safe = new Set([
+        "No valid project connection for this checkout",
+        "Project connection is missing required consent",
+        "Project connection does not match this checkout",
+        "Project delivery state is unavailable",
+        "Project connection changed; reconnect explicitly",
+        "Project context delivery is blocked; resolve the connection before publishing",
+        "Manifest exceeds the supported limit",
+        "Manifest is invalid",
+        "Manifest timestamp is invalid",
+        "Checkout inventory exceeds the supported limit",
+        "Checkout changed during capture; retry the publish",
+        "Unable to inspect checkout status",
+        "Unable to inspect tracked files",
+        "Not a git repository top level",
+        "Unsupported checkout state",
+        "Checkout contains a path that cannot be represented safely",
+        "Checkout inventory is invalid",
+        "Checkout cannot be captured safely on this platform",
+      ]);
+      console.error(safe.has(msg) ? msg : "Project context publish unavailable");
+      return 1;
+    }
+  }
+
+  if (args.length === 3 && args[0] === "publish-file") {
+    try {
+      const result = await publishProjectContextFile(args[1], args[2]);
+      console.log(
+        JSON.stringify({
+          published: result.published,
+          pending: result.pending,
+          blocked: result.blocked,
+          incomplete: result.incomplete,
+          status: result.status,
+          path: result.path,
+          ...(result.pendingPath ? { pendingPath: result.pendingPath } : {}),
+          sequence: result.sequence,
+          revisionId: result.revisionId,
+          revisionDigest: result.revisionDigest,
+        }),
+      );
+      return result.published ? 0 : 1;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Project context file publish unavailable";
+      const safe = new Set([
+        "No valid project connection for this checkout",
+        "Project connection is missing required consent",
+        "Project connection does not match this checkout",
+        "Project delivery state is unavailable",
+        "Project connection changed; reconnect explicitly",
+        "Project context delivery is blocked; resolve the connection before publishing",
+        "Project file delivery is blocked; resolve the connection before publishing",
+        "A different file delivery is already pending",
+        "Manifest exceeds the supported limit",
+        "Manifest is invalid",
+        "Manifest timestamp is invalid",
+        "Checkout inventory exceeds the supported limit",
+        "Checkout changed during capture; retry the publish",
+        "Unable to inspect checkout status",
+        "Unable to inspect tracked files",
+        "Not a git repository top level",
+        "Unsupported checkout state",
+        "Checkout contains a path that cannot be represented safely",
+        "Checkout inventory is invalid",
+        "Checkout cannot be captured safely on this platform",
+        "Selected file path is not eligible for publication",
+        "Selected file is not eligible for publication",
+        "File content is invalid",
+        "File content exceeds the supported limit",
+        "Revision id is invalid",
+        "Revision digest is invalid",
+      ]);
+      console.error(safe.has(msg) ? msg : "Project context file publish unavailable");
+      return 1;
+    }
+  }
+
+  console.error(
+    "Usage: quoli project context publish <absolute-repo-path> | publish-file <absolute-repo-path> <repo-relative-path>",
+  );
+  return 1;
 }
