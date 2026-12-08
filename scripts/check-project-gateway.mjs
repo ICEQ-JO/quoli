@@ -1919,6 +1919,137 @@ async function main() {
     );
     log("invalid file publish requests rejected with no inserts");
 
+    // --- packaged CLI publish-file over real gateway (synthetic, no private data) ---
+    mark("context-file-cli-prepare");
+    const cliFilePath = "cli-proof.txt";
+    const cliFileText = "hello from packaged cli\n";
+    const cliFileSha = createHash("sha256").update(cliFileText).digest("hex");
+    writeFileSync(join(root, cliFilePath), cliFileText);
+    // Direct HTTP manifest publishes above advanced server sequences; keep local outbox
+    // sequence ahead of them so this CLI case proves the packaged command, not seq conflicts.
+    const ctxSeqDb = new DatabaseSync(contextDbPath);
+    try {
+      const pendingManifest = ctxSeqDb
+        .prepare("SELECT COUNT(*) AS n FROM pending WHERE project_id=? AND source_id=?")
+        .get(projectId, sourceId);
+      assert.equal(
+        Number(pendingManifest.n),
+        0,
+        "manifest pending should be clear before CLI publish-file",
+      );
+      ctxSeqDb
+        .prepare("UPDATE source_state SET next_sequence=? WHERE project_id=? AND source_id=?")
+        .run(100, projectId, sourceId);
+    } finally {
+      ctxSeqDb.close();
+    }
+
+    mark("context-file-cli-publish");
+    const publishFileCli = await runAsync(
+      process.execPath,
+      [cli, "project", "context", "publish-file", root, cliFilePath],
+      {
+        cwd: root,
+        env: contextEnv,
+        timeout: 60_000,
+      },
+    );
+    const publishFileCliRaw = `${publishFileCli.stdout || ""}${publishFileCli.stderr || ""}`;
+    assertNoSecrets(publishFileCliRaw, "context publish-file cli output");
+    const publishFileCliStatus = JSON.parse(String(publishFileCli.stdout || "{}").trim() || "{}");
+    assert.equal(
+      publishFileCli.status,
+      0,
+      `context publish-file cli failed: ${safe(publishFileCliRaw).slice(0, 500)}`,
+    );
+    assert.equal(publishFileCliStatus.published, true);
+    assert.equal(publishFileCliStatus.pending, false);
+    assert.equal(publishFileCliStatus.blocked, false);
+    assert.equal(publishFileCliStatus.incomplete, false);
+    assert.equal(publishFileCliStatus.status, "delivered");
+    assert.equal(publishFileCliStatus.path, cliFilePath);
+    assert.equal(publishFileCliStatus.sequence, 100);
+    assert.match(String(publishFileCliStatus.revisionId || ""), /^[0-9a-f-]{36}$/);
+    assert.match(String(publishFileCliStatus.revisionDigest || ""), /^sha256:[0-9a-f]{64}$/);
+
+    mark("context-file-cli-owner-read");
+    const cliFileRead = await httpJson(`${base}/rpc/project_context_read_file`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: {
+        p_project_id: projectId,
+        p_source_id: sourceId,
+        p_revision_id: publishFileCliStatus.revisionId,
+        p_path: cliFilePath,
+      },
+    });
+    const cliFileReadRaw = JSON.stringify(cliFileRead.json ?? cliFileRead.text);
+    assertNoSecrets(cliFileReadRaw, "context publish-file cli owner read");
+    assert.equal(
+      cliFileRead.status,
+      200,
+      `cli publish-file owner read status ${cliFileRead.status}: ${safe(cliFileReadRaw).slice(0, 400)}`,
+    );
+    assert.equal(cliFileRead.json?.project_id, projectId);
+    assert.equal(cliFileRead.json?.source_id, sourceId);
+    assert.equal(cliFileRead.json?.revision_id, publishFileCliStatus.revisionId);
+    assert.equal(cliFileRead.json?.revision_digest, publishFileCliStatus.revisionDigest);
+    assert.equal(cliFileRead.json?.path, cliFilePath);
+    assert.equal(cliFileRead.json?.content_text, cliFileText);
+    assert.equal(cliFileRead.json?.redaction_applied, false);
+    assert.equal(cliFileRead.json?.client_content_sha256, cliFileSha);
+    assert.equal(cliFileRead.json?.stored_sha256, cliFileSha);
+    assert.equal(cliFileRead.json?.size_bytes, Buffer.byteLength(cliFileText));
+    assert.equal(
+      createHash("sha256")
+        .update(String(cliFileRead.json?.content_text || ""))
+        .digest("hex"),
+      cliFileRead.json?.stored_sha256,
+    );
+
+    const cliManifestRead = await httpJson(`${base}/rpc/project_context_read_manifest`, {
+      method: "POST",
+      headers: authHeaders(ownerToken(ownerA)),
+      body: { p_project_id: projectId, p_source_id: sourceId },
+    });
+    assertNoSecrets(
+      JSON.stringify(cliManifestRead.json ?? cliManifestRead.text),
+      "context publish-file cli manifest read",
+    );
+    assert.equal(cliManifestRead.status, 200);
+    const cliManifestFiles = new Map(
+      (cliManifestRead.json?.manifest?.files || []).map((f) => [f.path, f]),
+    );
+    assert.equal(cliManifestFiles.get(cliFilePath)?.kind, "untracked");
+    assert.equal(
+      (cliManifestRead.json?.manifest?.files || []).some((f) => f.path === cliFilePath),
+      true,
+      "manifest read must include the CLI-published file path",
+    );
+
+    const cliFileRows = JSON.parse(
+      psql(`select coalesce(json_agg(json_build_object(
+      'revision_id', revision_id::text,
+      'revision_digest', revision_digest,
+      'path', path,
+      'content_text', content_text,
+      'client_content_sha256', client_content_sha256,
+      'stored_sha256', stored_sha256,
+      'size_bytes', size_bytes,
+      'redaction_applied', redaction_applied
+    )), '[]'::json) from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}' and revision_id='${publishFileCliStatus.revisionId}' and path='${cliFilePath.replace(/'/g, "''")}';`),
+    );
+    assert.equal(cliFileRows.length, 1, "CLI publish-file should create exactly one file row");
+    assert.equal(cliFileRows[0].revision_id, publishFileCliStatus.revisionId);
+    assert.equal(cliFileRows[0].revision_digest, publishFileCliStatus.revisionDigest);
+    assert.equal(cliFileRows[0].path, cliFilePath);
+    assert.equal(cliFileRows[0].content_text, cliFileText);
+    assert.equal(cliFileRows[0].client_content_sha256, cliFileSha);
+    assert.equal(cliFileRows[0].stored_sha256, cliFileSha);
+    assert.equal(Number(cliFileRows[0].size_bytes), Buffer.byteLength(cliFileText));
+    assert.equal(cliFileRows[0].redaction_applied, false);
+    log("packaged CLI publish-file delivered and owner read returned exact source");
+
     mark("revoke-source");
     const revokeRes = await httpJson(`${base}/rpc/project_source_revoke`, {
       method: "POST",
@@ -2087,6 +2218,11 @@ async function main() {
 
     // Revoked source cannot publish file; owner can still read retained admitted file.
     mark("context-file-after-revoke");
+    const rowsBeforeRevokedFilePub = JSON.parse(
+      psql(
+        `select count(*)::int from public.project_context_file_blobs where project_id='${projectId}' and source_id='${sourceId}';`,
+      ),
+    );
     const revokedFilePub = await httpJson(`${base}/rpc/project_context_publish_file`, {
       method: "POST",
       headers: anonHeaders(),
@@ -2135,7 +2271,7 @@ async function main() {
     );
     assert.equal(
       rowsAfterRevokedPub,
-      rowsAfterInvalid,
+      rowsBeforeRevokedFilePub,
       "revoked file publish must not insert rows",
     );
     log("revoked file publish denied; retained owner read still works");
