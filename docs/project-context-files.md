@@ -51,3 +51,22 @@ Envelope (`schema_version=1`): `project_id, source_id, revision_id, path, status
 
 - `scripts/test-project-context-file-blobs.sh` (disposable `quoli_project_test_*` DB, required prior migrations applied transactionally, pgTAP plan/exact-count canaries, precise codec SQLSTATE assertions for JSON Unicode NUL / invalid UTF-8 with no inserted rows, duplicate/conflict/revoke/quota two-session races with named waiter + advisory ready marker + `pg_blocking_pids` observed barrier).
 - Regressions: `scripts/test-project-connections.sh`, `scripts/test-project-ingest.sh`, `scripts/test-project-context-manifest.sh`.
+
+## Client delivery component (B2, #193)
+
+Date: 2026-12-08. Status: local component + synthetic tests (not wired into CLI/capture/UI; not deployed).
+
+`server/project-context-files.ts` stages one immutable redacted file request at a time for an explicit admitted revision (`revision_id`, `revision_digest`, `path`, `content_text`). It does not read source files from the filesystem.
+
+- Binding/authority: requires an existing exact-root `full-project-v1` project link and revalidates the full binding (root/project/source/credential/service/public key fingerprint) before DB state access and before HTTP transmit. A changed binding blocks the local delivery state and does not reassign or send old pending content.
+- Redaction/persistence: applies `server/redact.ts` before any new SQLite persistence, hash, or transmission. The stored/transmitted hash is sha256 of the exact redacted UTF-8 text sent as `p_content_text`/`p_client_content_sha256`. Redaction is best-effort (known secret shapes only); false negative is possible.
+- Journal: private SQLite (`.context-files.db`, WAL, `synchronous=FULL`, busy timeout) stores one pending row per source plus delivery state/lease. No raw credential is stored; the authority fingerprint is a hash.
+- Limits/shape: rejects unsafe/sensitive paths, non-well-formed Unicode strings, and content over `PROJECT_CONTEXT_MAX_FILE_BYTES` (512 KiB). One pending total; existing pending is not overwritten. Same request may be staged as reused.
+- Transport: POSTs `project_context_publish_file` with bounded 10s timeout and `redirect:"error"`. Only an exact successful ACK (schema/identity/revision/path/status/duplicate/hash/byte shape) clears pending. Server may redact further, so stored hash may differ from client hash. Invalid/network/ambiguous replies keep pending; auth/schema/PT409/quota mark blocked with generic diagnostics.
+- Not proven: real repo capture wiring, CLI commands, hook/background upload, hosted UI, managed deployment, or end-user readiness.
+
+### Evidence
+
+- `/home/iceq/.nvm/versions/node/v24.16.0/bin/node --import tsx --test tests/project-context-files.test.ts` (synthetic loopback/isolated homes): pass.
+- Targeted regressions: `tests/project-link.test.ts`, `tests/project-context-delivery.test.ts`, `tests/project-outbox.test.ts` pass on Node 24.
+- `npm run -s typecheck`, `npm run -s build`, and Biome check on touched files: pass (see worker report for exact output).
