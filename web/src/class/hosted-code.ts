@@ -131,6 +131,14 @@ export function isDigest(value: unknown): value is string {
 export function isSha(value: unknown): value is string {
   return typeof value === "string" && SHA.test(value);
 }
+function charLen(value: string): number {
+  return Array.from(value).length;
+}
+function normTs(value: string): string {
+  const m = ISO_TZ.exec(value);
+  const tz = m?.[8] ?? "";
+  return /^[+-]\d{2}$/.test(tz) ? `${value}:00` : value;
+}
 function isIsoTimestamp(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const m = ISO_TZ.exec(value);
@@ -144,7 +152,7 @@ function isIsoTimestamp(value: unknown): value is string {
   if (mo < 1 || mo > 12 || h > 23 || mi > 59 || sec > 59) return false;
   const maxDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   if (d < 1 || d > maxDay) return false;
-  const t = Date.parse(value);
+  const t = Date.parse(normTs(value));
   return !Number.isNaN(t);
 }
 function isSafeInt(value: unknown, min: number, max: number): value is number {
@@ -153,12 +161,34 @@ function isSafeInt(value: unknown, min: number, max: number): value is number {
 
 export function isSafeManifestPath(value: unknown): value is string {
   if (typeof value !== "string") return false;
-  if (value.length < 1 || value.length > 512) return false;
+  if (charLen(value) < 1 || charLen(value) > 512) return false;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char rejection for path safety
   if (/[\x00-\x1f\x7f\\:]/.test(value) || value.startsWith("/")) return false;
   const parts = value.split("/");
   if (parts.length === 0) return false;
   return parts.every((p) => p !== "" && p !== "." && p !== "..");
+}
+
+function utf8Bytes(value: string): Uint8Array {
+  return new TextEncoder().encode(value);
+}
+function cmpUtf8(a: string, b: string): number {
+  const aa = utf8Bytes(a);
+  const bb = utf8Bytes(b);
+  const len = Math.min(aa.length, bb.length);
+  for (let i = 0; i < len; i++) {
+    const da = aa[i];
+    const db = bb[i];
+    if (da !== db) return da - db;
+  }
+  return aa.length - bb.length;
+}
+function isWellFormedText(value: string): boolean {
+  if (value.includes("\0")) return false;
+  // Reject unpaired surrogates.
+  const maybe = (value as unknown as { toWellFormed?: () => string }).toWellFormed;
+  if (typeof maybe === "function") return value === maybe.call(value);
+  return !/(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/.test(value);
 }
 
 export function parseManifestFile(value: unknown): ManifestFile | null {
@@ -198,7 +228,9 @@ export function parseManifestOmission(value: unknown): ManifestOmission | null {
 
 function sortedUniquePaths(items: { path: string }[]): boolean {
   for (let i = 0; i < items.length; i++) {
-    if (i > 0 && items[i - 1].path >= items[i].path) return false;
+    const p = items[i].path;
+    const prev = i > 0 ? items[i - 1].path : null;
+    if (prev !== null && cmpUtf8(prev, p) >= 0) return false;
   }
   return true;
 }
@@ -232,6 +264,9 @@ export function parseManifest(value: unknown): Manifest | null {
   )
     return null;
   if (!Array.isArray(value.files) || !Array.isArray(value.omissions)) return null;
+  if (value.files.length > 5000 || value.omissions.length > 5000) return null;
+  if (value.files.length + value.omissions.length > 5000) return null;
+  if (utf8ByteLength(JSON.stringify(value)) > MAX_MANIFEST_BYTES) return null;
   const files: ManifestFile[] = [];
   const omissions: ManifestOmission[] = [];
   const seen = new Set<string>();
@@ -250,7 +285,6 @@ export function parseManifest(value: unknown): Manifest | null {
     omissions.push(p);
   }
   if (!sortedUniquePaths(files) || !sortedUniquePaths(omissions)) return null;
-  if (files.length + omissions.length > 5000) return null;
   return {
     schema_version: 1,
     policy_version: "project-context-manifest-v1",
@@ -305,7 +339,7 @@ export function parseManifestRevision(value: unknown): ManifestRevision | null {
 
 export function parseManifestEnvelope(
   value: unknown,
-  ctx: { project_id: string; source_id: string },
+  ctx: { project_id: string; source_id: string; revision_id?: string | null },
 ): ManifestEnvelope | null {
   if (!isObj(value)) return null;
   if (!hasOnlyKeys(value, ["schema_version", "project_id", "source_id", "revision", "manifest"]))
@@ -314,6 +348,7 @@ export function parseManifestEnvelope(
   if (!isUuid(value.project_id) || value.project_id !== ctx.project_id) return null;
   if (!isUuid(value.source_id) || value.source_id !== ctx.source_id) return null;
   if ((value.revision === null) !== (value.manifest === null)) return null;
+  if (ctx.revision_id && value.revision === null) return null;
   if (value.revision === null) {
     return {
       schema_version: 1,
@@ -326,8 +361,11 @@ export function parseManifestEnvelope(
   const revision = parseManifestRevision(value.revision);
   const manifest = parseManifest(value.manifest);
   if (!revision || !manifest) return null;
+  if (ctx.revision_id && revision.revision_id !== ctx.revision_id) return null;
   if (manifest.files.length !== revision.admitted_count) return null;
   if (manifest.omissions.length !== revision.omission_count) return null;
+  const total = manifest.files.reduce((n, f) => n + f.size_bytes, 0);
+  if (total !== revision.total_bytes) return null;
   return {
     schema_version: 1,
     project_id: ctx.project_id,
@@ -339,7 +377,13 @@ export function parseManifestEnvelope(
 
 export function parseFileReadEnvelope(
   value: unknown,
-  ctx: { project_id: string; source_id: string; revision_id: string; path: string },
+  ctx: {
+    project_id: string;
+    source_id: string;
+    revision_id: string;
+    path: string;
+    revision_digest?: string;
+  },
 ): FileReadEnvelope | null {
   if (!isObj(value)) return null;
   if (
@@ -364,13 +408,18 @@ export function parseFileReadEnvelope(
   if (!isUuid(value.source_id) || value.source_id !== ctx.source_id) return null;
   if (!isUuid(value.revision_id) || value.revision_id !== ctx.revision_id) return null;
   if (!isDigest(value.revision_digest)) return null;
+  if (ctx.revision_digest && value.revision_digest !== ctx.revision_digest) return null;
   if (!isSafeManifestPath(value.path) || value.path !== ctx.path) return null;
   if (!isSha(value.client_content_sha256) || !isSha(value.stored_sha256)) return null;
   if (typeof value.redaction_applied !== "boolean") return null;
   if (!isSafeInt(value.size_bytes, 0, MAX_FILE_BYTES)) return null;
   if (!isIsoTimestamp(value.admitted_at)) return null;
   if (typeof value.content_text !== "string") return null;
-  if (utf8ByteLength(value.content_text) !== value.size_bytes) return null;
+  if (!isWellFormedText(value.content_text)) return null;
+  const bytes = utf8ByteLength(value.content_text);
+  if (bytes !== value.size_bytes || bytes > MAX_FILE_BYTES) return null;
+  if (value.redaction_applied === false && value.client_content_sha256 !== value.stored_sha256)
+    return null;
   return {
     schema_version: 1,
     project_id: ctx.project_id,

@@ -53,7 +53,7 @@ type FileState =
       redactionApplied: boolean;
       admittedAt: string;
       revisionDigest: string;
-      computedSha256: string | null | "pending";
+      computedSha256: string;
     };
 
 function useMounted() {
@@ -185,7 +185,11 @@ export function HostedCode({
           setManifest({ kind: "error", message: formatError(error) });
           return;
         }
-        const parsed = parseManifestEnvelope(data, { project_id: projectId, source_id: sourceId });
+        const parsed = parseManifestEnvelope(data, {
+          project_id: projectId,
+          source_id: sourceId,
+          revision_id: revisionId,
+        });
         if (
           !mounted.current ||
           id !== manifestReq.current ||
@@ -228,7 +232,7 @@ export function HostedCode({
   }, [ref, loadManifest]);
 
   const loadFile = useCallback(
-    async (sourceId: string, revisionId: string, path: string) => {
+    async (sourceId: string, revisionId: string, path: string, revisionDigest: string) => {
       const id = ++fileReq.current;
       const epoch = fileEpoch.current;
       const projectAtCall = projectId;
@@ -269,6 +273,7 @@ export function HostedCode({
           source_id: sourceId,
           revision_id: revisionId,
           path,
+          revision_digest: revisionDigest,
         });
         if (
           !mounted.current ||
@@ -288,17 +293,6 @@ export function HostedCode({
           });
           return;
         }
-        setFileState({
-          kind: "ready",
-          content: parsed.content_text,
-          sizeBytes: parsed.size_bytes,
-          storedSha256: parsed.stored_sha256,
-          clientSha256: parsed.client_content_sha256,
-          redactionApplied: parsed.redaction_applied,
-          admittedAt: parsed.admitted_at,
-          revisionDigest: parsed.revision_digest,
-          computedSha256: "pending",
-        });
         const computed = await sha256Hex(parsed.content_text).catch(() => null);
         if (
           !mounted.current ||
@@ -311,9 +305,33 @@ export function HostedCode({
           refState.current?.path !== path
         )
           return;
-        setFileState((prev) =>
-          prev.kind === "ready" ? { ...prev, computedSha256: computed } : prev,
-        );
+        if (!computed) {
+          setFileState({
+            kind: "error",
+            message:
+              "Stored text hash could not be verified in this browser. The unverified file content is not shown.",
+          });
+          return;
+        }
+        if (computed !== parsed.stored_sha256) {
+          setFileState({
+            kind: "error",
+            message:
+              "Stored text hash mismatch. The file content is not shown because it could not be verified against the stored hash.",
+          });
+          return;
+        }
+        setFileState({
+          kind: "ready",
+          content: parsed.content_text,
+          sizeBytes: parsed.size_bytes,
+          storedSha256: parsed.stored_sha256,
+          clientSha256: parsed.client_content_sha256,
+          redactionApplied: parsed.redaction_applied,
+          admittedAt: parsed.admitted_at,
+          revisionDigest: parsed.revision_digest,
+          computedSha256: computed,
+        });
       } catch {
         if (
           !mounted.current ||
@@ -333,12 +351,26 @@ export function HostedCode({
   );
 
   useEffect(() => {
-    if (!ref?.path || !ref.revision_id) {
-      setFileState({ kind: "idle" });
+    const manifestReadyNow = manifest.kind === "ready" ? manifest.envelope : null;
+    const rev = manifestReadyNow?.revision;
+    if (!ref?.path || !ref.revision_id || !rev || !manifestReadyNow?.manifest) {
+      if (!ref?.path) setFileState({ kind: "idle" });
       return;
     }
-    void loadFile(ref.source_id, ref.revision_id, ref.path);
-  }, [ref, loadFile]);
+    if (rev.revision_id !== ref.revision_id) {
+      setFileState({ kind: "error", message: "The selected revision is not available." });
+      return;
+    }
+    const eligible = eligibleFiles(manifestReadyNow.manifest).some((f) => f.path === ref.path);
+    if (!eligible) {
+      setFileState({
+        kind: "error",
+        message: "The selected file is not in the admitted text inventory for this revision.",
+      });
+      return;
+    }
+    void loadFile(ref.source_id, ref.revision_id, ref.path, rev.revision_digest);
+  }, [ref, manifest, loadFile]);
 
   const manifestReady = manifest.kind === "ready" ? manifest.envelope : null;
   const files = useMemo(() => {

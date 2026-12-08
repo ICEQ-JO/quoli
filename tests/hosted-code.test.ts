@@ -260,3 +260,110 @@ test("hash/byte/redaction helpers are truthful", async () => {
   assert.equal(missingFileMessage({ code: "P0002", message: "file not found" }), true);
   assert.equal(missingFileMessage({ message: "nope" }), false);
 });
+
+test("parseManifestEnvelope binds requested revision and totals", () => {
+  const got = parseManifestEnvelope(manifestEnvelope, {
+    project_id: PID,
+    source_id: SID,
+    revision_id: RID,
+  });
+  assert.ok(got);
+  assert.equal(
+    parseManifestEnvelope(manifestEnvelope, {
+      project_id: PID,
+      source_id: SID,
+      revision_id: "33333333-3333-4333-8333-333333333334",
+    }),
+    null,
+  );
+  assert.equal(
+    parseManifestEnvelope(
+      { ...manifestEnvelope, revision: { ...revision, total_bytes: 999 } },
+      { project_id: PID, source_id: SID, revision_id: RID },
+    ),
+    null,
+  );
+});
+
+test("parseFileReadEnvelope rejects wrong digest/redaction/hash/text", () => {
+  const env = {
+    schema_version: 1,
+    project_id: PID,
+    source_id: SID,
+    revision_id: RID,
+    revision_digest: DIGEST,
+    path: "src/index.ts",
+    client_content_sha256: "b".repeat(64),
+    stored_sha256: "b".repeat(64),
+    redaction_applied: false,
+    size_bytes: 5,
+    admitted_at: "2026-12-08T00:00:02Z",
+    content_text: "hello",
+  };
+  const ctx = { project_id: PID, source_id: SID, revision_id: RID, path: "src/index.ts" };
+  assert.equal(
+    parseFileReadEnvelope(env, { ...ctx, revision_digest: `sha256:${"f".repeat(64)}` }),
+    null,
+  );
+  assert.equal(
+    parseFileReadEnvelope(
+      { ...env, client_content_sha256: "c".repeat(64), redaction_applied: false },
+      ctx,
+    ),
+    null,
+  );
+  assert.equal(parseFileReadEnvelope({ ...env, content_text: "he\0lo" }, ctx), null);
+  assert.equal(
+    parseFileReadEnvelope({ ...env, content_text: "he\uD800lo", size_bytes: 6 }, ctx),
+    null,
+  );
+});
+
+test("manifest paths use codepoint length and UTF-8 ordering; timestamps accept +00", () => {
+  const long = "a".repeat(256) + "😀".repeat(256) + ".ts"; // 515 codepoints
+  assert.equal(isSafeManifestPath(long), false);
+  const ok = "a".repeat(508) + ".ts"; // 511 codepoints
+  assert.equal(isSafeManifestPath(ok), true);
+  const m = {
+    ...manifest,
+    files: [
+      {
+        path: "U+E000.ts",
+        kind: "tracked" as const,
+        blob_sha: null,
+        size_bytes: 0,
+        text: true,
+        old_path: null,
+      },
+      {
+        path: "😀.ts",
+        kind: "tracked" as const,
+        blob_sha: null,
+        size_bytes: 0,
+        text: true,
+        old_path: null,
+      },
+    ],
+    omissions: [],
+  };
+  const env = {
+    ...manifestEnvelope,
+    manifest: m,
+    revision: { ...revision, file_count: 2, admitted_count: 2, omission_count: 0, total_bytes: 0 },
+  };
+  assert.ok(parseManifestEnvelope(env, { project_id: PID, source_id: SID }));
+  const bad = { ...m, files: [m.files[1], m.files[0]] };
+  assert.equal(
+    parseManifestEnvelope({ ...env, manifest: bad }, { project_id: PID, source_id: SID }),
+    null,
+  );
+  const tsEnv = {
+    ...manifestEnvelope,
+    revision: {
+      ...revision,
+      client_recorded_at: "2026-12-08T00:00:00+00",
+      received_at: "2026-12-08T00:00:01+00",
+    },
+  };
+  assert.ok(parseManifestEnvelope(tsEnv, { project_id: PID, source_id: SID }));
+});

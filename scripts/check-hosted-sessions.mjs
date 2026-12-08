@@ -452,37 +452,54 @@ function makeApi(state) {
     if (path.includes("/rest/v1/rpc/project_context_read_manifest")) {
       const req = await route.request().postDataJSON();
       state.manifestCalls.push(req);
-      if (state.delayManifest && `${req.p_project_id}:${req.p_source_id}` === state.delayManifest.key) {
+      if (
+        state.delayManifest &&
+        `${req.p_project_id}:${req.p_source_id}` === state.delayManifest.key
+      ) {
         const gate = state.delayManifest.gate;
         if (state.delayManifest.once) state.delayManifest = null;
         gate.started++;
         await gate.promise;
       }
-      if (typeof state.manifestResponse === "function") return reply(200, state.manifestResponse(req));
-      if (state.manifestError) return reply(state.manifestError.status ?? 400, state.manifestError.body ?? { message: "boom", code: state.manifestError.code });
+      if (typeof state.manifestResponse === "function")
+        return reply(200, state.manifestResponse(req));
+      if (state.manifestError)
+        return reply(
+          state.manifestError.status ?? 400,
+          state.manifestError.body ?? { message: "boom", code: state.manifestError.code },
+        );
       if (state.manifestResponse) return reply(200, state.manifestResponse);
       const key = `${req.p_project_id}\0${req.p_source_id}\0${req.p_revision_id ?? ""}`;
       const bySrc = `${req.p_project_id}\0${req.p_source_id}`;
-      const val = state.manifestBySource[key] ?? state.manifestBySource[bySrc] ?? {
-        schema_version: 1,
-        project_id: req.p_project_id,
-        source_id: req.p_source_id,
-        revision: null,
-        manifest: null,
-      };
+      const val = state.manifestBySource[key] ??
+        state.manifestBySource[bySrc] ?? {
+          schema_version: 1,
+          project_id: req.p_project_id,
+          source_id: req.p_source_id,
+          revision: null,
+          manifest: null,
+        };
       return reply(200, val);
     }
     if (path.includes("/rest/v1/rpc/project_context_read_file")) {
       const req = await route.request().postDataJSON();
       state.fileCalls.push(req);
-      if (state.delayFile && `${req.p_project_id}:${req.p_source_id}:${req.p_revision_id}:${req.p_path}` === state.delayFile.key) {
+      if (
+        state.delayFile &&
+        `${req.p_project_id}:${req.p_source_id}:${req.p_revision_id}:${req.p_path}` ===
+          state.delayFile.key
+      ) {
         const gate = state.delayFile.gate;
         if (state.delayFile.once) state.delayFile = null;
         gate.started++;
         await gate.promise;
       }
       if (typeof state.fileResponse === "function") return reply(200, state.fileResponse(req));
-      if (state.fileError) return reply(state.fileError.status ?? 400, state.fileError.body ?? { message: "boom", code: state.fileError.code });
+      if (state.fileError)
+        return reply(
+          state.fileError.status ?? 400,
+          state.fileError.body ?? { message: "boom", code: state.fileError.code },
+        );
       if (state.fileResponse) return reply(200, state.fileResponse);
       const key = `${req.p_project_id}\0${req.p_source_id}\0${req.p_revision_id}\0${req.p_path}`;
       const val = state.fileByKey[key];
@@ -2309,13 +2326,18 @@ async function runDesktop(browser, base, axeSource) {
 }
 
 async function runCodeDesktop(browser, base, axeSource) {
-  const { context, page, state } = await setupPage(browser, { width: 1360, height: 900 }, "desktop-code");
+  const { context, page, state } = await setupPage(
+    browser,
+    { width: 1360, height: 900 },
+    "desktop-code",
+  );
   // fixtures
   const RID1 = "44444444-4444-4444-8444-444444444441";
   const RID2 = "44444444-4444-4444-8444-444444444442";
   const DIG1 = "sha256:" + "1".repeat(64);
   const DIG2 = "sha256:" + "2".repeat(64);
-  const hostile = '<img src=x onerror=alert(1)>\\n<script>alert("x")</script>\\n[link](javascript:alert(1))';
+  const hostile =
+    '<img src=x onerror=alert(1)>\\n<script>alert("x")</script>\\n[link](javascript:alert(1))';
   const manifestA = {
     schema_version: 1,
     policy_version: "project-context-manifest-v1",
@@ -2323,8 +2345,22 @@ async function runCodeDesktop(browser, base, axeSource) {
     head_commit: "0123456789abcdef0123456789abcdef01234567",
     worktree_state: "clean",
     files: [
-      { path: "src/hello.ts", kind: "tracked", blob_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", size_bytes: hostile.length, text: true, old_path: null },
-      { path: "src/missing.ts", kind: "modified", blob_sha: null, size_bytes: 5, text: true, old_path: null },
+      {
+        path: "src/hello.ts",
+        kind: "tracked",
+        blob_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        size_bytes: hostile.length,
+        text: true,
+        old_path: null,
+      },
+      {
+        path: "src/missing.ts",
+        kind: "modified",
+        blob_sha: null,
+        size_bytes: 5,
+        text: true,
+        old_path: null,
+      },
     ],
     omissions: [{ path: ".env.local", reason: "sensitive_name" }],
   };
@@ -2342,9 +2378,16 @@ async function runCodeDesktop(browser, base, axeSource) {
     project_id: ALPHA,
     source_id: SRC_A,
     revision: {
-      revision_id: RID1, revision_digest: DIG1, status: "inventory_ready", client_sequence: 3,
-      client_recorded_at: "2026-12-08T00:00:00Z", received_at: "2026-12-08T00:00:01Z",
-      file_count: 3, admitted_count: 2, omission_count: 1, total_bytes: hostile.length + 5,
+      revision_id: RID1,
+      revision_digest: DIG1,
+      status: "inventory_ready",
+      client_sequence: 3,
+      client_recorded_at: "2026-12-08T00:00:00Z",
+      received_at: "2026-12-08T00:00:01Z",
+      file_count: 3,
+      admitted_count: 2,
+      omission_count: 1,
+      total_bytes: hostile.length + 5,
     },
     manifest: manifestA,
   };
@@ -2353,9 +2396,16 @@ async function runCodeDesktop(browser, base, axeSource) {
     project_id: ALPHA,
     source_id: SRC_B,
     revision: {
-      revision_id: RID2, revision_digest: DIG2, status: "inventory_ready", client_sequence: 1,
-      client_recorded_at: "2026-12-08T00:00:00Z", received_at: "2026-12-08T00:00:01Z",
-      file_count: 0, admitted_count: 0, omission_count: 0, total_bytes: 0,
+      revision_id: RID2,
+      revision_digest: DIG2,
+      status: "inventory_ready",
+      client_sequence: 1,
+      client_recorded_at: "2026-12-08T00:00:00Z",
+      received_at: "2026-12-08T00:00:01Z",
+      file_count: 0,
+      admitted_count: 0,
+      omission_count: 0,
+      total_bytes: 0,
     },
     manifest: manifestB,
   };
@@ -2391,13 +2441,23 @@ async function runCodeDesktop(browser, base, axeSource) {
   await srcSelect.selectOption(SRC_B);
   await code.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
   await code.getByText(RID2, { exact: false }).waitFor({ timeout: 10_000 });
-  await code.getByText("No admitted text files are available in this inventory.", { exact: false }).waitFor({ timeout: 10_000 });
+  await code
+    .getByText("No admitted text files are available in this inventory.", { exact: false })
+    .waitFor({ timeout: 10_000 });
   record("desktop:code-source-revoked");
 
   // empty inventory (no revision) is distinct
-  state.manifestResponse = (req) => ({ schema_version: 1, project_id: req.p_project_id, source_id: req.p_source_id, revision: null, manifest: null });
+  state.manifestResponse = (req) => ({
+    schema_version: 1,
+    project_id: req.p_project_id,
+    source_id: req.p_source_id,
+    revision: null,
+    manifest: null,
+  });
   await srcSelect.selectOption(SRC_A);
-  await code.getByText("No published code inventory was found for this source.", { exact: false }).waitFor({ timeout: 10_000 });
+  await code
+    .getByText("No published code inventory was found for this source.", { exact: false })
+    .waitFor({ timeout: 10_000 });
   state.manifestResponse = null;
   // select connected source with manifest
   await srcSelect.selectOption(SRC_B); // force change
@@ -2410,7 +2470,9 @@ async function runCodeDesktop(browser, base, axeSource) {
   // read file
   await code.getByRole("button", { name: /src\/hello\.ts/ }).click();
   await code.getByText("Selected file", { exact: true }).waitFor({ timeout: 10_000 });
-  await code.getByText("Server redaction changed stored text before persistence.", { exact: false }).waitFor({ timeout: 10_000 });
+  await code
+    .getByText("Server redaction changed stored text before persistence.", { exact: false })
+    .waitFor({ timeout: 10_000 });
   await code.getByText("Stored-text hash matches.", { exact: false }).waitFor({ timeout: 10_000 });
   record("desktop:code-file-read");
   record("desktop:code-inert-hostile");
@@ -2424,7 +2486,9 @@ async function runCodeDesktop(browser, base, axeSource) {
 
   // back/forward/reload preserve selection
   await page.goBack();
-  await code.getByText("Select a file from the inventory.", { exact: false }).waitFor({ timeout: 10_000 });
+  await code
+    .getByText("Select a file from the inventory.", { exact: false })
+    .waitFor({ timeout: 10_000 });
   await page.goForward();
   await code.getByText("Selected file", { exact: true }).waitFor({ timeout: 10_000 });
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -2435,15 +2499,22 @@ async function runCodeDesktop(browser, base, axeSource) {
   // empty inventory vs missing text
   // missing file
   await code.getByRole("button", { name: /src\/missing\.ts/ }).click();
-  await code.getByText("stored text is not available for this revision", { exact: false }).waitFor({ timeout: 10_000 });
-  assert.equal(await code.getByText("No published code inventory was found for this source.").count(), 0);
+  await code
+    .getByText("stored text is not available for this revision", { exact: false })
+    .waitFor({ timeout: 10_000 });
+  assert.equal(
+    await code.getByText("No published code inventory was found for this source.").count(),
+    0,
+  );
   record("desktop:code-empty-vs-missing");
 
   // malformed response
   expectErrorPath("project_context_read_file");
   state.fileResponse = { bad: true };
   await code.getByRole("button", { name: /src\/hello\.ts/ }).click();
-  await code.getByText("The project service returned an unexpected response.", { exact: false }).waitFor({ timeout: 10_000 });
+  await code
+    .getByText("The project service returned an unexpected response.", { exact: false })
+    .waitFor({ timeout: 10_000 });
   state.fileResponse = null;
   record("desktop:code-malformed-rejected");
 
@@ -2451,14 +2522,32 @@ async function runCodeDesktop(browser, base, axeSource) {
   const slow = createHash("sha256").update("SLOW").digest("hex");
   const fast = createHash("sha256").update("FAST").digest("hex");
   state.fileByKey[`${ALPHA}\0${SRC_A}\0${RID1}\0src/hello.ts`] = {
-    schema_version: 1, project_id: ALPHA, source_id: SRC_A, revision_id: RID1, revision_digest: DIG1,
-    path: "src/hello.ts", client_content_sha256: "b".repeat(64), stored_sha256: fast,
-    redaction_applied: false, size_bytes: 4, admitted_at: "2026-12-08T00:00:02Z", content_text: "FAST",
+    schema_version: 1,
+    project_id: ALPHA,
+    source_id: SRC_A,
+    revision_id: RID1,
+    revision_digest: DIG1,
+    path: "src/hello.ts",
+    client_content_sha256: fast,
+    stored_sha256: fast,
+    redaction_applied: false,
+    size_bytes: 4,
+    admitted_at: "2026-12-08T00:00:02Z",
+    content_text: "FAST",
   };
   state.fileByKey[`${ALPHA}\0${SRC_A}\0${RID1}\0src/missing.ts`] = {
-    schema_version: 1, project_id: ALPHA, source_id: SRC_A, revision_id: RID1, revision_digest: DIG1,
-    path: "src/missing.ts", client_content_sha256: "b".repeat(64), stored_sha256: slow,
-    redaction_applied: false, size_bytes: 4, admitted_at: "2026-12-08T00:00:02Z", content_text: "SLOW",
+    schema_version: 1,
+    project_id: ALPHA,
+    source_id: SRC_A,
+    revision_id: RID1,
+    revision_digest: DIG1,
+    path: "src/missing.ts",
+    client_content_sha256: slow,
+    stored_sha256: slow,
+    redaction_applied: false,
+    size_bytes: 4,
+    admitted_at: "2026-12-08T00:00:02Z",
+    content_text: "SLOW",
   };
   const gate = makeGate();
   state.delayFile = { key: `${ALPHA}:${SRC_A}:${RID1}:src/missing.ts`, gate, once: true };
@@ -2478,11 +2567,13 @@ async function runCodeDesktop(browser, base, axeSource) {
     document.documentElement.appendChild(s);
   }, axeSource);
   const axe = await page.evaluate(async () => {
-    // @ts-ignore
+    // @ts-expect-error
     const r = await window.axe.run(document.querySelector(".class-code"), {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
     });
-    return { violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })) };
+    return {
+      violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })),
+    };
   });
   const serious = axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   assert.deepEqual(serious, []);
@@ -2490,7 +2581,10 @@ async function runCodeDesktop(browser, base, axeSource) {
 
   // overflow + desktop screenshot
   await page.setViewportSize({ width: 1360, height: 900 });
-  await page.goto(`${base}/app/?project=${ALPHA}&view=code&code_source=${SRC_A}&code_revision=${RID1}&code_path=src/hello.ts`, { waitUntil: "domcontentloaded" });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&view=code&code_source=${SRC_A}&code_revision=${RID1}&code_path=src/hello.ts`,
+    { waitUntil: "domcontentloaded" },
+  );
   await code.getByText("Selected file", { exact: true }).waitFor({ timeout: 10_000 });
   await page.screenshot({ path: `${out}/desktop-code.png`, fullPage: true });
   const hasHOverflow = await page.evaluate(() => {
@@ -2509,17 +2603,60 @@ async function runCodeMobile(page, state, base) {
   const { createHash } = await import("node:crypto");
   const storedSha = createHash("sha256").update(content).digest("hex");
   state.manifestBySource[`${ALPHA}\0${SRC_A}`] = {
-    schema_version: 1, project_id: ALPHA, source_id: SRC_A,
-    revision: { revision_id: RID1, revision_digest: DIG1, status: "inventory_ready", client_sequence: 1, client_recorded_at: "2026-12-08T00:00:00Z", received_at: "2026-12-08T00:00:01Z", file_count: 1, admitted_count: 1, omission_count: 0, total_bytes: content.length },
-    manifest: { schema_version: 1, policy_version: "project-context-manifest-v1", root_kind: "git-checkout", head_commit: null, worktree_state: "unknown", files: [{ path: "src/mobile.ts", kind: "tracked", blob_sha: null, size_bytes: content.length, text: true, old_path: null }], omissions: [] },
+    schema_version: 1,
+    project_id: ALPHA,
+    source_id: SRC_A,
+    revision: {
+      revision_id: RID1,
+      revision_digest: DIG1,
+      status: "inventory_ready",
+      client_sequence: 1,
+      client_recorded_at: "2026-12-08T00:00:00Z",
+      received_at: "2026-12-08T00:00:01Z",
+      file_count: 1,
+      admitted_count: 1,
+      omission_count: 0,
+      total_bytes: content.length,
+    },
+    manifest: {
+      schema_version: 1,
+      policy_version: "project-context-manifest-v1",
+      root_kind: "git-checkout",
+      head_commit: null,
+      worktree_state: "unknown",
+      files: [
+        {
+          path: "src/mobile.ts",
+          kind: "tracked",
+          blob_sha: null,
+          size_bytes: content.length,
+          text: true,
+          old_path: null,
+        },
+      ],
+      omissions: [],
+    },
   };
-  state.manifestBySource[`${ALPHA}\0${SRC_A}\0${RID1}`] = state.manifestBySource[`${ALPHA}\0${SRC_A}`];
+  state.manifestBySource[`${ALPHA}\0${SRC_A}\0${RID1}`] =
+    state.manifestBySource[`${ALPHA}\0${SRC_A}`];
   state.fileByKey[`${ALPHA}\0${SRC_A}\0${RID1}\0src/mobile.ts`] = {
-    schema_version: 1, project_id: ALPHA, source_id: SRC_A, revision_id: RID1, revision_digest: DIG1,
-    path: "src/mobile.ts", client_content_sha256: storedSha, stored_sha256: storedSha,
-    redaction_applied: false, size_bytes: Buffer.byteLength(content), admitted_at: "2026-12-08T00:00:02Z", content_text: content,
+    schema_version: 1,
+    project_id: ALPHA,
+    source_id: SRC_A,
+    revision_id: RID1,
+    revision_digest: DIG1,
+    path: "src/mobile.ts",
+    client_content_sha256: storedSha,
+    stored_sha256: storedSha,
+    redaction_applied: false,
+    size_bytes: Buffer.byteLength(content),
+    admitted_at: "2026-12-08T00:00:02Z",
+    content_text: content,
   };
-  await page.goto(`${base}/app/?project=${ALPHA}&view=code&code_source=${SRC_A}&code_revision=${RID1}&code_path=src/mobile.ts`, { waitUntil: "domcontentloaded" });
+  await page.goto(
+    `${base}/app/?project=${ALPHA}&view=code&code_source=${SRC_A}&code_revision=${RID1}&code_path=src/mobile.ts`,
+    { waitUntil: "domcontentloaded" },
+  );
   await page.getByText("Selected file", { exact: true }).waitFor({ timeout: 20_000 });
   await page.getByText("src/mobile.ts", { exact: false }).first().waitFor({ timeout: 10_000 });
   const hasHOverflow = await page.evaluate(() => {
