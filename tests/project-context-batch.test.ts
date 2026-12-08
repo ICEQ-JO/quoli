@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -115,23 +115,6 @@ function captureManifestInfo(root: string, paths: string[]) {
   return { captured, manifestJson, manifestHash, compactDigest };
 }
 
-async function runNode(script: string, env: Record<string, string>) {
-  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
-    cwd: process.cwd(),
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let out = "";
-  let err = "";
-  child.stdout.on("data", (d) => (out += String(d)));
-  child.stderr.on("data", (d) => (err += String(d)));
-  const code: number = await new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (c) => resolve(c ?? 1));
-  });
-  return { code, out, err };
-}
-
 test("server ACK digest may differ from client compact JSON hash; all files use authoritative revision/digest and immutable bytes", async () => {
   const f = await fixture({ "a.txt": "hello\n", "b.txt": "world\n" });
   try {
@@ -190,39 +173,6 @@ import { createServer } from 'node:http';
 import { ProjectContextFileOutbox } from ${JSON.stringify(join(process.cwd(), "server/project-context-files.ts"))};
 import { publishProjectContextFiles } from ${JSON.stringify(join(process.cwd(), "server/project-context-delivery.ts"))};
 const root = process.env.ROOT;
-const home = process.env.QUOLI_HOME;
-const server = createServer((req, res) => {
-  let body=''; req.on('data',d=>body+=d); req.on('end',()=>{
-    const p = JSON.parse(body||'{}');
-    if (req.url.endsWith('project_context_publish_manifest')) {
-      res.writeHead(200, {'content-type':'application/json'});
-      res.end(JSON.stringify({schema_version:1,project_id:${JSON.stringify(PROJECT)},source_id:${JSON.stringify(SOURCE)},revision_id:${JSON.stringify(REV)},revision_digest:${JSON.stringify(DIGEST)},status:'inventory_ready',duplicate:false}));
-      return;
-    }
-    res.writeHead(500); res.end('no');
-  });
-});
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const port = server.address().port;
-process.env.QUOLI_HOME = home;
-const orig = ProjectContextFileOutbox.prototype.bindBatchRevision;
-ProjectContextFileOutbox.prototype.bindBatchRevision = function(...args) {
-  // exit before durable bind
-  process.exit(42);
-};
-try {
-  await publishProjectContextFiles(root, ['a.txt','b.txt'], { fetchImpl: (u,i)=>fetch('http://127.0.0.1:'+port+u.toString().slice(u.toString().indexOf('/rest')), i), now: () => 1000 });
-} finally {
-  ProjectContextFileOutbox.prototype.bindBatchRevision = orig;
-  server.close();
-}
-`;
-    // Need to make the child's fetch point at local server. Easier to patch global fetch in child.
-    const script2 = `
-import { createServer } from 'node:http';
-import { ProjectContextFileOutbox } from ${JSON.stringify(join(process.cwd(), "server/project-context-files.ts"))};
-import { publishProjectContextFiles } from ${JSON.stringify(join(process.cwd(), "server/project-context-delivery.ts"))};
-const root = process.env.ROOT;
 const server = createServer((req, res) => {
   let body=''; req.on('data',d=>body+=d); req.on('end',()=>{
     if (req.url.endsWith('project_context_publish_manifest')) {
@@ -243,11 +193,13 @@ server.close();
 `;
     const child = spawn(
       process.execPath,
-      ["--import", "tsx", "--import", "./tests/isolate.ts", "--input-type=module", "-e", script2],
+      ["--import", "tsx", "--import", "./tests/isolate.ts", "--input-type=module", "-e", script],
       {
         cwd: process.cwd(),
         env: { ...process.env, QUOLI_HOME: f.home, ROOT: f.root },
         stdio: ["ignore", "pipe", "pipe"],
+        timeout: 15_000,
+        killSignal: "SIGKILL",
       },
     );
     let cerr = "";
@@ -384,11 +336,80 @@ test("reservation edge: crash after manifest allocation before batch association
   }
 });
 
+test("process exits after first durable file ACK; restart sends only original remaining bytes", async () => {
+  const f = await fixture({ "a.txt": "hello\n", "b.txt": "world\n" });
+  try {
+    const script = `
+import { ProjectContextFileOutbox } from ${JSON.stringify(join(process.cwd(), "server/project-context-files.ts"))};
+import { publishProjectContextFiles } from ${JSON.stringify(join(process.cwd(), "server/project-context-delivery.ts"))};
+const original = ProjectContextFileOutbox.prototype.flush;
+ProjectContextFileOutbox.prototype.flush = async function(options) {
+  const result = await original.call(this, options);
+  if (result.deliveredReceipt) process.exit(43);
+  return result;
+};
+await publishProjectContextFiles(process.env.ROOT, ['a.txt','b.txt'], {
+  now: () => 1000,
+  fetchImpl: async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (String(url).endsWith('project_context_publish_manifest')) return Response.json({
+      schema_version:1, project_id:${JSON.stringify(PROJECT)}, source_id:${JSON.stringify(SOURCE)},
+      revision_id:${JSON.stringify(REV)}, revision_digest:${JSON.stringify(DIGEST)}, status:'inventory_ready', duplicate:false
+    });
+    return Response.json({schema_version:1, project_id:${JSON.stringify(PROJECT)}, source_id:${JSON.stringify(SOURCE)},
+      revision_id:body.p_revision_id, path:body.p_path, status:'admitted', duplicate:false,
+      stored_sha256:body.p_client_content_sha256, client_content_sha256:body.p_client_content_sha256,
+      redaction_applied:false, size_bytes:Buffer.byteLength(body.p_content_text)});
+  }
+});`;
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", "--import", "./tests/isolate.ts", "--input-type=module", "-e", script],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, QUOLI_HOME: f.home, ROOT: f.root },
+        stdio: ["ignore", "ignore", "pipe"],
+        timeout: 15_000,
+        killSignal: "SIGKILL",
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("close", resolve);
+      child.once("error", reject);
+    });
+    assert.equal(code, 43, stderr);
+    rmSync(join(f.root, "a.txt"));
+    writeFileSync(join(f.root, "b.txt"), "changed after process exit\n");
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const resumed = await publishProjectContextFiles(f.root, ["a.txt", "b.txt"], {
+      now: () => 2000,
+      fetchImpl: async (url, options) => {
+        const body = JSON.parse(String(options?.body));
+        requests.push({ url: String(url), body });
+        return Response.json(fileReply(body));
+      },
+    });
+    assert.equal(resumed.published, true);
+    assert.equal(resumed.sequence, 1);
+    assert.equal(requests.length, 1);
+    assert(requests[0].url.endsWith("project_context_publish_file"));
+    assert.equal(requests[0].body.p_path, "b.txt");
+    assert.equal(requests[0].body.p_content_text, "world\n");
+    assert.equal(requests[0].body.p_revision_id, REV);
+    assert.equal(requests[0].body.p_revision_digest, DIGEST);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("dropped manifest response then duplicate ACK retries same sequence/time/manifest and proceeds; mid-file lost response resumes with original text", async () => {
   const f = await fixture({ "a.txt": "hello\n", "b.txt": "world\n", "c.txt": "three\n" });
   try {
-    const { manifestHash, captured } = captureManifestInfo(f.root, ["a.txt", "b.txt", "c.txt"]);
-    const manifestJson = JSON.stringify(captured.manifest);
+    const { manifestHash } = captureManifestInfo(f.root, ["a.txt", "b.txt", "c.txt"]);
     let manifestCalls = 0;
     let fileCalls = 0;
     const seen: Array<{ url: string; body: any }> = [];
@@ -437,9 +458,24 @@ test("dropped manifest response then duplicate ACK retries same sequence/time/ma
       return new Response("no", { status: 404 });
     };
 
+    const manifestRetry = await publishProjectContextFiles(f.root, ["a.txt", "b.txt", "c.txt"], {
+      fetchImpl,
+      now: () => 5000,
+    });
+    assert.equal(manifestRetry.published, false);
+    assert.deepEqual(manifestRetry.deliveredPaths, ["a.txt"]);
+    const stagedDb = filesDb(f.root);
+    try {
+      const staged = stagedDb.prepare("SELECT recorded_at FROM batch").get() as {
+        recorded_at: string;
+      };
+      assert.equal(staged.recorded_at, seen[0].body.p_client_recorded_at);
+    } finally {
+      stagedDb.close();
+    }
     const resumed = await publishProjectContextFiles(f.root, ["a.txt", "b.txt", "c.txt"], {
       fetchImpl: fetchImpl2,
-      now: () => 5000,
+      now: () => 60_000,
     });
     assert.equal(resumed.published, true);
     assert.equal(resumed.status, "delivered");
@@ -447,10 +483,10 @@ test("dropped manifest response then duplicate ACK retries same sequence/time/ma
     assert.equal(resumed.revisionDigest, DIGEST);
 
     const manifestSeen = seen.filter((c) => c.url.endsWith("project_context_publish_manifest"));
-    // first attempt made one manifest call (dropped), second attempt retried manifest
-    assert.equal(manifestSeen.length, 1);
+    // Both attempts use the exact first staged manifest identity.
+    assert.equal(manifestSeen.length, 2);
     assert.equal(manifestSeen[0].body.p_client_sequence, 1);
-    assert.equal(manifestSeen[0].body.p_client_recorded_at, captured.recordedAt);
+    assert.deepEqual(manifestSeen[1].body, manifestSeen[0].body);
     assert.equal(
       createHash("sha256")
         .update(JSON.stringify(manifestSeen[0].body.p_manifest), "utf8")
@@ -459,15 +495,7 @@ test("dropped manifest response then duplicate ACK retries same sequence/time/ma
     );
 
     const retryManifest = seen2.filter((c) => c.url.endsWith("project_context_publish_manifest"));
-    assert.equal(retryManifest.length, 1);
-    assert.equal(retryManifest[0].body.p_client_sequence, 1);
-    assert.equal(retryManifest[0].body.p_client_recorded_at, captured.recordedAt);
-    assert.equal(
-      createHash("sha256")
-        .update(JSON.stringify(retryManifest[0].body.p_manifest), "utf8")
-        .digest("hex"),
-      manifestHash,
-    );
+    assert.equal(retryManifest.length, 0, "file retry must not recapture or republish manifest");
 
     const fileSeen2 = seen2.filter((c) => c.url.endsWith("project_context_publish_file"));
     // only remaining files sent, and with original bytes
@@ -489,22 +517,25 @@ test("dropped manifest response then duplicate ACK retries same sequence/time/ma
 
 test("two real Node processes: held request blocks competing same-set/different-set/single-file without replacing immutable journal", async () => {
   const f = await fixture({ "a.txt": "hello\n", "b.txt": "world\n" });
+  const children: Array<{
+    child: ChildProcess;
+    done: Promise<{ code: number; out: string; err: string }>;
+  }> = [];
+  let server: ReturnType<typeof createServer> | undefined;
+  let holdResolve: (() => void) | undefined;
   try {
-    let holdResolve: (() => void) | null = null;
     const holdPromise = new Promise<void>((r) => {
       holdResolve = r;
     });
     let held = false;
-    let heldSeen: any = null;
     const seen: Array<{ url: string; body: any }> = [];
-    const server = createServer(async (req, res) => {
+    server = createServer(async (req, res) => {
       let body = "";
       for await (const c of req) body += c;
       const p = JSON.parse(body || "{}");
       seen.push({ url: req.url || "", body: p });
       if ((req.url || "").endsWith("project_context_publish_manifest") && !held) {
         held = true;
-        heldSeen = p;
         await holdPromise;
       }
       if ((req.url || "").endsWith("project_context_publish_manifest")) {
@@ -520,7 +551,7 @@ test("two real Node processes: held request blocks competing same-set/different-
       res.writeHead(404);
       res.end("no");
     });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
     const port = (server.address() as any).port;
     const svc = { url: `http://127.0.0.1:${port}`, publishableKey: "pk_test_123" };
 
@@ -541,14 +572,17 @@ test("two real Node processes: held request blocks competing same-set/different-
     if (oldHome === undefined) delete process.env.QUOLI_HOME;
     else process.env.QUOLI_HOME = oldHome;
 
-    const makeChild = (name: string, args: string[]) => {
+    const makeChild = (args: Array<[string, string]>) => {
       const script = `
-import { publishProjectContextFiles, publishProjectContextFile } from ${JSON.stringify(join(process.cwd(), "server/project-context-delivery.ts"))};
+import { publishProjectContextFiles, publishProjectContextFile, publishProjectContext } from ${JSON.stringify(join(process.cwd(), "server/project-context-delivery.ts"))};
 const root = process.env.ROOT;
 const mode = process.env.MODE;
 try {
   if (mode === 'batch') {
     const r = await publishProjectContextFiles(root, JSON.parse(process.env.PATHS), { now: () => Number(process.env.NOW||1000) });
+    console.log(JSON.stringify(r));
+  } else if (mode === 'metadata') {
+    const r = await publishProjectContext(root, { now: () => 1000 });
     console.log(JSON.stringify(r));
   } else if (mode === 'single') {
     const r = await publishProjectContextFile(root, process.env.PATH_ONE, { now: () => Number(process.env.NOW||1000) });
@@ -566,6 +600,8 @@ try {
           cwd: process.cwd(),
           env: { ...process.env, QUOLI_HOME: f.home, ROOT: f.root, ...Object.fromEntries(args) },
           stdio: ["ignore", "pipe", "pipe"],
+          timeout: 15_000,
+          killSignal: "SIGKILL",
         },
       );
       let out = "";
@@ -575,10 +611,12 @@ try {
       const done = new Promise<{ code: number; out: string; err: string }>((resolve) =>
         child.on("close", (c) => resolve({ code: c ?? 1, out, err })),
       );
-      return { child, done };
+      const entry = { child, done };
+      children.push(entry);
+      return entry;
     };
 
-    const c1 = makeChild("c1", [
+    const c1 = makeChild([
       ["MODE", "batch"],
       ["PATHS", JSON.stringify(["a.txt", "b.txt"])],
       ["NOW", "1000"],
@@ -600,7 +638,7 @@ try {
     assert.ok(batchBefore);
 
     // competing same-set while held
-    const c2 = makeChild("c2", [
+    const c2 = makeChild([
       ["MODE", "batch"],
       ["PATHS", JSON.stringify(["a.txt", "b.txt"])],
       ["NOW", "1000"],
@@ -609,7 +647,10 @@ try {
       c2.done,
       delay(5000).then(() => ({ code: -1, out: "", err: "timeout" })),
     ]);
-    assert.notEqual(r2.code, -1, "second process timed out");
+    assert.equal(r2.code, 0, "same-set process failed or timed out");
+    const sameSet = JSON.parse(r2.out.trim());
+    assert.equal(sameSet.published, false);
+    assert.equal(sameSet.status, "pending");
     // should not have sent another manifest (still held)
     const manifestCallsWhileHeld = seen.filter((s) =>
       s.url.endsWith("project_context_publish_manifest"),
@@ -617,7 +658,7 @@ try {
     assert.equal(manifestCallsWhileHeld, 1, "no second leased manifest request while held");
 
     // different set should mismatch and not replace
-    const c3 = makeChild("c3", [
+    const c3 = makeChild([
       ["MODE", "batch"],
       ["PATHS", JSON.stringify(["a.txt"])],
       ["NOW", "1000"],
@@ -626,10 +667,11 @@ try {
       c3.done,
       delay(5000).then(() => ({ code: -1, out: "", err: "timeout" })),
     ]);
-    assert.notEqual(r3.code, -1, "different-set process timed out");
+    assert.equal(r3.code, 0, "different-set process failed or timed out");
+    assert.equal(JSON.parse(r3.out.trim()).status, "mismatch");
 
     // single-file command must not publish a wrong new snapshot or clear pending
-    const c4 = makeChild("c4", [
+    const c4 = makeChild([
       ["MODE", "single"],
       ["PATH_ONE", "a.txt"],
       ["NOW", "1000"],
@@ -638,7 +680,12 @@ try {
       c4.done,
       delay(5000).then(() => ({ code: -1, out: "", err: "timeout" })),
     ]);
-    assert.notEqual(r4.code, -1, "single-file process timed out");
+    assert.equal(r4.code, 0, "single-file process failed or timed out");
+    assert.equal(JSON.parse(r4.out.trim()).status, "mismatch");
+    const metadata = makeChild([["MODE", "metadata"]]);
+    const metadataResult = await metadata.done;
+    assert.equal(metadataResult.code, 0);
+    assert.equal(JSON.parse(metadataResult.out.trim()).pendingForSource, 1);
 
     // journal identity unchanged
     const db2 = filesDb(f.root);
@@ -668,9 +715,15 @@ try {
       s.url.endsWith("project_context_publish_manifest"),
     ).length;
     assert.equal(manifestCallsTotal, 1);
-
-    server.close();
   } finally {
+    holdResolve?.();
+    for (const { child } of children) if (child.exitCode === null) child.kill("SIGKILL");
+    await Promise.allSettled(children.map((c) => c.done));
+    server?.closeAllConnections();
+    if (server?.listening)
+      await new Promise<void>((resolve, reject) =>
+        server!.close((e) => (e ? reject(e) : resolve())),
+      );
     f.cleanup();
   }
 });
@@ -799,7 +852,7 @@ test("corrupted batch rows block, retain, and send zero (no published=true)", as
   }
 });
 
-test("validation: duplicates, sensitive/ineligible, 32/33 boundary, 8MiB exact/over, redaction before durable bytes", async () => {
+test("duplicates, sensitive and unsafe selections fail before publication", async () => {
   const f = await fixture({ "a.txt": "ok\n", ".env": "SECRET=1\n" });
   try {
     await assert.rejects(

@@ -89,3 +89,29 @@ Date: 2026-12-08. Status: local CLI wiring + synthetic tests (not deployed).
 - New captures settle prior metadata pending first, then capture manifest + selected file text in the same safe no-follow/mutation-checked pass. Selected file redacted text is held only in memory for that attempt.
 - Manifest is staged/flushed first; file bytes are staged only after an exact manifest ACK receipt for that staged sequence. A lost manifest ACK may leave metadata pending with no durably queued file bytes (partial coverage); retry settles metadata then captures a new revision if needed.
 - No watcher/hook/bulk upload. Output is generic non-secret JSON; nonzero on pending/blocked/mismatch/incomplete/failure.
+
+## Selected-file snapshots (#207)
+
+`quoli project context publish-files <repo> <path>...` explicitly captures 1..32
+eligible selected text files under one inventory revision (8 MiB aggregate redacted
+bytes, existing 512 KiB/file cap). Redacted text and a selected-set count/hash are
+durable before manifest transmission. The manifest journal retains an exact ACK
+receipt in the same SQLite transaction that removes pending metadata; restart
+recovers reserved sequence/time/revision rather than recapturing or renumbering.
+File ACKs advance one path at a time with bounded leases; only complete selected
+coverage returns a successful exit. Missing/corrupt rows, invalid identities and
+incompatible selections block without replacing the original capture.
+
+Primary Node24 acceptance passed eleven tests including durable ACK/restart,
+sequence-zero reservation recovery, abrupt process exit after a durable file ACK, dropped manifest and mid-file responses,
+original-byte retries after checkout mutation, real competing Node processes,
+corrupt-row rejection, exact caps and authorization/redaction checks. A copied
+release CLI delivered two synthetic files through a loopback receiver using a
+server digest different from its local compact hash. Managed Supabase publication
+and authenticated reads also returned both synthetic files under one exact
+sequence/revision/digest. No private source or sessions were used. The complete Node24 suite passed 487/487, with typecheck, touched-file Biome and release packaging passing.
+
+The server RPC/schema and hosted Code reader are unchanged. No automatic source
+publication, filesystem-atomic snapshot, complete repository coverage or general
+release readiness is claimed. Project stored-byte/row quotas still apply; server
+quota/revoke failures retain partial selected coverage for explicit resolution.
