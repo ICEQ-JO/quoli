@@ -4,7 +4,7 @@ Deployed 2026-12-08 for the owner's requested test. This is a partial product pr
 
 App: https://quoli-owner-preview.vercel.app/app/
 
-Workspace deployment: `quoli-owner-preview-7eiz8pr8b-iceq-jos-projects.vercel.app` (UI source `c3c999a`).
+Workspace deployment: `quoli-owner-preview-102d5tkgr-iceq-jos-projects.vercel.app` (UI source `e0b33a4`, #200).
 
 Infrastructure is separate: Vercel project `quoli-owner-preview`, Node 24.x; Supabase project `hrdqyrvinozsynmdgjrl` (`quoli-owner-preview`, Frankfurt, free organization/nano). The existing Quoli project, its database and production aliases were not changed. Only the new test project’s own `quoli-owner-preview.vercel.app` alias was advanced to the workspace preview. This is a stable test address, not a promotion of the existing Quoli production service. Auth redirects preserve earlier preview URLs and add the stable test address.
 
@@ -17,8 +17,8 @@ No administrative credentials or test-account sign-in links belong in this docum
 
 1. Sign in using the private one-time test-account link. This is a synthetic preview account, not your production account.
 2. Select **Preview example — synthetic activity**.
-3. Open the recorded session. Its prompt, file-write result, test-command result and stop event were generated as synthetic data; the recorded commands were never executed.
-4. Expand recorded details, mark the session reviewed, refresh/reload and undo the review.
+3. Open the recorded session. Overview groups its recorded work; Changes shows the recorded Write input and marks its missing start event. Activity retains the raw events. Its prompt, file-write result, test-command result and stop event were generated as synthetic data; the recorded commands were never executed.
+4. In Activity, expand recorded details, mark the session reviewed, refresh/reload and undo the review.
 5. The example source is deliberately revoked. History should remain readable even though it can no longer publish new events.
 
 ## Test a real connection deliberately

@@ -1,5 +1,16 @@
 # Architecture
 
+## Hosted session review workspace (#200)
+
+Selected hosted sessions open Overview with recorded prompts, commands, failures
+and available edit evidence. Changes shows recorded Edit/Write inputs and Activity
+retains raw paging and durable review. The validated owner reader is bounded to
+100 requests, 500 events and 8 MiB, with explicit partial/error states. Tool results
+only link to an unambiguous start in the same project/source/agent/session; missing
+or ambiguous starts and input/result provenance remain visible. No local API,
+filesystem access, command replay or additional upload is introduced. Hosted
+Code/Git/Infrastructure parity remains separate.
+
 ## Hosted workspace entry (#199)
 
 With project hosting enabled, `/app/?project=<uuid>` opens the selected project’s

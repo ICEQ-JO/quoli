@@ -89,3 +89,14 @@ Run targeted checks from repo root:
 - No full Code/Git/Infra parity, per-file review, auto-review, or team/shared review.
 - Refresh restarts traversal; stable-dataset pagination is not lossless live sync.
 - No cost/token/model/completeness claims, source snapshots or command replay.
+
+## #200 validation and owner-test deployment
+
+Primary Node 24.16 validation passed 46 hosted pure tests, typecheck, touched-file
+Biome and build. The primary synthetic session browser matrix passed 42 milestones
+(35 required), including partial reader state, stale selection and the new tabs.
+Desktop/mobile Overview/Changes screenshots were inspected. The isolated Vercel
+deployment `quoli-owner-preview-102d5tkgr-iceq-jos-projects.vercel.app` (source
+`e0b33a4`) also passed managed-Supabase synthetic-account checks for all three
+views on desktop/mobile and review/undo on desktop, with no page errors or overflow.
+No real owner evidence was used as a fixture or modified by this check.
