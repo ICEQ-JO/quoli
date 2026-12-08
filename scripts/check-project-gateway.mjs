@@ -1448,6 +1448,11 @@ async function main() {
     assert.equal(fileRead.json?.stored_sha256, publishFile.json?.stored_sha256);
     assert.equal(fileRead.json?.redaction_applied, true);
     assert.equal(fileRead.json?.size_bytes, publishFile.json?.size_bytes);
+    assert.equal(
+      createHash("sha256").update(fileRead.json.content_text).digest("hex"),
+      fileRead.json.stored_sha256,
+    );
+    assert.equal(Buffer.byteLength(fileRead.json.content_text), fileRead.json.size_bytes);
     assert.equal(typeof fileRead.json?.admitted_at, "string");
     assert.equal(
       fileRead.json?.content_text.includes(fileCanary),

@@ -1,4 +1,4 @@
-# Project gateway check (Phase 1.5/3/5 + Phase 2/5 manifest publish, #160, #170, #182)
+# Project gateway check (Phase 1.5/3/5 + Phase 2/5 context, #160, #170, #182, #192)
 
 Reproducible disposable-local check that exercises the packaged project connection/capture/delivery path, owner session-read/review-state RPCs, packaged `project context publish` manifest metadata flow, and source-text file admission/read RPCs through a **real local PostgREST gateway** over HTTP. This is synthetic acceptance evidence only; it is not a hosted deployment or production proof.
 
