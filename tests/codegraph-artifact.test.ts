@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -61,15 +61,12 @@ function envelope(
   m: any,
   rev: Partial<ArtifactManifestEnvelope["revision"]> = {},
 ): ArtifactManifestEnvelope {
-  const manifestJson = JSON.stringify(m);
   return {
     project_id: PID,
     source_id: SID,
     revision: {
       revision_id: RID,
       revision_digest: DIGEST,
-      manifest_hash: `sha256:${sha256(manifestJson)}`,
-      status: "inventory_ready",
       ...rev,
     },
     manifest: m,
@@ -208,7 +205,7 @@ test("scoped identity and colliding paths: different source/revision produce sep
   assert.equal(g2.files[0].path, "src/a.ts");
 });
 
-test("hash/digest/revision/path mismatches fail before parse", async () => {
+test("hash/digest/revision/path/redaction mismatches fail before parse", async () => {
   const m = manifest([{ path: "src/a.ts" }]);
   const good = file("src/a.ts", "export const x = 1;\n");
   await assert.rejects(
@@ -274,16 +271,42 @@ test("hash/digest/revision/path mismatches fail before parse", async () => {
       }),
     /identity mismatch/i,
   );
-  const badManifest = envelope(m);
-  (badManifest.revision as any).manifest_hash = `sha256:${"0".repeat(64)}`;
-  await assert.rejects(
-    () => buildCodeGraphFromArtifact({ manifest: badManifest, files: [good], ...wasm }),
-    /Manifest hash mismatch/,
-  );
   const badDigest = envelope(m, { revision_digest: "nope" as any });
   await assert.rejects(
     () => buildCodeGraphFromArtifact({ manifest: badDigest, files: [good], ...wasm }),
     /Invalid revision_digest/,
+  );
+  // redaction_applied must be boolean and hash consistency enforced
+  for (const bad of [undefined, null, "false", 0]) {
+    await assert.rejects(
+      () =>
+        buildCodeGraphFromArtifact({
+          manifest: envelope(m),
+          files: [{ ...good, redaction_applied: bad as any }],
+          ...wasm,
+        }),
+      /Invalid redaction_applied/,
+    );
+  }
+  // redaction_applied=false requires client hash == stored hash
+  await assert.rejects(
+    () =>
+      buildCodeGraphFromArtifact({
+        manifest: envelope(m),
+        files: [{ ...good, redaction_applied: false, client_content_sha256: "1".repeat(64) }],
+        ...wasm,
+      }),
+    /hash mismatch/i,
+  );
+  // redaction_applied=true requires client hash != stored hash
+  await assert.rejects(
+    () =>
+      buildCodeGraphFromArtifact({
+        manifest: envelope(m),
+        files: [{ ...good, redaction_applied: true, client_content_sha256: good.stored_sha256 }],
+        ...wasm,
+      }),
+    /hash mismatch/i,
   );
 });
 
@@ -386,13 +409,6 @@ test("empty/redacted/partial/capped inputs are explicit", async () => {
   );
 
   // aggregate over 8MiB
-  const bigFiles = Array.from({ length: 17 }, (_, i) => ({
-    path: `b${i}.txt`,
-    text: false,
-    kind: "tracked" as const,
-    size: 512 * 1024,
-  }));
-  // use non-code text files marked as text? easier use .ts but content not code; size budget check is by bytes.
   const mBig = manifest(
     Array.from({ length: 17 }, (_, i) => ({ path: `b${i}.ts`, size: 512 * 1024 })),
   );
@@ -403,32 +419,43 @@ test("empty/redacted/partial/capped inputs are explicit", async () => {
   );
 });
 
-test("no git/fs fallback and no source execution: git canary + disk-only target never resolved", async () => {
+test("no git/fs fallback and no source execution: executable git canary + disk-only target never resolved", async () => {
   const dir = mkdtempSync(join(tmpdir(), "quoli-art-gitcanary-"));
   const oldPath = process.env.PATH;
   try {
     mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "bin"), { recursive: true });
     // exists on disk only; must never be read by artifact build
     writeFileSync(
       join(dir, "src", "dep.ts"),
-      "export const dep = 'FROM_DISK';\nexport function sideEffect(){ throw new Error('executed'); }\n",
+      "export const dep = 'FROM_DISK_CANARY';\nexport function sideEffect(){ throw new Error('executed'); }\n",
     );
-    execFileSync("git", ["init", "-q", dir]);
+    // executable git canary: records invocation and fails
+    const gitLog = join(dir, "git-called.txt");
+    const gitBin = join(dir, "bin", "git");
+    writeFileSync(
+      gitBin,
+      `#!/usr/bin/env sh\necho invoked >> ${JSON.stringify(gitLog)}\nexit 42\n`,
+    );
+    chmodSync(gitBin, 0o755);
 
-    const m = manifest([{ path: "src/main.ts" }, { path: "src/dep.ts" }], {
-      head_commit: "b".repeat(40),
-    });
+    const m = manifest(
+      [{ path: "src/main.ts" }, { path: "src/dep.ts" }, { path: "tsconfig.json" }],
+      { head_commit: "b".repeat(40) },
+    );
     const files = [
       file("src/main.ts", `import { dep } from "./dep";\nexport function main() { return dep; }\n`),
+      // dep.ts and tsconfig.json intentionally not admitted (missing bytes / config)
     ];
 
-    // Git canary: make git unfindable during build; any accidental git call would fail.
-    process.env.PATH = "/usr/bin/false-empty";
+    process.env.PATH = `${join(dir, "bin")}:${oldPath ?? ""}`;
     const g = await buildCodeGraphFromArtifact({ manifest: envelope(m), files, ...wasm });
     process.env.PATH = oldPath;
 
+    assert.equal(existsSync(gitLog), false, "git canary must not be invoked");
     assert.ok(!g.symbols.some((s) => s.name === "dep" && s.file === "src/dep.ts"));
-    assert.deepEqual(g.coverage.missingEligibleFiles, ["src/dep.ts"]);
+    assert.ok(!JSON.stringify(g).includes("FROM_DISK_CANARY"));
+    assert.deepEqual(g.coverage.missingEligibleFiles, ["src/dep.ts", "tsconfig.json"]);
     assert.ok(
       !g.edges.some(
         (e) => e.kind === "import" && e.certainty === "resolved" && e.to.includes("dep.ts#"),
@@ -467,4 +494,24 @@ test("bounded synthetic measurement (not load guarantee)", async () => {
   console.log(
     `artifact-measurement files=20 inputBytes=${inputBytes} outputBytes=${outBytes} ms=${ms}`,
   );
+});
+
+test("skipped generated/unsupported admitted files make coverage partial (not full analysis)", async () => {
+  const m = manifest([{ path: "generated.ts" }, { path: "notes.txt" }, { path: "src/ok.ts" }]);
+  const files = [
+    file("generated.ts", "// @generated\nexport const ignored = 1;\n"),
+    file("notes.txt", "plain text\n"),
+    file("src/ok.ts", "export const ok = 1;\n"),
+  ];
+  const g = await buildCodeGraphFromArtifact({ manifest: envelope(m), files, ...wasm });
+  assert.equal(
+    g.files.some((f) => f.path === "generated.ts"),
+    false,
+  );
+  assert.equal(g.coverage.skippedFiles, 1);
+  assert.deepEqual(g.coverage.unsupportedFiles, ["notes.txt"]);
+  assert.match(g.coverage.unavailableReason ?? "", /skipped/);
+  assert.match(g.coverage.unavailableReason ?? "", /unsupported/);
+  // not a full-repo clean result
+  assert.notEqual(g.coverage.unavailableReason, null);
 });

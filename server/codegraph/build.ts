@@ -208,6 +208,7 @@ interface SourceInput {
     cacheDir: string;
   };
   signatureFor?: (path: string) => string | null;
+  skippedPaths?: Set<string>;
 }
 
 async function buildGraphFromSource(
@@ -232,6 +233,7 @@ async function buildGraphFromSource(
   let parsed = 0;
   let cached = 0;
   let skipped = candidates.length - scanned.length;
+  for (const p of candidates.slice(MAX_SCANNED)) src.skippedPaths?.add(p.replace(/\\/g, "/"));
   const todo: { path: string; sig: string; text: string; lang: Lang }[] = [];
 
   for (const raw of scanned) {
@@ -239,6 +241,7 @@ async function buildGraphFromSource(
     const sig: string = src.signatureFor ? (src.signatureFor(path) ?? "__gone__") : `v:${path}`;
     if (sig === "__skip__") {
       skipped++;
+      src.skippedPaths?.add(path);
       continue;
     }
     if (sig === "__gone__") continue;
@@ -252,10 +255,12 @@ async function buildGraphFromSource(
     const text = src.readText(path);
     if (text === null || looksGenerated(text)) {
       skipped++;
+      src.skippedPaths?.add(path);
       continue;
     }
     if (Buffer.byteLength(text, "utf8") > MAX_BYTES) {
       skipped++;
+      src.skippedPaths?.add(path);
       continue;
     }
     todo.push({ path, sig, text, lang: BY_EXT[extname(path).toLowerCase()].lang });
@@ -280,6 +285,7 @@ async function buildGraphFromSource(
       const tree = parser.parse(t.text);
       if (!tree) {
         skipped++;
+        src.skippedPaths?.add(t.path);
         continue;
       }
       try {
@@ -329,11 +335,13 @@ async function buildGraphFromSource(
 
   const sqlCandidates = src.listed.filter((p) => /\.(sql|prisma)$/.test(p) && !IGNORED_DIR.test(p));
   const sqlFiles = sqlCandidates.slice(0, MAX_SCANNED);
+  for (const p of sqlCandidates.slice(MAX_SCANNED)) src.skippedPaths?.add(p.replace(/\\/g, "/"));
   const tables = structuredClone(facts.flatMap((f) => f.tables));
   for (const path of sqlFiles) {
     const text = src.readText(path);
     if (text === null) {
       skipped++;
+      src.skippedPaths?.add(path);
       continue;
     }
     tables.push(...(path.endsWith(".prisma") ? prismaTables(text, path) : sqlTables(text, path)));
@@ -480,6 +488,7 @@ export async function buildCodeGraphFromArtifact(
     ...validated.manifest.omissions.map((o) => o.path),
   ];
   const textMap = validated.files;
+  const skippedPaths = new Set<string>();
   const graph = await buildGraphFromSource(
     {
       listed,
@@ -489,6 +498,7 @@ export async function buildCodeGraphFromArtifact(
       },
       commit: validated.headCommit,
       tsRoot: root,
+      skippedPaths,
       // no cache (artifact is scoped by revision and must not collide)
     },
     o.grammarDir,
@@ -503,6 +513,25 @@ export async function buildCodeGraphFromArtifact(
   const base = pub as CodeGraph;
   // Record manifest head only; never infer commit from Git.
   base.commit = validated.headCommit;
+
+  const admitted = new Set(validated.files.keys());
+  const configConsumed = (p: string) =>
+    /(^|\/)(package\.json|tsconfig[^/]*\.json|jsconfig[^/]*\.json|go\.mod)$/.test(p);
+  const unsupportedFiles = [...admitted]
+    .filter((p) => {
+      const ext = extname(p).toLowerCase();
+      return !BY_EXT[ext] && !/\.(sql|prisma)$/.test(p) && !configConsumed(p);
+    })
+    .sort();
+  const skippedFiles = [...skippedPaths].filter((p) => admitted.has(p)).sort();
+  const reasons: string[] = [];
+  if (validated.coverage.missingEligibleFiles.length > 0 || validated.coverage.omissions > 0)
+    reasons.push("missing or omitted eligible files");
+  if (skippedFiles.length > 0) reasons.push("some admitted files were skipped by graph analysis");
+  if (unsupportedFiles.length > 0)
+    reasons.push("some admitted files are unsupported for graph analysis");
+  if (base.truncated) reasons.push("scan limit reached");
+
   return {
     ...base,
     source: {
@@ -511,9 +540,13 @@ export async function buildCodeGraphFromArtifact(
       sourceId: validated.sourceId,
       revisionId: validated.revisionId,
       revisionDigest: validated.revisionDigest,
-      manifestHash: validated.manifestHash,
       headCommit: validated.headCommit,
     },
-    coverage: validated.coverage,
+    coverage: {
+      ...validated.coverage,
+      skippedFiles: skippedFiles.length,
+      unsupportedFiles,
+      unavailableReason: reasons.length ? `partial artifact: ${reasons.join("; ")}` : null,
+    },
   };
 }
