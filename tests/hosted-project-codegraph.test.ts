@@ -98,7 +98,11 @@ function req(body: unknown, headers: Record<string, string> = {}) {
 const GOOD_BODY = { project_id: PID, source_id: SID, revision_id: RID, paths: ["src/a.ts"] };
 
 async function readJson(res: Response) {
-  return { status: res.status, body: (await res.json()) as any, headers: res.headers };
+  return {
+    status: res.status,
+    body: (await res.json()) as Record<string, unknown>,
+    headers: res.headers,
+  };
 }
 
 test("success builds bounded graph from exact manifest+file RPC envelopes (auth forwarded)", async () => {
@@ -287,7 +291,7 @@ test("oversized body/response, timeout/redirect/network failures are bounded", a
     return new Response("no", { status: 404 });
   };
   const r2 = await handleProjectCodegraph(req(GOOD_BODY), ENV, huge);
-  assert.equal((await readJson(r2)).status, 502);
+  assert.equal((await readJson(r2)).status, 413);
 });
 
 test("rejects path not in manifest eligible set and malformed request shape", async () => {
@@ -320,4 +324,269 @@ test("missing service config fails closed", async () => {
   const out = await readJson(res);
   assert.equal(out.status, 503);
   assert.match(out.body.error, /not configured/);
+});
+
+test("401/403 auth failures are classified before missing-file body; P0002 project-not-found fails closed", async () => {
+  const base = { ...GOOD_BODY, paths: ["src/a.ts", "src/b.ts"] };
+  // 403 with misleading file-not-found payload must not become partial graph
+  let fileCalls = 0;
+  const misleading: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    fileCalls++;
+    return new Response(JSON.stringify({ code: "P0002", message: "file not found" }), {
+      status: 403,
+    });
+  };
+  const r1 = await handleProjectCodegraph(req(base), ENV, misleading);
+  const out1 = await readJson(r1);
+  assert.equal(out1.status, 403);
+  assert.equal(out1.body.error, "Not authorized.");
+  assert.equal("source" in out1.body, false);
+  assert.equal(fileCalls, 1);
+
+  // exact P0002 project-not-found on file read is NOT a missing-file coverage gap
+  const projNotFound: typeof fetch = async (url, init) => {
+    const b = JSON.parse(String(init?.body ?? "{}"));
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    if (b.p_path === "src/a.ts")
+      return new Response(JSON.stringify(fileEnvelope("src/a.ts", "export const a = 1;\n")), {
+        status: 200,
+      });
+    return new Response(JSON.stringify({ code: "P0002", message: "project not found" }), {
+      status: 404,
+    });
+  };
+  const r2 = await handleProjectCodegraph(req(base), ENV, projNotFound);
+  const out2 = await readJson(r2);
+  assert.equal(out2.status, 404);
+  assert.equal(out2.body.error, "Requested context was not found.");
+  assert.equal("source" in out2.body, false);
+
+  // expired/invalid token 401
+  const expired: typeof fetch = async () =>
+    new Response(JSON.stringify({ message: "JWT expired" }), { status: 401 });
+  const r3 = await handleProjectCodegraph(req(GOOD_BODY), ENV, expired);
+  assert.equal((await readJson(r3)).status, 403);
+});
+
+test("corrupted stored content/hash or wrong file revision/digest fail closed without source leakage", async () => {
+  const badHash: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    const env = fileEnvelope("src/a.ts", "export const a = 1;\n");
+    env.stored_sha256 = "0".repeat(64);
+    return new Response(JSON.stringify(env), { status: 200 });
+  };
+  const r1 = await readJson(await handleProjectCodegraph(req(GOOD_BODY), ENV, badHash));
+  assert.equal(r1.status, 502);
+  assert.equal(r1.body.error, "Context service returned invalid file data.");
+  assert.equal(JSON.stringify(r1.body).includes("user-session-token"), false);
+  assert.equal(JSON.stringify(r1.body).includes("export const a"), false);
+
+  const wrongDigest: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    const env = fileEnvelope("src/a.ts", "export const a = 1;\n");
+    env.revision_digest = `sha256:${"b".repeat(64)}`;
+    return new Response(JSON.stringify(env), { status: 200 });
+  };
+  const r2 = await readJson(await handleProjectCodegraph(req(GOOD_BODY), ENV, wrongDigest));
+  assert.equal(r2.status, 502);
+  assert.equal("source" in r2.body, false);
+});
+
+test("request and RPC body stream failures return controlled generic errors", async () => {
+  const badReq = new Request("https://app.example.test/api/project-codegraph", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: "https://app.example.test",
+      host: "app.example.test",
+      authorization: "Bearer tok",
+    },
+    body: new ReadableStream({
+      start(c) {
+        c.error(new Error("synthetic body stream failure"));
+      },
+    }),
+    duplex: "half",
+  } as RequestInit);
+  const r1 = await readJson(
+    await handleProjectCodegraph(badReq, ENV, async () => {
+      throw new Error("must not call");
+    }),
+  );
+  assert.equal(r1.status, 400);
+  assert.equal(r1.body.error, "Invalid request body.");
+
+  const badRpc: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest"))
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            c.error(new Error("rpc stream fail"));
+          },
+        }),
+        { status: 200 },
+      );
+    return new Response("no", { status: 404 });
+  };
+  const r2 = await readJson(await handleProjectCodegraph(req(GOOD_BODY), ENV, badRpc));
+  assert.equal(r2.status, 502);
+  assert.equal(r2.body.error, "Context service unavailable.");
+});
+
+test("oversized multibyte request/RPC bytes are rejected early with cancellation and no extra upstream", async () => {
+  const calls: string[] = [];
+  const send: typeof fetch = async (url) => {
+    calls.push(String(url));
+    return new Response("{}", { status: 200 });
+  };
+
+  // multibyte request: chars <= limit but UTF-8 bytes > limit
+  const multi = "😀".repeat(5000); // 20000 bytes, 5000 chars
+  const bigReq = new Request("https://app.example.test/api/project-codegraph", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: "https://app.example.test",
+      host: "app.example.test",
+      authorization: "Bearer tok",
+    },
+    body: JSON.stringify({ ...GOOD_BODY, paths: ["src/a.ts"], pad: multi }),
+  });
+  const r1 = await readJson(await handleProjectCodegraph(bigReq, ENV, send));
+  assert.equal(r1.status, 413);
+  assert.equal(calls.length, 0);
+
+  // oversized RPC response streamed in chunks, cancelled early, no extra upstream after manifest
+  let manifestReads = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(256 * 1024).fill(97); // 256KiB
+  const send2: typeof fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).endsWith("read_manifest")) {
+      return new Response(
+        new ReadableStream({
+          pull(c) {
+            manifestReads++;
+            c.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("no", { status: 404 });
+  };
+  const before = calls.length;
+  const r2 = await readJson(await handleProjectCodegraph(req(GOOD_BODY), ENV, send2));
+  assert.equal(r2.status, 413);
+  assert.equal(cancelled, true);
+  assert.ok(manifestReads <= 10); // stopped early, not unbounded
+  const afterManifestCalls = calls.slice(before).filter((u) => u.includes("read_file")).length;
+  assert.equal(afterManifestCalls, 0);
+});
+
+test("shared deadline is not reset per file and stalled body times out (deterministic short seam)", async () => {
+  // slow sequence: first file read takes almost whole budget, second must not reset deadline
+  let fileCalls = 0;
+  const slow: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    fileCalls++;
+    const signal = init?.signal as AbortSignal | undefined;
+    return await new Promise<Response>((_resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("late")), 500);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    });
+  };
+  const body = { ...GOOD_BODY, paths: ["src/a.ts", "src/b.ts"] };
+  const start = Date.now();
+  const r1 = await readJson(await handleProjectCodegraph(req(body), ENV, slow, { totalMs: 80 }));
+  const elapsed = Date.now() - start;
+  assert.equal(r1.status, 502);
+  assert.ok(elapsed < 2000);
+  assert.equal(fileCalls, 1); // second file never started
+
+  // stalled body after headers times out
+  const stalled: typeof fetch = async (url) => {
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(manifestEnvelope()), { status: 200 });
+    return new Response(
+      new ReadableStream({
+        start() {
+          /* never close */
+        },
+      }),
+      { status: 200 },
+    );
+  };
+  const start2 = Date.now();
+  const r2 = await readJson(
+    await handleProjectCodegraph(req(GOOD_BODY), ENV, stalled, { totalMs: 80 }),
+  );
+  assert.ok(Date.now() - start2 < 2000);
+  assert.equal(r2.status, 502);
+});
+
+test("aggregate admitted bytes over 8MiB fails before build", async () => {
+  const big = "a".repeat(512 * 1024);
+  const paths = Array.from({ length: 18 }, (_, i) => `src/f${String(i).padStart(2, "0")}.ts`);
+  const files = paths.map((path) => ({
+    path,
+    kind: "tracked",
+    blob_sha: "0".repeat(40),
+    size_bytes: big.length,
+    text: true,
+    old_path: null,
+  }));
+  const menv = {
+    schema_version: 1,
+    project_id: PID,
+    source_id: SID,
+    revision: {
+      revision_id: RID,
+      revision_digest: DIGEST,
+      status: "inventory_ready",
+      client_sequence: 1,
+      client_recorded_at: "2026-12-08T00:00:00+00:00",
+      received_at: "2026-12-08T00:00:01+00:00",
+      file_count: 18,
+      admitted_count: 18,
+      omission_count: 0,
+      total_bytes: big.length * 18,
+    },
+    manifest: {
+      schema_version: 1,
+      policy_version: "project-context-manifest-v1",
+      root_kind: "git-checkout",
+      head_commit: "a".repeat(40),
+      worktree_state: "clean",
+      files,
+      omissions: [],
+    },
+  };
+  let fileCalls = 0;
+  const send: typeof fetch = async (url, init) => {
+    const b = JSON.parse(String(init?.body ?? "{}"));
+    if (String(url).endsWith("read_manifest"))
+      return new Response(JSON.stringify(menv), { status: 200 });
+    fileCalls++;
+    return new Response(JSON.stringify(fileEnvelope(b.p_path, big)), { status: 200 });
+  };
+  const r = await readJson(await handleProjectCodegraph(req({ ...GOOD_BODY, paths }), ENV, send));
+  assert.equal(r.status, 413);
+  assert.ok(fileCalls < 18); // stopped before reading remaining files / build
 });

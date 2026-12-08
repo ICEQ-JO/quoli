@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseFileReadEnvelope, parseManifestEnvelope } from "../web/src/class/hosted-code.ts";
 import type { ArtifactFileEnvelope } from "./codegraph/artifact-source.ts";
 import { buildCodeGraphFromArtifact } from "./codegraph/build.ts";
@@ -8,10 +11,12 @@ const MAX_PATHS = 32;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_RPC_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const TIMEOUT_MS = 10_000;
+const MAX_ADMITTED_BYTES = 8 * 1024 * 1024;
+const TOTAL_MS = 20_000; // safely below Vercel function maxDuration (30s)
 
 type Env = Record<string, string | undefined>;
 type Fetch = typeof fetch;
+type Opts = { totalMs?: number; now?: () => number };
 
 type Req = {
   project_id: string;
@@ -26,26 +31,17 @@ function json(status: number, body: Record<string, unknown>): Response {
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
-
 function err(status: number, message: string): Response {
   return json(status, { error: message });
 }
-
 function isUuid(v: unknown): v is string {
   return typeof v === "string" && UUID.test(v);
 }
 
-function parseRequestBody(raw: string): Req | Response {
-  if (raw.length > MAX_BODY_BYTES) return err(413, "Request is too large.");
-  let input: unknown;
-  try {
-    input = JSON.parse(raw);
-  } catch {
-    return err(400, "Invalid JSON body.");
-  }
-  if (!input || typeof input !== "object" || Array.isArray(input))
+function parseRequestBody(raw: unknown): Req | Response {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
     return err(400, "Invalid request body.");
-  const o = input as Record<string, unknown>;
+  const o = raw as Record<string, unknown>;
   const keys = Object.keys(o).sort();
   const expected = ["paths", "project_id", "revision_id", "source_id"];
   if (keys.length !== expected.length || keys.some((k, i) => k !== expected[i]))
@@ -83,10 +79,90 @@ function serviceConfig(env: Env): { url: string; key: string } | null {
   }
 }
 
-async function readBoundedText(res: Response, max: number): Promise<string | null> {
-  const text = await res.text();
-  if (text.length > max) return null;
-  return text;
+async function readBoundedUtf8(
+  res: Response,
+  maxBytes: number,
+  remainingMs: () => number,
+): Promise<string | Response> {
+  const len = res.headers.get("content-length");
+  if (len) {
+    const n = Number(len);
+    if (Number.isFinite(n) && n > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      return err(413, "Response is too large.");
+    }
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const timer = { id: undefined as ReturnType<typeof setTimeout> | undefined };
+  const deadline = new Promise<never>((_, rej) => {
+    const ms = remainingMs();
+    if (ms <= 0) return rej(new Error("timeout"));
+    timer.id = setTimeout(() => rej(new Error("timeout")), ms);
+  });
+  try {
+    for (;;) {
+      const ms = remainingMs();
+      if (ms <= 0) throw new Error("timeout");
+      const part = await Promise.race([reader.read(), deadline]);
+      if (part.done) break;
+      total += part.value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return err(413, "Response is too large.");
+      }
+      chunks.push(part.value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return err(502, "Context service unavailable.");
+  } finally {
+    if (timer.id !== undefined) clearTimeout(timer.id);
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    buf.set(c, off);
+    off += c.byteLength;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return err(502, "Context service unavailable.");
+  }
+}
+
+async function readRequestBody(
+  request: Request,
+  maxBytes: number,
+  remainingMs: () => number,
+): Promise<unknown | Response> {
+  const len = request.headers.get("content-length");
+  if (len) {
+    const n = Number(len);
+    if (Number.isFinite(n) && n > maxBytes) return err(413, "Request is too large.");
+  }
+  // Reuse bounded reader via a synthetic Response wrapper.
+  const text = await readBoundedUtf8(
+    new Response(request.body, { headers: request.headers }),
+    maxBytes,
+    remainingMs,
+  );
+  if (text instanceof Response)
+    return text.status === 502 ? err(400, "Invalid request body.") : text;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return err(400, "Invalid JSON body.");
+  }
+}
+
+function missingFileError(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const o = value as Record<string, unknown>;
+  return o.code === "P0002" && o.message === "file not found";
 }
 
 async function rpc(
@@ -95,7 +171,11 @@ async function rpc(
   bearer: string,
   name: "project_context_read_manifest" | "project_context_read_file",
   body: Record<string, unknown>,
-): Promise<{ ok: true; value: unknown } | { ok: false; status: number; missing?: boolean }> {
+  remainingMs: () => number,
+): Promise<{ ok: true; value: unknown } | { ok: false; response: Response; missingFile: boolean }> {
+  const ms = remainingMs();
+  if (ms <= 0)
+    return { ok: false, response: err(502, "Context service unavailable."), missingFile: false };
   let res: Response;
   try {
     res = await send(`${cfg.url}/rest/v1/rpc/${name}`, {
@@ -107,46 +187,65 @@ async function rpc(
       },
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(ms),
     });
   } catch {
-    return { ok: false, status: 502 };
+    return { ok: false, response: err(502, "Context service unavailable."), missingFile: false };
   }
-  const text = await readBoundedText(res, MAX_RPC_BYTES);
-  if (text === null) return { ok: false, status: 502 };
+  const text = await readBoundedUtf8(res, MAX_RPC_BYTES, remainingMs);
+  if (text instanceof Response) return { ok: false, response: text, missingFile: false };
   let value: unknown = null;
   try {
     value = text ? JSON.parse(text) : null;
   } catch {
-    return { ok: false, status: res.ok ? 502 : res.status };
+    return {
+      ok: false,
+      response: err(res.ok ? 502 : 502, "Context service unavailable."),
+      missingFile: false,
+    };
   }
   if (!res.ok) {
-    const msg =
-      value && typeof value === "object" && typeof (value as any).message === "string"
-        ? String((value as any).message).toLowerCase()
-        : "";
-    const code = value && typeof value === "object" ? (value as any).code : null;
-    const missing = code === "P0002" || msg.includes("file not found");
-    return { ok: false, status: res.status, missing };
+    if (res.status === 401 || res.status === 403)
+      return { ok: false, response: err(403, "Not authorized."), missingFile: false };
+    const missingFile = name === "project_context_read_file" && missingFileError(value);
+    if (missingFile)
+      return { ok: false, response: err(404, "Requested file was not found."), missingFile: true };
+    if (res.status === 404)
+      return {
+        ok: false,
+        response: err(404, "Requested context was not found."),
+        missingFile: false,
+      };
+    if (res.status === 400 || res.status === 409)
+      return { ok: false, response: err(400, "Request was rejected."), missingFile: false };
+    return { ok: false, response: err(502, "Context service unavailable."), missingFile: false };
   }
   return { ok: true, value };
 }
 
-function genericRpcError(
-  out: { ok: false; status: number; missing?: boolean },
-  missingAllowed: boolean,
-): Response {
-  if (missingAllowed && out.missing) return err(404, "Requested file was not found.");
-  if (out.status === 401 || out.status === 403) return err(403, "Not authorized.");
-  if (out.status === 404) return err(404, "Requested context was not found.");
-  if (out.status === 400 || out.status === 409) return err(400, "Request was rejected.");
-  return err(502, "Context service unavailable.");
+function codeGraphAssets(): { grammarDir: string; runtimeWasm: string } {
+  // Vercel function / packaged runtime: includeFiles are placed under cwd.
+  const cwd = process.cwd();
+  const fromCwd = {
+    grammarDir: join(cwd, "node_modules", "@vscode", "tree-sitter-wasm", "wasm"),
+    runtimeWasm: join(cwd, "node_modules", "web-tree-sitter", "web-tree-sitter.wasm"),
+  };
+  if (existsSync(fromCwd.runtimeWasm) && existsSync(fromCwd.grammarDir)) return fromCwd;
+
+  // Repo/dev: resolve relative to this module.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const modules = join(here, "..", "..", "node_modules");
+  return {
+    grammarDir: join(modules, "@vscode", "tree-sitter-wasm", "wasm"),
+    runtimeWasm: join(modules, "web-tree-sitter", "web-tree-sitter.wasm"),
+  };
 }
 
 export async function handleProjectCodegraph(
   request: Request,
   env: Env = process.env,
   send: Fetch = fetch,
+  opts: Opts = {},
 ): Promise<Response> {
   if (request.method !== "POST")
     return new Response(JSON.stringify({ error: "Use POST." }), {
@@ -170,17 +269,30 @@ export async function handleProjectCodegraph(
   const cfg = serviceConfig(env);
   if (!cfg) return err(503, "Project service is not configured.");
 
-  const raw = await request.text();
+  const now = opts.now ?? Date.now;
+  const deadlineAt = now() + (opts.totalMs ?? TOTAL_MS);
+  const remainingMs = () => deadlineAt - now();
+  if (request.signal.aborted) return err(400, "Request was aborted.");
+
+  const raw = await readRequestBody(request, MAX_BODY_BYTES, remainingMs);
+  if (raw instanceof Response) return raw;
   const parsed = parseRequestBody(raw);
   if (parsed instanceof Response) return parsed;
 
   // 1) Manifest (owner auth enforced by RPC).
-  const manifestRes = await rpc(send, cfg, bearer, "project_context_read_manifest", {
-    p_project_id: parsed.project_id,
-    p_source_id: parsed.source_id,
-    p_revision_id: parsed.revision_id,
-  });
-  if (!manifestRes.ok) return genericRpcError(manifestRes, false);
+  const manifestRes = await rpc(
+    send,
+    cfg,
+    bearer,
+    "project_context_read_manifest",
+    {
+      p_project_id: parsed.project_id,
+      p_source_id: parsed.source_id,
+      p_revision_id: parsed.revision_id,
+    },
+    remainingMs,
+  );
+  if (!manifestRes.ok) return manifestRes.response;
   const manifestEnv = parseManifestEnvelope(manifestRes.value, {
     project_id: parsed.project_id,
     source_id: parsed.source_id,
@@ -200,21 +312,31 @@ export async function handleProjectCodegraph(
     if (!eligible.has(p)) return err(400, "Requested path is not available in this revision.");
   }
 
-  // 2) File reads (bounded, exact revision binding).
+  // 2) File reads (bounded, exact revision binding, shared deadline).
   const files: ArtifactFileEnvelope[] = [];
+  let admittedBytes = 0;
   for (const path of parsed.paths) {
-    const fileRes = await rpc(send, cfg, bearer, "project_context_read_file", {
-      p_project_id: parsed.project_id,
-      p_source_id: parsed.source_id,
-      p_revision_id: parsed.revision_id,
-      p_path: path,
-    });
+    if (remainingMs() <= 0) return err(502, "Context service unavailable.");
+    if (request.signal.aborted) return err(400, "Request was aborted.");
+    const fileRes = await rpc(
+      send,
+      cfg,
+      bearer,
+      "project_context_read_file",
+      {
+        p_project_id: parsed.project_id,
+        p_source_id: parsed.source_id,
+        p_revision_id: parsed.revision_id,
+        p_path: path,
+      },
+      remainingMs,
+    );
     if (!fileRes.ok) {
-      if (fileRes.missing) {
+      if (fileRes.missingFile) {
         // Missing stored file body remains honest partial coverage.
         continue;
       }
-      return genericRpcError(fileRes, false);
+      return fileRes.response;
     }
     const fileEnv = parseFileReadEnvelope(fileRes.value, {
       project_id: parsed.project_id,
@@ -227,6 +349,8 @@ export async function handleProjectCodegraph(
     // Exact revision digest binding across manifest and file reads.
     if (fileEnv.revision_digest !== manifestEnv.revision.revision_digest)
       return err(502, "Context service returned invalid file data.");
+    admittedBytes += fileEnv.size_bytes;
+    if (admittedBytes > MAX_ADMITTED_BYTES) return err(413, "Selected files exceed size limit.");
     files.push({
       project_id: fileEnv.project_id,
       source_id: fileEnv.source_id,
@@ -244,7 +368,6 @@ export async function handleProjectCodegraph(
   // 3) Build graph (no cache, no source/checkout fallback).
   let graph: unknown;
   try {
-    const { codeGraphAssets } = await import("./codegraph/index.ts");
     const assets = codeGraphAssets();
     graph = await buildCodeGraphFromArtifact({
       manifest: {
@@ -270,7 +393,8 @@ export async function handleProjectCodegraph(
   } catch {
     return err(500, "Graph could not be serialized.");
   }
-  if (body.length > MAX_RESPONSE_BYTES) return err(413, "Graph response is too large.");
+  if (Buffer.byteLength(body, "utf8") > MAX_RESPONSE_BYTES)
+    return err(413, "Graph response is too large.");
   return new Response(body, {
     status: 200,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
