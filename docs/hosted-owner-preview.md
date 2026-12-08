@@ -47,3 +47,17 @@ No complete hosted Code/Git/Infrastructure/analytics parity, bulk source upload,
 The sign-in email provider is the new Supabase project's default setup; external-user email delivery/custom SMTP and GitHub OAuth have not been configured. Use the private one-time test-account access for the owner test. A sign-in link is a bearer credential; do not publish it.
 
 Revoke sources in the project before ending a connection test. The isolated Supabase project and Vercel test project can be paused/deleted when testing ends; deleting the database destroys this preview's test records. No automatic teardown is scheduled. The organization was verified as free before creation; no paid plan or upgrade was selected. Normal free-tier quotas and inactivity behavior still apply.
+
+## Workspace entry (#199)
+
+The connected-project URL now opens recorded Activity. Use Project settings for
+connection setup, another project or source management. The local-app link and
+legacy computer/team onboarding are omitted in hosted mode. Back/Forward and reload
+preserve the Activity/settings destination; leaving settings clears the setup code.
+This is a navigation improvement, not full hosted lens parity.
+
+Validation for this increment: 25 hosted pure tests, typecheck, build, onboarding
+browser matrix (56 milestones / 46 assertions), and session/review browser matrix
+(38 milestones / 31 required) passed. Synthetic desktop/mobile screenshots were
+inspected; scoped axe and overflow checks passed. Native owner capture had already
+produced five hosted events in one session; no private content was used as a fixture.

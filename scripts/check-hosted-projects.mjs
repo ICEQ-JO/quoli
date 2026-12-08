@@ -105,7 +105,7 @@ async function startDevServer() {
   // wait for ready
   for (let i = 0; i < 40; i++) {
     try {
-      const r = await fetch(`${base}/app/`);
+      const r = await fetch(`${base}/app/?view=settings`);
       if (r.ok) break;
     } catch {}
     await new Promise((r) => setTimeout(r, 250));
@@ -364,7 +364,7 @@ async function attachLogging(page, label) {
 
 async function waitForProjectsLoaded(page) {
   // StrictMode dev harness: this proves the mounted-ref bug is fixed (no stuck loading).
-  await page.getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 20_000 });
+  await page.locator("#projects-h").waitFor({ timeout: 20_000 });
   await page.getByText("No projects yet.", { exact: true }).waitFor({ timeout: 20_000 });
   await page.waitForTimeout(300);
 }
@@ -397,7 +397,7 @@ async function runMainMatrix(browser, base, name, viewport) {
   const page = await context.newPage();
   attachLogging(page, name);
 
-  await page.goto(`${base}/app/`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?view=settings`, { waitUntil: "domcontentloaded" });
   await waitForProjectsLoaded(page);
   record(`${name}:mounted-loads`);
 
@@ -507,6 +507,13 @@ async function runMainMatrix(browser, base, name, viewport) {
   const copyCodeBtn = codeBox.getByRole("button", { name: "Copy", exact: true });
   await assertDisabled(copyCodeBtn, false);
   record(`${name}:mint-shows-code-and-instruction`);
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  assert.equal(await page.locator(".class-codebox").count(), 0);
+  await page.getByRole("button", { name: "Project settings", exact: true }).click();
+  assert.equal(await page.locator(".class-codebox").count(), 0);
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).click();
+  await codeBox.waitFor({ timeout: 10_000 });
+  record(`${name}:workspace-navigation-clears-secret`);
 
   // Cancel pending codes clears visible code
   await page.getByRole("button", { name: "Cancel pending codes", exact: true }).click();
@@ -824,7 +831,9 @@ async function runDesktopOnly(browser, base) {
   await context2.route("**/*", makeApi(state2));
   const page2 = await context2.newPage();
   attachLogging(page2, "desktop-signout");
-  await page2.goto(`${base}/app/?project=${alphaId}`, { waitUntil: "domcontentloaded" });
+  await page2.goto(`${base}/app/?view=settings&project=${alphaId}`, {
+    waitUntil: "domcontentloaded",
+  });
   await page2
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 20_000 });
@@ -872,8 +881,8 @@ async function runDesktopOnly(browser, base) {
   await context4.route("**/*", makeApi(state4));
   const page4 = await context4.newPage();
   attachLogging(page4, "desktop-errors");
-  await page4.goto(`${base}/app/`, { waitUntil: "domcontentloaded" });
-  await page4.getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 20_000 });
+  await page4.goto(`${base}/app/?view=settings`, { waitUntil: "domcontentloaded" });
+  await page4.locator("#projects-h").waitFor({ timeout: 20_000 });
   await page4
     .getByText("The project service could not complete that request.", { exact: false })
     .waitFor({ timeout: 10_000 });
@@ -889,7 +898,7 @@ async function runDesktopOnly(browser, base) {
   record("desktop:retry-loads-projects");
 
   // Unavailable selected project (bad/missing project id)
-  await page4.goto(`${base}/app/?project=11111111-1111-4111-8111-999999999999`, {
+  await page4.goto(`${base}/app/?view=settings&project=11111111-1111-4111-8111-999999999999`, {
     waitUntil: "domcontentloaded",
   });
   await page4
@@ -928,7 +937,7 @@ async function runStrictModeSmoke(browser, base) {
   await context.route("**/*", makeApi(state));
   const page = await context.newPage();
   attachLogging(page, "strictmode");
-  await page.goto(`${base}/app/`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?view=settings`, { waitUntil: "domcontentloaded" });
   await waitForProjectsLoaded(page);
   record("strictmode:mounted-loads");
   // also exercise a create in dev mode to prove the flow works under StrictMode
@@ -994,7 +1003,9 @@ async function runBadConfig(browser) {
     await context.route("**/*", makeApi(state));
     const page = await context.newPage();
     attachLogging(page, `badpkg-${c.name}`);
-    await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${base}/app/?view=settings&project=${ALPHA_ID}`, {
+      waitUntil: "domcontentloaded",
+    });
     await page
       .locator(".class-project-detail-name", { hasText: "alpha" })
       .waitFor({ timeout: 20_000 });
@@ -1120,20 +1131,15 @@ async function runAccountSwitch(browser, base) {
   const page = await context.newPage();
   attachLogging(page, "account-switch");
 
-  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?view=settings&project=${ALPHA_ID}`, {
+    waitUntil: "domcontentloaded",
+  });
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 20_000 });
-  await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).waitFor({ timeout: 10_000 });
-  record("account-switch:old-joined-team-visible-before-switch");
-
-  // Synthetic stale form value (never a real code) to prove the account subtree remounts.
-  await page.getByLabel("Invite code", { exact: true }).fill("OLD-STALE-VALUE");
-  assert.equal(
-    await page.getByLabel("Invite code", { exact: true }).inputValue(),
-    "OLD-STALE-VALUE",
-  );
-  record("account-switch:old-form-value-present-before-switch");
+  assert.equal(await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("Invite code", { exact: true }).count(), 0);
+  record("account-switch:legacy-team-controls-absent");
 
   await page
     .getByLabel("I understand and want to connect this project to the selected service.")
@@ -1200,7 +1206,7 @@ async function runAccountSwitch(browser, base) {
     () => (state.counts["/rest/v1/rpc/project_list"] ?? 0) > projectListBefore,
     "account-switch project list refetch under user-2",
   );
-  assert.equal(await page.getByLabel("Invite code", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByLabel("Invite code", { exact: true }).count(), 0);
   record("account-switch:prompt-cleared-and-user2-visible");
 
   // Old delayed mint response cannot restore the prompt.
@@ -1211,7 +1217,7 @@ async function runAccountSwitch(browser, base) {
   assert.equal(await page.getByText("No projects yet.", { exact: true }).count(), 1);
   assert.equal(await page.locator(".class-project-item", { hasText: /^alpha/ }).count(), 0);
   assert.equal(await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).count(), 0);
-  assert.equal(await page.getByLabel("Invite code", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByLabel("Invite code", { exact: true }).count(), 0);
   record("account-switch:delayed-old-mint-not-restored");
 
   await context.close();
@@ -1223,7 +1229,9 @@ async function runKeyboard(browser, base) {
   await context.route("**/*", makeApi(state));
   const page = await context.newPage();
   attachLogging(page, "keyboard");
-  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?view=settings&project=${ALPHA_ID}`, {
+    waitUntil: "domcontentloaded",
+  });
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 20_000 });
@@ -1325,7 +1333,9 @@ async function runClipboardRejection(browser, base) {
   await context.route("**/*", makeApi(state));
   const page = await context.newPage();
   attachLogging(page, "clipboard");
-  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?view=settings&project=${ALPHA_ID}`, {
+    waitUntil: "domcontentloaded",
+  });
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 20_000 });
@@ -1422,7 +1432,9 @@ async function runAxeAndScreenshots(browser, base) {
   await context.route("**/*", makeApi(state));
   const page = await context.newPage();
   attachLogging(page, "desktop-axe");
-  await page.goto(`${base}/app/?project=${ALPHA_ID}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/app/?view=settings&project=${ALPHA_ID}`, {
+    waitUntil: "domcontentloaded",
+  });
   await page
     .locator(".class-project-detail-name", { hasText: "alpha" })
     .waitFor({ timeout: 20_000 });

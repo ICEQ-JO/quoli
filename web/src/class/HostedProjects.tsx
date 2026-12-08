@@ -78,6 +78,20 @@ function CopyButton({
 }
 
 export function HostedProjects({ client, userId }: Props) {
+  const [view, setView] = useState(() =>
+    new URLSearchParams(location.search).get("view") === "settings" ? "settings" : "activity",
+  );
+  const changeView = (nextView: string) => {
+    selEpoch.current += 1;
+    setBusy(null);
+    setActionError(null);
+    setView(nextView);
+    setCode(null);
+    const url = new URL(location.href);
+    if (nextView === "settings") url.searchParams.set("view", "settings");
+    else url.searchParams.delete("view");
+    history.pushState(null, "", url.pathname + url.search + url.hash);
+  };
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -134,6 +148,9 @@ export function HostedProjects({ client, userId }: Props) {
 
   useEffect(() => {
     const onPop = () => {
+      setView(
+        new URLSearchParams(location.search).get("view") === "settings" ? "settings" : "activity",
+      );
       selEpoch.current += 1;
       setSelectedId(readProjectId(location.search));
       setCode(null);
@@ -424,67 +441,87 @@ export function HostedProjects({ client, userId }: Props) {
   };
 
   return (
-    <section className="card class-projects" aria-labelledby="projects-h">
+    <section className="class-projects class-workspace" aria-labelledby="projects-h">
       <div className="class-head">
         <div>
-          <h2 id="projects-h">Projects</h2>
+          <h2 id="projects-h">{selected?.name ?? "Your projects"}</h2>
           <p className="faint">
-            Connect a Git checkout to a hosted Quoli project. This preview saves a project grant and
-            can show stored evidence for selected projects.
+            Review your project’s recorded agent work here. No local dashboard needs to be running.
           </p>
         </div>
       </div>
 
-      <div className="class-disclosure" role="note">
-        <p className="class-disclosure-title">Before you connect</p>
-        <p className="faint">
-          Connecting a project authorizes ongoing cloud storage of that project's supported evidence
-          and context on the selected Quoli service: agent activity, source/code context, Git
-          context and infrastructure context. Existing local history is not automatically imported.
-          The setup code is a short-lived secret; shell history may retain commands you run.
-        </p>
-        <label className="class-check">
-          <input
-            type="checkbox"
-            checked={accepted}
-            onChange={(e) => setAccepted(e.target.checked)}
-          />
-          <span>I understand and want to connect this project to the selected service.</span>
-        </label>
-      </div>
-
-      {packageProblem && (
-        <p className="form-error" role="status">
-          Setup code minting is unavailable: {packageProblem}
-        </p>
-      )}
-      {serviceProblem && (
-        <p className="form-error" role="status">
-          Project service configuration is invalid: {serviceProblem}
-        </p>
-      )}
-
-      <div className="class-project-create">
-        <label className="field">
-          <span className="field-label">New project name</span>
-          <input
-            className="input"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            maxLength={120}
-            placeholder="my-service"
-          />
-        </label>
+      <nav className="class-workspace-nav" aria-label="Project workspace">
         <button
           type="button"
-          className="btn primary"
-          disabled={!accepted || !name.trim() || busy === "create"}
-          onClick={() => void createProject()}
+          className="btn"
+          aria-pressed={view === "activity"}
+          onClick={() => changeView("activity")}
         >
-          {busy === "create" ? "Creating…" : "Create project"}
+          Activity
         </button>
-      </div>
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={view === "settings"}
+          onClick={() => changeView("settings")}
+        >
+          Project settings
+        </button>
+      </nav>
+      <div hidden={view !== "settings"}>
+        <h3>Connect a project</h3>
+        <div className="class-disclosure" role="note">
+          <p className="class-disclosure-title">Before you connect</p>
+          <p className="faint">
+            Connecting a project authorizes ongoing cloud storage of that project's supported
+            evidence and context on the selected Quoli service: agent activity, source/code context,
+            Git context and infrastructure context. Existing local history is not automatically
+            imported. The setup code is a short-lived secret; shell history may retain commands you
+            run.
+          </p>
+          <label className="class-check">
+            <input
+              type="checkbox"
+              checked={accepted}
+              onChange={(e) => setAccepted(e.target.checked)}
+            />
+            <span>I understand and want to connect this project to the selected service.</span>
+          </label>
+        </div>
 
+        {packageProblem && (
+          <p className="form-error" role="status">
+            Setup code minting is unavailable: {packageProblem}
+          </p>
+        )}
+        {serviceProblem && (
+          <p className="form-error" role="status">
+            Project service configuration is invalid: {serviceProblem}
+          </p>
+        )}
+
+        <div className="class-project-create">
+          <label className="field">
+            <span className="field-label">New project name</span>
+            <input
+              className="input"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={120}
+              placeholder="my-service"
+            />
+          </label>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!accepted || !name.trim() || busy === "create"}
+            onClick={() => void createProject()}
+          >
+            {busy === "create" ? "Creating…" : "Create project"}
+          </button>
+        </div>
+      </div>
       {actionError && (
         <p className="form-error" role="alert">
           {actionError}
@@ -522,7 +559,8 @@ export function HostedProjects({ client, userId }: Props) {
         <div className="class-project-detail">
           {!selectedId && (
             <p className="faint">
-              Select a project to see its connection status and setup instruction.
+              Choose a project to review its recorded work, or open Project settings to connect a
+              new project.
             </p>
           )}
           {selectedId && !selected && !loading && (
@@ -532,164 +570,168 @@ export function HostedProjects({ client, userId }: Props) {
           )}
           {selected && (
             <>
-              <div className="class-project-detail-head">
-                <div>
-                  <p className="class-project-detail-name">{selected.name}</p>
-                  <p className="faint">
-                    Stable link: <code>{projectPath(selected.project_id)}</code>{" "}
-                    <CopyButton
-                      text={new URL(projectPath(selected.project_id), location.origin).toString()}
-                    />
-                  </p>
-                </div>
-              </div>
-
-              <div className="class-project-actions">
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={!accepted || !!packageProblem || !!serviceProblem || busy === "mint"}
-                  onClick={() => void mintCode()}
-                >
-                  {busy === "mint" ? "Minting code…" : "Generate setup code"}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!selectedId || busy === "cancel"}
-                  onClick={() => void cancelCodes()}
-                >
-                  {busy === "cancel" ? "Cancelling…" : "Cancel pending codes"}
-                </button>
-              </div>
-              <p className="faint">
-                Cancel pending codes revokes all unexpired setup codes for this project, including
-                codes minted in another browser.
-              </p>
-
-              {code && (
-                <div className="class-codebox">
-                  <div className="class-codebox-row">
-                    <div>
-                      <p className="field-label">Setup code</p>
-                      <code className="class-pair">{code.code}</code>
-                    </div>
-                    <div className="class-codebox-meta">
-                      <span className={expired ? "form-error" : "faint"}>
-                        {expiryLabel(code.expires_at, now)}
-                      </span>
-                      <CopyButton text={code.code} disabled={expired} />
-                    </div>
-                  </div>
-                  {expired && (
-                    <p className="form-error" role="alert">
-                      This setup code expired. Generate a new code.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {instruction && code && !expired && (
-                <div className="class-instruction">
-                  <p className="field-label">Instruction for your coding agent</p>
-                  <p className="faint">
-                    Give this to the agent in the Git checkout you want to connect (POSIX
-                    sh/bash/zsh). It saves a project grant and enables new supported Claude Code
-                    activity capture and cloud delivery for this checkout. Existing history is not
-                    imported.
-                  </p>
-                  {flushCommand && watchCommand && (
+              <div hidden={view !== "settings"}>
+                <div className="class-project-detail-head">
+                  <div>
+                    <p className="class-project-detail-name">{selected.name}</p>
                     <p className="faint">
-                      After setup: run <code>{flushCommand}</code> to retry delivery now. Run{" "}
-                      <code>{watchCommand}</code> in a separate terminal to keep idle retries
-                      running. No source bytes or project context are published automatically.
+                      Stable link: <code>{projectPath(selected.project_id)}</code>{" "}
+                      <CopyButton
+                        text={new URL(projectPath(selected.project_id), location.origin).toString()}
+                      />
                     </p>
-                  )}
-                  <pre className="class-command class-command-block">
-                    <code>{instruction}</code>
-                  </pre>
-                  <div className="field-row">
-                    <CopyButton text={instruction} />
-                    <span className="faint">
-                      If copy fails, select and copy the command manually.
-                    </span>
                   </div>
                 </div>
-              )}
 
-              {code && !instruction && !expired && (packageProblem || serviceProblem) && (
-                <p className="form-error" role="status">
-                  The instruction is hidden because the package/service configuration is not valid
-                  for a real setup.
-                </p>
-              )}
-
-              <div className="class-sources">
-                <div className="class-head">
-                  <h3 className="class-subhead">Sources</h3>
+                <div className="class-project-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!accepted || !!packageProblem || !!serviceProblem || busy === "mint"}
+                    onClick={() => void mintCode()}
+                  >
+                    {busy === "mint" ? "Minting code…" : "Generate setup code"}
+                  </button>
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => void loadStatus(selected.project_id)}
+                    disabled={!selectedId || busy === "cancel"}
+                    onClick={() => void cancelCodes()}
                   >
-                    Refresh
+                    {busy === "cancel" ? "Cancelling…" : "Cancel pending codes"}
                   </button>
                 </div>
-                {statusError && (
-                  <p className="form-error" role="alert">
-                    {statusError}
+                <p className="faint">
+                  Cancel pending codes revokes all unexpired setup codes for this project, including
+                  codes minted in another browser.
+                </p>
+
+                {code && (
+                  <div className="class-codebox">
+                    <div className="class-codebox-row">
+                      <div>
+                        <p className="field-label">Setup code</p>
+                        <code className="class-pair">{code.code}</code>
+                      </div>
+                      <div className="class-codebox-meta">
+                        <span className={expired ? "form-error" : "faint"}>
+                          {expiryLabel(code.expires_at, now)}
+                        </span>
+                        <CopyButton text={code.code} disabled={expired} />
+                      </div>
+                    </div>
+                    {expired && (
+                      <p className="form-error" role="alert">
+                        This setup code expired. Generate a new code.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {instruction && code && !expired && (
+                  <div className="class-instruction">
+                    <p className="field-label">Instruction for your coding agent</p>
+                    <p className="faint">
+                      Give this to the agent in the Git checkout you want to connect (POSIX
+                      sh/bash/zsh). It saves a project grant and enables new supported Claude Code
+                      activity capture and cloud delivery for this checkout. Existing history is not
+                      imported.
+                    </p>
+                    {flushCommand && watchCommand && (
+                      <p className="faint">
+                        After setup: run <code>{flushCommand}</code> to retry delivery now. Run{" "}
+                        <code>{watchCommand}</code> in a separate terminal to keep idle retries
+                        running. No source bytes or project context are published automatically.
+                      </p>
+                    )}
+                    <pre className="class-command class-command-block">
+                      <code>{instruction}</code>
+                    </pre>
+                    <div className="field-row">
+                      <CopyButton text={instruction} />
+                      <span className="faint">
+                        If copy fails, select and copy the command manually.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {code && !instruction && !expired && (packageProblem || serviceProblem) && (
+                  <p className="form-error" role="status">
+                    The instruction is hidden because the package/service configuration is not valid
+                    for a real setup.
                   </p>
                 )}
-                {!status && !statusError && <p className="faint">Loading status…</p>}
-                {status && status.sources.length === 0 && (
-                  <p className="faint">
-                    No source has connected yet. After the agent runs the instruction, a connected
-                    source grant will appear here. Hook installation, real capture, indexing and
-                    ready state are not proven by this preview.
-                  </p>
-                )}
-                {status && status.sources.length > 0 && (
-                  <ul className="class-source-list">
-                    {status.sources.map((s) => (
-                      <li key={s.source_id} className="class-source-row">
-                        <div>
-                          <p className="class-source-state">
-                            <span
-                              className={`class-pill ${s.state === "connected" ? "ok" : "muted"}`}
+
+                <div className="class-sources">
+                  <div className="class-head">
+                    <h3 className="class-subhead">Sources</h3>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void loadStatus(selected.project_id)}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+                  {statusError && (
+                    <p className="form-error" role="alert">
+                      {statusError}
+                    </p>
+                  )}
+                  {!status && !statusError && <p className="faint">Loading status…</p>}
+                  {status && status.sources.length === 0 && (
+                    <p className="faint">
+                      No source has connected yet. After the agent runs the instruction, a connected
+                      source grant will appear here. Hook installation, real capture, indexing and
+                      ready state are not proven by this preview.
+                    </p>
+                  )}
+                  {status && status.sources.length > 0 && (
+                    <ul className="class-source-list">
+                      {status.sources.map((s) => (
+                        <li key={s.source_id} className="class-source-row">
+                          <div>
+                            <p className="class-source-state">
+                              <span
+                                className={`class-pill ${s.state === "connected" ? "ok" : "muted"}`}
+                              >
+                                {s.state === "connected" ? "Grant connected" : "Revoked"}
+                              </span>
+                              <span className="faint">created {ago(s.created_at)}</span>
+                            </p>
+                            <p className="faint">
+                              {s.state === "connected"
+                                ? "A project grant was exchanged. Capture and evidence delivery are not confirmed by this status."
+                                : `Revoked ${s.revoked_at ? ago(s.revoked_at) : ""}.`}
+                              {s.last_seen_at
+                                ? ` Last seen ${ago(s.last_seen_at)}.`
+                                : " No evidence received yet."}
+                            </p>
+                          </div>
+                          {s.state === "connected" && (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!!busy}
+                              onClick={() => void revoke(s.source_id)}
                             >
-                              {s.state === "connected" ? "Grant connected" : "Revoked"}
-                            </span>
-                            <span className="faint">created {ago(s.created_at)}</span>
-                          </p>
-                          <p className="faint">
-                            {s.state === "connected"
-                              ? "A project grant was exchanged. Capture and evidence delivery are not confirmed by this status."
-                              : `Revoked ${s.revoked_at ? ago(s.revoked_at) : ""}.`}
-                            {s.last_seen_at
-                              ? ` Last seen ${ago(s.last_seen_at)}.`
-                              : " No evidence received yet."}
-                          </p>
-                        </div>
-                        {s.state === "connected" && (
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={!!busy}
-                            onClick={() => void revoke(s.source_id)}
-                          >
-                            {busy === `revoke:${s.source_id}` ? "Revoking…" : "Revoke"}
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                              {busy === `revoke:${s.source_id}` ? "Revoking…" : "Revoke"}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
-              <HostedSessions
-                key={`${userId}:${selected.project_id}`}
-                client={client}
-                projectId={selected.project_id}
-              />
+              <div hidden={view !== "activity"}>
+                <HostedSessions
+                  key={`${userId}:${selected.project_id}`}
+                  client={client}
+                  projectId={selected.project_id}
+                />
+              </div>
             </>
           )}
         </div>

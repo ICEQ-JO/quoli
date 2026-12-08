@@ -739,13 +739,33 @@ async function runDesktop(browser, base, axeSource) {
     "desktop",
   );
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 20_000 });
+  await page.locator("#projects-h").waitFor({ timeout: 20_000 });
   await page
     .getByRole("heading", { name: "Recorded sessions", exact: true })
     .waitFor({ timeout: 20_000 });
   await page.getByText("Alpha codex", { exact: false }).waitFor({ timeout: 10_000 });
   await page.getByText("Alpha opencode same id", { exact: false }).waitFor({ timeout: 10_000 });
   record("desktop:sessions-render");
+  assert.equal(await page.getByRole("link", { name: "Open Quoli", exact: true }).count(), 0);
+  assert.equal(
+    await page.getByRole("heading", { name: "Getting started (local connection)" }).count(),
+    0,
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "Generate setup code", exact: true }).isVisible(),
+    false,
+  );
+  await page.getByRole("button", { name: "Project settings", exact: true }).click();
+  assert.equal(new URL(page.url()).searchParams.get("view"), "settings");
+  assert.equal(
+    await page.getByRole("button", { name: "Generate setup code", exact: true }).isVisible(),
+    true,
+  );
+  await page.goBack();
+  await page.getByRole("heading", { name: "Recorded sessions", exact: true }).waitFor();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByText("Alpha codex", { exact: true }).waitFor();
+  record("desktop:workspace-settings-back-reload");
 
   // Collision: same session_id, different source/agent must render as distinct rows and open distinct activity.
   const _sameButtons = page.locator(".class-session-item", { hasText: "same" });
@@ -1071,14 +1091,18 @@ async function runDesktop(browser, base, axeSource) {
   // empty/revoked history: revoked source visible in status and session list can be empty
   await page.getByRole("button", { name: "Refresh sessions", exact: true }).click(); // sessions
   // revoked source should still be visible in Sources section
+  await page.getByRole("button", { name: "Project settings", exact: true }).click();
   await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
   // empty session
   state.sessionsByProject[ALPHA] = [];
   state.listResponse = null;
   await page.goto(`${base}/app/?project=${ALPHA}`, { waitUntil: "domcontentloaded" });
   await page.getByText("No recorded sessions for this project yet.").waitFor({ timeout: 10_000 });
   // source history still readable
+  await page.getByRole("button", { name: "Project settings", exact: true }).click();
   await page.getByText("Revoked", { exact: true }).first().waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
   record("desktop:empty-revoked-history-real");
 
   // review: finish/reload/undo, fresh evidence, late lower-seq, replay stable, stale PT409, malformed/rejected recovery, delayed stale response
@@ -1309,7 +1333,11 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
   await waitFor(() => gateFinish.started >= 1, "review finish delayed");
   await page.getByRole("button", { name: /Other session/ }).click();
-  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-session-detail")
+    .getByText("other")
+    .first()
+    .waitFor({ timeout: 10_000 });
   gateFinish.release();
   await page.waitForTimeout(300);
   // old delayed finish must not mark "other" reviewed and must not leak alpha's message
@@ -1366,7 +1394,11 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
   await waitFor(() => gateFinishABA.started >= 1, "review finish ABA delayed");
   await page.getByRole("button", { name: /Other session/ }).click();
-  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-session-detail")
+    .getByText("other")
+    .first()
+    .waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   gateFinishABA.release();
@@ -1397,7 +1429,11 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await waitFor(() => gateUndoABA.started >= 1, "review undo ABA delayed");
   await page.getByRole("button", { name: /Other session/ }).click();
-  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-session-detail")
+    .getByText("other")
+    .first()
+    .waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
   await page
     .getByText("Reviewed at this evidence revision", { exact: false })
@@ -1428,7 +1464,11 @@ async function runDesktop(browser, base, axeSource) {
   await page.getByRole("button", { name: "Mark reviewed", exact: true }).click();
   await waitFor(() => gateGetABA.started >= 1, "review preflight ABA delayed");
   await page.getByRole("button", { name: /Other session/ }).click();
-  await page.getByText("other").first().waitFor({ timeout: 10_000 });
+  await page
+    .locator(".class-session-detail")
+    .getByText("other")
+    .first()
+    .waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: /Alpha session/ }).click();
   await page.getByText("Not reviewed", { exact: false }).first().waitFor({ timeout: 10_000 });
   gateGetABA.release();

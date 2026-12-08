@@ -118,16 +118,18 @@ export function ClassApp() {
         {session && client && (
           <div className="class-user">
             <span className="faint">{login(session)}</span>
-            <a className="btn primary" href="https://app.quoli.cc/">
-              Open Quoli
-            </a>
+            {!projectsEnabled() && (
+              <a className="btn primary" href="https://app.quoli.cc/">
+                Open Quoli
+              </a>
+            )}
             <button type="button" className="btn" onClick={() => client.auth.signOut()}>
               Sign out
             </button>
           </div>
         )}
       </header>
-      <main className="page class-page">
+      <main className={`page class-page${projectsEnabled() ? " class-workspace-page" : ""}`}>
         {!client ? (
           <p className="notice">Quoli accounts are not set up for this site yet.</p>
         ) : !ready ? null : session ? (
@@ -327,17 +329,23 @@ function SignedIn({
       {projectsEnabled() && (
         <HostedProjects key={session.user.id} client={client} userId={session.user.id} />
       )}
-      <Computers client={client} me={me} account={account} />
-      {account && (account.computers > 0 || account.sessions > 0) && (
-        <Activity client={client} me={me} />
+      {!projectsEnabled() && (
+        <>
+          <Computers client={client} me={me} account={account} />
+          {account && (account.computers > 0 || account.sessions > 0) && (
+            <Activity client={client} me={me} />
+          )}
+          <h2 className="class-section">Teams</h2>
+          {/* Someone who owns a team sees it first; everyone else starts with joining. */}
+          {teaching.length > 0 && <Teaching client={client} classes={teaching} onChange={load} />}
+          <div className="class-grid">
+            <Joined client={client} me={me} classes={joined} onChange={load} />
+            {classes && !teaching.length && (
+              <Teaching client={client} classes={[]} onChange={load} />
+            )}
+          </div>
+        </>
       )}
-      <h2 className="class-section">Teams</h2>
-      {/* Someone who owns a team sees it first; everyone else starts with joining. */}
-      {teaching.length > 0 && <Teaching client={client} classes={teaching} onChange={load} />}
-      <div className="class-grid">
-        <Joined client={client} me={me} classes={joined} onChange={load} />
-        {classes && !teaching.length && <Teaching client={client} classes={[]} onChange={load} />}
-      </div>
     </>
   );
 }

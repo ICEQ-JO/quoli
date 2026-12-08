@@ -1,5 +1,16 @@
 # Architecture
 
+## Hosted workspace entry (#199)
+
+With project hosting enabled, `/app/?project=<uuid>` opens the selected project’s
+recorded Activity. Project settings (`view=settings`) contains consent, project
+creation, setup instructions, source status and revoke controls. Browser history
+restores the destination, and leaving settings clears the displayed setup code.
+The hosted page omits legacy computer/team onboarding and the external local-app
+link; flag-off account behavior remains available. Existing scoped session readers
+and durable review actions are retained. This entry-point change does not provide
+hosted Code/Git/Infrastructure adapters or the full local board’s parity.
+
 ## Isolated owner-test deployment (#197)
 
 The [hosted owner preview](hosted-owner-preview.md) runs separately on Vercel and

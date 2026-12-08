@@ -773,3 +773,60 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Project work occupies the page; setup is a separate destination. */
+.class-workspace-page {
+  max-width: 1600px;
+  padding: 28px 32px;
+}
+.class-workspace {
+  min-width: 0;
+}
+.class-workspace h2 {
+  font-size: 26px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.class-workspace-nav {
+  display: flex;
+  gap: 8px;
+  padding: 18px 0;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.class-workspace-nav [aria-pressed="true"] {
+  background: var(--bg-raised);
+  border-color: var(--text);
+}
+.class-workspace .class-project-layout {
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 32px;
+}
+.class-workspace .class-project-list {
+  position: sticky;
+  top: 20px;
+}
+.class-workspace .class-project-item {
+  flex-direction: column;
+  gap: 4px;
+}
+.class-workspace .class-sessions {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.class-workspace [hidden] {
+  display: none;
+}
+@media (max-width: 720px) {
+  .class-workspace-page {
+    padding: 20px 16px;
+  }
+  .class-workspace .class-project-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .class-workspace .class-project-list {
+    position: static;
+  }
+}
