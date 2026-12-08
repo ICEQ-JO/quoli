@@ -2,7 +2,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HOSTED_SUPABASE } from "../../../shared/hosted.ts";
 import { ago } from "../format.ts";
+import { HostedCode } from "./HostedCode.tsx";
 import { HostedSessions } from "./HostedSessions.tsx";
+import { withCodeRef } from "./hosted-code.ts";
 import { withoutSessionParams } from "./hosted-sessions.ts";
 import {
   buildProjectCommand,
@@ -78,10 +80,11 @@ function CopyButton({
 }
 
 export function HostedProjects({ client, userId }: Props) {
-  const [view, setView] = useState(() =>
-    new URLSearchParams(location.search).get("view") === "settings" ? "settings" : "activity",
-  );
-  const changeView = (nextView: string) => {
+  const [view, setView] = useState<"activity" | "settings" | "code">(() => {
+    const v = new URLSearchParams(location.search).get("view");
+    return v === "settings" ? "settings" : v === "code" ? "code" : "activity";
+  });
+  const changeView = (nextView: "activity" | "settings" | "code") => {
     if (busy) return;
     selEpoch.current += 1;
     setActionError(null);
@@ -89,6 +92,7 @@ export function HostedProjects({ client, userId }: Props) {
     setCode(null);
     const url = new URL(location.href);
     if (nextView === "settings") url.searchParams.set("view", "settings");
+    else if (nextView === "code") url.searchParams.set("view", "code");
     else url.searchParams.delete("view");
     history.pushState(null, "", url.pathname + url.search + url.hash);
   };
@@ -140,7 +144,7 @@ export function HostedProjects({ client, userId }: Props) {
     setStatusError(null);
     setActionError(null);
     setBusy(null);
-    const next = withoutSessionParams(withProjectId(new URL(location.href), id));
+    const next = withCodeRef(withoutSessionParams(withProjectId(new URL(location.href), id)), null);
     const url = next.pathname + next.search + next.hash;
     if (mode === "replace") history.replaceState(null, "", url);
     else history.pushState(null, "", url);
@@ -148,9 +152,8 @@ export function HostedProjects({ client, userId }: Props) {
 
   useEffect(() => {
     const onPop = () => {
-      setView(
-        new URLSearchParams(location.search).get("view") === "settings" ? "settings" : "activity",
-      );
+      const v = new URLSearchParams(location.search).get("view");
+      setView(v === "settings" ? "settings" : v === "code" ? "code" : "activity");
       selEpoch.current += 1;
       setSelectedId(readProjectId(location.search));
       setCode(null);
@@ -465,6 +468,15 @@ export function HostedProjects({ client, userId }: Props) {
           type="button"
           className="btn"
           disabled={!!busy}
+          aria-pressed={view === "code"}
+          onClick={() => changeView("code")}
+        >
+          Code
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={!!busy}
           aria-pressed={view === "settings"}
           onClick={() => changeView("settings")}
         >
@@ -733,6 +745,18 @@ export function HostedProjects({ client, userId }: Props) {
                   key={`${userId}:${selected.project_id}`}
                   client={client}
                   projectId={selected.project_id}
+                />
+              </div>
+              <div hidden={view !== "code"}>
+                <HostedCode
+                  key={`${userId}:${selected.project_id}`}
+                  client={client}
+                  projectId={selected.project_id}
+                  userId={userId}
+                  sources={status?.project_id === selected.project_id ? status.sources : null}
+                  sourcesError={statusError}
+                  sourcesLoading={!statusError && status?.project_id !== selected.project_id}
+                  onRefreshSources={() => void loadStatus(selected.project_id)}
                 />
               </div>
             </>
