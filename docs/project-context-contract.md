@@ -271,16 +271,22 @@ A SQL RPC cannot mint Supabase Storage signed URLs. Any signed-URL design needs 
 trusted runtime with Storage API access (Supabase Edge Function or Quoli-hosted
 service role endpoint) and a verification step.
 
-**Smallest compliant alternative (proposed):** trusted admission endpoint (Edge
-Function/service role) receives bounded already-redacted bytes over HTTPS, validates
-project/source credential, path policy, size, digest, and text/redaction policy,
-then writes immutable objects to a private bucket and publishes verified metadata
-in a Postgres transaction. Storage writes and Postgres commits are ordered but not
-one atomic distributed transaction: readers must see only published metadata and
-failed admission needs owned orphan cleanup. No client signed upload. This keeps
-bytes out of arbitrary public storage before verification. See
-[project context admission](project-context-admission.md) for the exact proposed
-Slice B contract.
+**Smallest complete first slice for bounded pilot (proposed, #184):** store
+server-redacted admitted text bytes in Postgres (`text` + hashes/metadata) via a
+SECURITY DEFINER RPC that reuses credential hash auth, project-row
+serialization, manifest path/sensitive/redaction checks, and `project_redact_text`.
+This makes verify/redact/store/metadata one atomic Postgres transaction with no
+new trusted runtime, no Storage credentials, and no orphan-object lifecycle.
+Tradeoffs (unmeasured): WAL/backup/table-bloat pressure and heavier DB reads at
+scale; strict file/project caps and one-row-per-file keep the pilot bounded.
+
+**Deferred (evidence-triggered):** private object Storage + Edge Function only if
+measured pilot evidence shows Postgres byte storage is the bottleneck. Any future
+Storage design must keep pre-persistence verification, no DB lock across network
+I/O (preflight reservation + final service-role publish), owner-auth read/sign or
+proxy streaming (no SQL URL signing), `verify_jwt=false` custom source-credential
+auth, and no anon/authenticated self-claimed publish helper. See
+[project context admission](project-context-admission.md).
 
 **If private quarantine signed uploads are chosen later** (contradiction to strict
 before-persistence rule): mark as explicit policy exception, quarantine bucket
@@ -405,17 +411,16 @@ counter/sort/path validation, sensitive omission has no hash/content, same-seque
 conflict, identical-content recapture, late older sequence, hard quota races and
 explicit source scope. Latest uses source sequence, not network arrival time.
 
-### Slice B — Trusted redacted text admission runtime
+### Slice B — Trusted redacted text admission (bounded pilot, proposed)
 User value: small admitted text files for a manifest revision can be stored and
 read back with server-verified redaction/size/hash before durable admission.
-Owned files: `supabase/migrations/<ts>_project_context_files.sql`,
-`supabase/tests/project_context_files.test.sql`,
-`scripts/test-project-context-files.sh`,
-`supabase/functions/project-context-admit/index.ts` (or equivalent trusted runtime),
-`server/project-context-admit.ts` (client caller), `tests/project-context-admit.test.ts`,
+Owned files: `supabase/migrations/<ts>_project_context_file_blobs.sql`,
+`supabase/tests/project_context_file_blobs.test.sql`,
+`scripts/test-project-context-file-blobs.sh`,
+`server/project-context.ts` (client caller), `tests/project-context.test.ts`,
 `docs/project-context.md`.
-Contract: trusted runtime endpoint accepts bounded JSON `{project_id,source_id,credential,revision_id,revision_digest,path,content_text,client_content_sha256}`; server validates credential/revocation/path membership in manifest, size <=512KiB, UTF-8 text, applies `redact()` server-side, computes stored hash, stores bytes in a private object key and publishes verified metadata atomically in Postgres (ordered, **not** one distributed Storage+Postgres transaction), returns `{status:"admitted"|"duplicate",stored_sha256,...}`. Readers see only published metadata; failed admission requires owned orphan cleanup. No signed client upload URLs. No client "verified" flag.
-Dependency: Slice A. Non-goals: UI, graph, binaries, git commits, background daemon.
+Contract (recommended B1): SECURITY DEFINER RPC accepts bounded args `(project_id,source_id,credential,revision_id,revision_digest,path,content_text,client_content_sha256)`; validates credential/revocation/manifest membership, eligible text manifest entry (not deleted/omission/sensitive), UTF-8/size/NUL limits, client hash of sent bytes; server applies `project_redact_text`, computes/stores stored hash + `redaction_applied`, and inserts bytes+metadata atomically in one Postgres transaction. No Storage object, no signed URL, no new trusted runtime.
+Dependency: Slice A. Non-goals: UI, graph, binaries, git commits, background daemon, object Storage.
 Detailed proposed admission contract: [project context admission](project-context-admission.md) (#184).
 
 ### Slice C — Artifact-backed codegraph read (no UI)
