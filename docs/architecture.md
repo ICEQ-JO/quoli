@@ -1,5 +1,19 @@
 # Architecture
 
+## Artifact-backed graph engine (Phase 2/5 #209)
+
+The [artifact adapter](code-journey.md#artifact-backed-graph-builder-phase-2-209)
+derives the existing code, route and schema facts from one exact admitted source
+revision, without a checkout, Git invocation, source cache or filesystem fallback.
+It validates scoped identities, stored hashes and redaction metadata before
+analysis. Missing, omitted, unsupported and skipped inputs remain explicit partial
+coverage; source declarations do not prove deployed services or databases.
+
+Coordinator validation passed 39 artifact/local graph tests on Node 24, including
+Git invocation and TypeScript filesystem-boundary canaries. Worker typecheck,
+Biome and build passed. This is an engine adapter awaiting integration: it does
+not fetch artifacts, authorize callers or provide a hosted graph endpoint/UI.
+
 ## Hosted source publishing and Code reader (#196/#203)
 
 Explicit `project context publish-file <repo> <path>` captures one selected eligible

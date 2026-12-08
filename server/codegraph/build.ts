@@ -449,7 +449,6 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
     o.grammarDir,
     o.runtimeWasm,
   );
-  // strip internal counters
   return graph;
 }
 
