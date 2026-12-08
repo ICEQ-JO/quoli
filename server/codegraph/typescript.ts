@@ -44,18 +44,14 @@ export function typescriptCalls(
       jsx: ts.JsxEmit.Preserve,
     };
     if (config) {
-      const parsed = ts.getParsedCommandLineOfConfigFile(
-        config,
-        {},
-        {
-          ...ts.sys,
-          getCurrentDirectory: () => root,
-          fileExists: (p) => configText.has(resolve(p)) || sources.has(resolve(p)),
-          readFile: (p) => configText.get(resolve(p)) ?? sources.get(resolve(p)),
-          readDirectory: () => [...sources.keys()],
-          onUnRecoverableConfigFileDiagnostic: () => {},
-        },
-      );
+      const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, {
+        useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+        getCurrentDirectory: () => root,
+        fileExists: (p: string) => configText.has(resolve(p)) || sources.has(resolve(p)),
+        readFile: (p: string) => configText.get(resolve(p)) ?? sources.get(resolve(p)),
+        readDirectory: () => [...sources.keys()],
+        onUnRecoverableConfigFileDiagnostic: () => {},
+      } as unknown as ts.ParseConfigFileHost);
       Object.assign(options, parsed?.options, { noLib: true, noEmit: true });
     }
     const host = ts.createCompilerHost(options);

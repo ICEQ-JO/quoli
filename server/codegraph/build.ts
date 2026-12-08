@@ -12,6 +12,12 @@ import {
 import { extname, isAbsolute, join, posix, relative } from "node:path";
 import { Language, Parser } from "web-tree-sitter";
 import type { CodeGraph, CodeGraphFile } from "../../shared/model.ts";
+import {
+  type ArtifactCodeGraph,
+  type ArtifactFileEnvelope,
+  type ArtifactManifestEnvelope,
+  validateArtifactInput,
+} from "./artifact-source.ts";
 import { extract, type FileFacts, type Lang, moduleId } from "./extract.ts";
 import { type PathConfig, resolveGraph } from "./resolve.ts";
 import { prismaTables, resolveSchema } from "./schema.ts";
@@ -27,6 +33,13 @@ export interface BuildOptions {
   /** Directory with tree-sitter-<lang>.wasm. */
   grammarDir: string;
   /** Path of web-tree-sitter.wasm. */
+  runtimeWasm: string;
+}
+
+export interface ArtifactBuildOptions {
+  manifest: ArtifactManifestEnvelope;
+  files: ArtifactFileEnvelope[];
+  grammarDir: string;
   runtimeWasm: string;
 }
 
@@ -87,7 +100,6 @@ function git(root: string, args: string[]): string | null {
   }
 }
 
-/** Paths git reports as changed, added or untracked relative to HEAD. */
 function dirtyPaths(root: string): Set<string> {
   const out = new Set<string>();
   const parts = (git(root, ["status", "--porcelain=v1", "-z"]) ?? "").split("\0");
@@ -119,7 +131,6 @@ function cachesOf(dir: string, projectId: string) {
     .sort((a, b) => b.t - a.t);
 }
 
-/** Newest cache of the project from another commit: its unchanged files are reused. */
 function seedCache(dir: string, projectId: string, exclude: string): CacheFile | null {
   try {
     const newest = cachesOf(dir, projectId).find((c) => c.f !== exclude);
@@ -138,7 +149,7 @@ function pruneCaches(dir: string, projectId: string) {
   }
 }
 
-function readText(root: string, path: string): string | null {
+function readTextFromFs(root: string, path: string): string | null {
   try {
     const abs = realpathSync(join(root, path));
     const rel = relative(realpathSync(root), abs);
@@ -161,10 +172,10 @@ function readJsonLoose(text: string): Record<string, unknown> | null {
   }
 }
 
-function pathConfigs(root: string, all: string[]): PathConfig[] {
+function pathConfigsFrom(listed: string[], read: (path: string) => string | null): PathConfig[] {
   const out: PathConfig[] = [];
-  for (const p of all.filter((x) => /(^|\/)(ts|js)config\.json$/.test(x)).slice(0, 100)) {
-    const opts = readJsonLoose(readText(root, p) ?? "")?.compilerOptions as
+  for (const p of listed.filter((x) => /(^|\/)(ts|js)config\.json$/.test(x)).slice(0, 100)) {
+    const opts = readJsonLoose(read(p) ?? "")?.compilerOptions as
       | { baseUrl?: unknown; paths?: unknown }
       | undefined;
     if (!opts || (typeof opts.baseUrl !== "string" && !opts.paths)) continue;
@@ -178,36 +189,45 @@ function pathConfigs(root: string, all: string[]): PathConfig[] {
   return out;
 }
 
-/** Minified bundles and long data lines: not code worth mapping. */
 function looksGenerated(text: string): boolean {
   if (GENERATED_HEAD.test(text.slice(0, 400))) return true;
   return text.length > 2000 && text.length / (1 + (text.match(/\n/g)?.length ?? 0)) > 300;
 }
 
-/** Builds the code graph for a repository: parse (or reuse cached facts), then resolve. */
-export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
-  const started = Date.now();
-  const commit = git(o.root, ["rev-parse", "HEAD"])?.trim() || null;
-  const listed = (git(o.root, ["ls-files", "-co", "--exclude-standard", "-z"]) ?? "")
-    .split("\0")
-    .filter(Boolean);
-  const blobs = new Map<string, string>();
-  for (const e of (git(o.root, ["ls-files", "-s", "-z"]) ?? "").split("\0")) {
-    const m = /^\d+ ([0-9a-f]+) \d\t(.*)$/s.exec(e);
-    if (m) blobs.set(m[2], m[1]);
-  }
-  const dirty = dirtyPaths(o.root);
+interface SourceInput {
+  listed: string[];
+  readText: (path: string) => string | null;
+  commit: string | null;
+  tsRoot: string;
+  // when present, use cached signatures/facts keyed by path
+  cache?: {
+    previous: CacheFile | null;
+    next: CacheFile;
+    cachePath: string;
+    projectId: string;
+    cacheDir: string;
+  };
+  signatureFor?: (path: string) => string | null;
+}
 
-  const candidates = listed.filter(
+async function buildGraphFromSource(
+  src: SourceInput,
+  grammarDir: string,
+  runtimeWasm: string,
+): Promise<
+  CodeGraph & {
+    _parsed: number;
+    _cached: number;
+    _skipped: number;
+    _candidates: number;
+    _sqlCandidates: number;
+  }
+> {
+  const started = Date.now();
+  const candidates = src.listed.filter(
     (p) => BY_EXT[extname(p).toLowerCase()] && !IGNORED_DIR.test(p) && !SKIPPED_NAME.test(p),
   );
   const scanned = candidates.slice(0, MAX_SCANNED);
-
-  const cacheName = `${o.projectId}-${commit ?? "none"}.json`;
-  const cachePath = join(o.cacheDir, cacheName);
-  const previous = readCache(cachePath) ?? seedCache(o.cacheDir, o.projectId, cacheName);
-  const next: CacheFile = { version: CACHE_VERSION, commit, files: {} };
-
   const facts: FileFacts[] = [];
   let parsed = 0;
   let cached = 0;
@@ -216,29 +236,25 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
 
   for (const raw of scanned) {
     const path = raw.replace(/\\/g, "/");
-    let sig: string;
-    try {
-      const st = statSync(join(o.root, path));
-      if (st.size > MAX_BYTES) {
-        skipped++;
-        continue;
-      }
-      // A clean tracked file is identified by its blob, so a new commit reuses unchanged files;
-      // anything else (edited, new) by modification time and size.
-      const blob = blobs.get(path);
-      sig = blob && !dirty.has(path) ? blob : `m${st.mtimeMs}:${st.size}`;
-    } catch {
-      continue; // listed but deleted in the working tree
+    const sig: string = src.signatureFor ? (src.signatureFor(path) ?? "__gone__") : `v:${path}`;
+    if (sig === "__skip__") {
+      skipped++;
+      continue;
     }
-    const hit = previous?.files[path];
+    if (sig === "__gone__") continue;
+    const hit = src.cache?.previous?.files[path];
     if (hit && hit.sig === sig) {
-      next.files[path] = hit;
+      if (src.cache) src.cache.next.files[path] = hit;
       facts.push(hit.facts);
       cached++;
       continue;
     }
-    const text = readText(o.root, path);
+    const text = src.readText(path);
     if (text === null || looksGenerated(text)) {
+      skipped++;
+      continue;
+    }
+    if (Buffer.byteLength(text, "utf8") > MAX_BYTES) {
       skipped++;
       continue;
     }
@@ -246,7 +262,7 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
   }
 
   if (todo.length) {
-    ready ??= Parser.init({ locateFile: () => o.runtimeWasm });
+    ready ??= Parser.init({ locateFile: () => runtimeWasm });
     await ready;
     const parser = new Parser();
     todo.sort((a, b) => a.lang.localeCompare(b.lang));
@@ -255,7 +271,7 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
       if (t.lang !== current) {
         let lang = languages.get(t.lang);
         if (!lang) {
-          lang = await Language.load(join(o.grammarDir, `tree-sitter-${t.lang}.wasm`));
+          lang = await Language.load(join(grammarDir, `tree-sitter-${t.lang}.wasm`));
           languages.set(t.lang, lang);
         }
         parser.setLanguage(lang);
@@ -268,7 +284,7 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
       }
       try {
         const f = extract(t.lang, t.path, t.text, tree.rootNode);
-        next.files[t.path] = { sig: t.sig, facts: f };
+        if (src.cache) src.cache.next.files[t.path] = { sig: t.sig, facts: f };
         facts.push(f);
         parsed++;
       } finally {
@@ -284,11 +300,11 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
     lines: f.lines,
   }));
 
-  const goModules = listed
+  const goModules = src.listed
     .filter((p) => p === "go.mod" || p.endsWith("/go.mod"))
     .slice(0, 50)
     .flatMap((p) => {
-      const module = /^module\s+(\S+)/m.exec(readText(o.root, p) ?? "")?.[1];
+      const module = /^module\s+(\S+)/m.exec(src.readText(p) ?? "")?.[1];
       return module ? [{ dir: posix.dirname(p) === "." ? "" : posix.dirname(p), module }] : [];
     });
   const { edges, modules, routes } = resolveGraph({
@@ -297,26 +313,25 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
         ? { ...f, calls: f.calls.filter((c) => c.kind === "route" || c.kind === "jsx") }
         : f,
     ),
-    pathConfigs: pathConfigs(o.root, listed),
+    pathConfigs: pathConfigsFrom(src.listed, src.readText),
     goModules,
   });
   edges.push(
     ...typescriptCalls(
-      o.root,
+      src.tsRoot,
       facts,
-      (p) => readText(o.root, p),
-      listed
+      (p) => src.readText(p),
+      src.listed
         .filter((p) => /(^|\/)tsconfig[^/]*\.json$/.test(p) && !IGNORED_DIR.test(p))
         .slice(0, 100),
     ),
   );
 
-  const sqlCandidates = listed.filter((p) => /\.(sql|prisma)$/.test(p) && !IGNORED_DIR.test(p));
+  const sqlCandidates = src.listed.filter((p) => /\.(sql|prisma)$/.test(p) && !IGNORED_DIR.test(p));
   const sqlFiles = sqlCandidates.slice(0, MAX_SCANNED);
-  // Resolution must not replace model identifiers in cached declaration facts.
   const tables = structuredClone(facts.flatMap((f) => f.tables));
   for (const path of sqlFiles) {
-    const text = readText(o.root, path);
+    const text = src.readText(path);
     if (text === null) {
       skipped++;
       continue;
@@ -351,27 +366,30 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
     });
   }
 
-  if (
-    parsed > 0 ||
-    !previous ||
-    Object.keys(previous.files).length !== Object.keys(next.files).length
-  ) {
-    try {
-      mkdirSync(o.cacheDir, { recursive: true });
-      const tmp = `${cachePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(next));
-      renameSync(tmp, cachePath);
-      pruneCaches(o.cacheDir, o.projectId);
-    } catch {
-      // Read-only home: the graph is still returned, just not cached.
+  if (src.cache) {
+    const c = src.cache;
+    if (
+      parsed > 0 ||
+      !c.previous ||
+      Object.keys(c.previous.files).length !== Object.keys(c.next.files).length
+    ) {
+      try {
+        mkdirSync(c.cacheDir, { recursive: true });
+        const tmp = `${c.cachePath}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(c.next));
+        renameSync(tmp, c.cachePath);
+        pruneCaches(c.cacheDir, c.projectId);
+      } catch {
+        // Read-only home: the graph is still returned, just not cached.
+      }
     }
   }
 
   const calls = edges.filter((e) => e.kind === "call");
   return {
-    commit,
+    commit: src.commit,
     generatedAt: new Date().toISOString(),
-    stack: detectStack(listed, (p) => readText(o.root, p)),
+    stack: detectStack(src.listed, (p) => src.readText(p)),
     files,
     symbols,
     edges,
@@ -389,5 +407,113 @@ export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
       skipped,
       ms: Date.now() - started,
     },
+    _parsed: parsed,
+    _cached: cached,
+    _skipped: skipped,
+    _candidates: candidates.length,
+    _sqlCandidates: sqlCandidates.length,
+  };
+}
+
+/** Builds the code graph for a repository: parse (or reuse cached facts), then resolve. */
+export async function buildCodeGraph(o: BuildOptions): Promise<CodeGraph> {
+  const commit = git(o.root, ["rev-parse", "HEAD"])?.trim() || null;
+  const listed = (git(o.root, ["ls-files", "-co", "--exclude-standard", "-z"]) ?? "")
+    .split("\0")
+    .filter(Boolean);
+  const blobs = new Map<string, string>();
+  for (const e of (git(o.root, ["ls-files", "-s", "-z"]) ?? "").split("\0")) {
+    const m = /^\d+ ([0-9a-f]+) \d\t(.*)$/s.exec(e);
+    if (m) blobs.set(m[2], m[1]);
+  }
+  const dirty = dirtyPaths(o.root);
+
+  const cacheName = `${o.projectId}-${commit ?? "none"}.json`;
+  const cachePath = join(o.cacheDir, cacheName);
+  const previous = readCache(cachePath) ?? seedCache(o.cacheDir, o.projectId, cacheName);
+  const next: CacheFile = { version: CACHE_VERSION, commit, files: {} };
+
+  const graph = await buildGraphFromSource(
+    {
+      listed,
+      readText: (p) => readTextFromFs(o.root, p),
+      commit,
+      tsRoot: o.root,
+      cache: { previous, next, cachePath, projectId: o.projectId, cacheDir: o.cacheDir },
+      signatureFor: (path) => {
+        try {
+          const st = statSync(join(o.root, path));
+          if (st.size > MAX_BYTES) return "__skip__";
+          const blob = blobs.get(path);
+          return blob && !dirty.has(path) ? blob : `m${st.mtimeMs}:${st.size}`;
+        } catch {
+          return "__gone__";
+        }
+      },
+    },
+    o.grammarDir,
+    o.runtimeWasm,
+  );
+  // strip internal counters
+  const { _parsed, _cached, _skipped, _candidates, _sqlCandidates, ...pub } = graph;
+  void _parsed;
+  void _cached;
+  void _skipped;
+  void _candidates;
+  void _sqlCandidates;
+  return pub;
+}
+
+export async function buildCodeGraphFromArtifact(
+  o: ArtifactBuildOptions,
+): Promise<ArtifactCodeGraph> {
+  const validated = validateArtifactInput(o.manifest, o.files);
+  // Inert namespaced virtual root for path resolution; no filesystem/git access.
+  const root = posix.join(
+    "/__quoli_artifact__",
+    validated.projectId,
+    validated.sourceId,
+    validated.revisionId,
+  );
+  const listed = [
+    ...validated.manifest.files.filter((f) => f.kind !== "deleted").map((f) => f.path),
+    ...validated.manifest.omissions.map((o) => o.path),
+  ];
+  const textMap = validated.files;
+  const graph = await buildGraphFromSource(
+    {
+      listed,
+      readText: (p) => {
+        const v = textMap.get(p.replace(/\\/g, "/"));
+        return v === undefined ? null : v;
+      },
+      commit: validated.headCommit,
+      tsRoot: root,
+      // no cache (artifact is scoped by revision and must not collide)
+    },
+    o.grammarDir,
+    o.runtimeWasm,
+  );
+  const { _parsed, _cached, _skipped, _candidates, _sqlCandidates, ...pub } = graph;
+  void _parsed;
+  void _cached;
+  void _skipped;
+  void _candidates;
+  void _sqlCandidates;
+  const base = pub as CodeGraph;
+  // Record manifest head only; never infer commit from Git.
+  base.commit = validated.headCommit;
+  return {
+    ...base,
+    source: {
+      kind: "project-context-artifact",
+      projectId: validated.projectId,
+      sourceId: validated.sourceId,
+      revisionId: validated.revisionId,
+      revisionDigest: validated.revisionDigest,
+      manifestHash: validated.manifestHash,
+      headCommit: validated.headCommit,
+    },
+    coverage: validated.coverage,
   };
 }

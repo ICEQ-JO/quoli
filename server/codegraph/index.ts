@@ -5,6 +5,13 @@ import type { CodeGraph } from "../../shared/model.ts";
 import { home } from "../db.ts";
 import type { BuildOptions } from "./build.ts";
 
+export type {
+  ArtifactCodeGraph,
+  ArtifactFileEnvelope,
+  ArtifactManifestEnvelope,
+} from "./artifact-source.ts";
+export { type ArtifactBuildOptions, buildCodeGraphFromArtifact } from "./build.ts";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const bundled = process.env.QUOLI_BUNDLED === "1";
 /** A graph younger than this is served as is; an older one is served while a rebuild runs. */
