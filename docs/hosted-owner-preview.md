@@ -2,9 +2,11 @@
 
 Deployed 2026-12-08 for the owner's requested test. This is a partial product preview, not the complete SaaS or a production release.
 
-App: https://quoli-owner-preview-hbfsky2cr-iceq-jos-projects.vercel.app/app/
+App: https://quoli-owner-preview.vercel.app/app/
 
-Infrastructure is separate: Vercel project `quoli-owner-preview`, Node 24.x; Supabase project `hrdqyrvinozsynmdgjrl` (`quoli-owner-preview`, Frankfurt, free organization/nano). The existing Quoli project, its database and production aliases were not changed. Vercel assigned the first deployment to this new test project's own production alias automatically; the enabled app above is a subsequent preview deployment.
+Workspace deployment: `quoli-owner-preview-7eiz8pr8b-iceq-jos-projects.vercel.app` (UI source `c3c999a`).
+
+Infrastructure is separate: Vercel project `quoli-owner-preview`, Node 24.x; Supabase project `hrdqyrvinozsynmdgjrl` (`quoli-owner-preview`, Frankfurt, free organization/nano). The existing Quoli project, its database and production aliases were not changed. Only the new test project’s own `quoli-owner-preview.vercel.app` alias was advanced to the workspace preview. This is a stable test address, not a promotion of the existing Quoli production service. Auth redirects preserve earlier preview URLs and add the stable test address.
 
 The CLI artifact is pinned to the first immutable deployment:
 https://quoli-owner-preview-hdpnaouq9-iceq-jos-projects.vercel.app/quoli-0.3.10.tgz
@@ -23,10 +25,10 @@ No administrative credentials or test-account sign-in links belong in this docum
 
 Use a disposable Git checkout first. Install Node **24.16 or newer within Node 24**; the project package currently requires `>=24.16.0 <25`.
 
-1. In **Projects**, read and check the cloud-storage disclosure, enter a name and create a new project.
+1. Open **Project settings**, read and check the cloud-storage disclosure, enter a name and create a new project.
 2. Generate a setup code and copy the generated instruction. Run it through your agent in that exact checkout. Replace the `cd <your-git-checkout>` placeholder with the checkout path.
 3. The instruction links the checkout, installs project-only Claude Code delivery hooks, and runs doctor. A connected grant is not proof that an event arrived.
-4. Start a new Claude Code session there and make a small harmless change. Refresh sessions in the hosted project to look for stored activity. This real-agent step remains for human acceptance; synthetic hook/gateway tests do not prove native Claude delivery.
+4. Start a new Claude Code session there and make a small harmless change. Refresh sessions in the hosted project to look for stored activity. One native Claude Code owner test has now delivered five events in one hosted session, also visible in the owner’s screenshot. This verifies that bounded test, not every hook, agent, offline condition or complete capture.
 5. If necessary, use the displayed **flush** command to retry queued events. The displayed **watch** command runs in a separate terminal for idle retries; it is a foreground runner, not an installed background service.
 6. Review recorded evidence in the hosted page, then revoke the source to stop future publication. Remove the project hooks with the same versioned package's `project remove <repo>` command. Stop a foreground watch with Ctrl+C.
 
@@ -67,3 +69,10 @@ switching views cannot clear the busy guard and resubmit that request. The delay
 mint browser case verifies both tabs stay disabled until selection changes or the
 request finishes. Independent read-only review found no blocking safety or layout
 issue; the primary inspected the synthetic desktop/mobile PNGs.
+
+The workspace preview was verified on the stable alias against managed Supabase
+using the synthetic preview account: desktop/mobile project entry, settings/back
+navigation, recorded activity, and desktop review/undo passed with zero page errors
+and zero horizontal overflow. Existing real-owner project data was not used as a
+fixture or modified by this browser check. No extra agent install is required for
+the navigation update; signing in on the stable origin may be necessary once.
