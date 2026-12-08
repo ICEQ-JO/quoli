@@ -541,6 +541,24 @@ export class ProjectContextFileOutbox {
     };
   }
 
+  private invalidCurrentBatch(): boolean {
+    const batch = this.currentBatch();
+    if (!batch) return false;
+    if (!validBatchRow(batch, this.link, this.key)) return true;
+    const files = this.batchFiles(batch.project_id, batch.source_id);
+    if (files.length < 1 || files.length > MAX_BATCH_FILES) return true;
+    const seen = new Set<string>();
+    let total = 0;
+    for (const f of files) {
+      if (!validBatchFileRow(f, this.link, this.key)) return true;
+      if (seen.has(f.path)) return true;
+      seen.add(f.path);
+      total += f.bytes;
+    }
+    if (total > MAX_BATCH_BYTES) return true;
+    return false;
+  }
+
   status(): ContextFileDeliveryStatus {
     const link = loadProjectLink(this.root);
     const sameBinding =
@@ -575,16 +593,17 @@ export class ProjectContextFileOutbox {
           | undefined)
       : undefined;
     const pendingRow = ownUndelivered[0] ?? null;
+    const corrupt = sameBinding && this.invalidCurrentBatch();
     return {
       connected: sameBinding,
       projectId: this.link.projectId,
       sourceId: this.link.sourceId,
-      pending: (!!ownBatch && ownUndelivered.length > 0) || foreign,
+      pending: (!!ownBatch && ownUndelivered.length > 0) || foreign || corrupt,
       pendingRevisionId: ownBatch?.revision_id ?? null,
       pendingPath: pendingRow?.path ?? null,
       pendingBytes: pendingRow?.bytes ?? null,
-      blocked: !sameBinding || !!state?.blocked || foreign,
-      lastError: sameBinding ? (state?.error ?? null) : null,
+      blocked: !sameBinding || !!state?.blocked || foreign || corrupt,
+      lastError: corrupt ? "schema" : sameBinding ? (state?.error ?? null) : null,
       retryAt: sameBinding ? Number(state?.retry_at ?? 0) : 0,
       lastDeliveredDigest: sameBinding ? (state?.last_delivered_digest ?? null) : null,
       lastDeliveredPath: sameBinding ? (state?.last_delivered_path ?? null) : null,
@@ -743,7 +762,7 @@ export class ProjectContextFileOutbox {
     )
       err("Manifest is invalid");
     if (typeof req.recordedAt !== "string" || !req.recordedAt) err("Manifest timestamp is invalid");
-    if (typeof req.sequence !== "number" || !Number.isInteger(req.sequence) || req.sequence < 1)
+    if (typeof req.sequence !== "number" || !Number.isInteger(req.sequence) || req.sequence < 0)
       err("Manifest sequence is invalid");
     if (!Array.isArray(req.files) || req.files.length < 1 || req.files.length > MAX_BATCH_FILES)
       err("Selected file list is not eligible for publication");

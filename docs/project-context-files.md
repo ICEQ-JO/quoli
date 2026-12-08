@@ -30,6 +30,10 @@ No Edge runtime, no object Storage, no raw bytes table, no UI/client/config chan
 
 Envelope (`schema_version=1`): `project_id, source_id, revision_id, path, status='admitted', duplicate, stored_sha256, client_content_sha256, redaction_applied, size_bytes` (stored bytes).
 
+## Batch publish (client, #207)
+
+`quoli project context publish-files <repo> <path>...` publishes 1..32 explicit eligible repo-relative files (max 512 KiB/file, max 8 MiB aggregate redacted bytes) as one immutable captured revision. The client captures once, durably stages manifest identity + redacted file bytes in the local `.context-files.db` journal before the first manifest request, reserves/stages the manifest sequence, binds the exact server ACK revision/digest, then uploads files in deterministic path order. Resume keeps the same staged bytes/sequence and does not reread changed checkout bytes; a different pending batch is reported as mismatch. Server digest is authoritative (may differ from compact client JSON hash).
+
 ## Read contract
 
 `project_context_read_file(p_project_id uuid, p_source_id uuid, p_revision_id uuid, p_path text) -> jsonb`
