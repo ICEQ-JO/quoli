@@ -493,6 +493,16 @@ async function runMainMatrix(browser, base, name, viewport) {
   assert(instruction?.includes("project setup . --delivery"));
   assert(instruction?.includes("project doctor ."));
   assert(!instruction?.includes("project watch ."));
+  const flushCmd = await page
+    .locator(".class-instruction code", { hasText: "project flush ." })
+    .first()
+    .textContent();
+  const watchCmd = await page
+    .locator(".class-instruction code", { hasText: "project watch ." })
+    .first()
+    .textContent();
+  assert.equal(flushCmd, "npx --yes 'https://example.test/quoli-0.0.0-test.tgz' project flush .");
+  assert.equal(watchCmd, "npx --yes 'https://example.test/quoli-0.0.0-test.tgz' project watch .");
   // copy enabled while not expired
   const copyCodeBtn = codeBox.getByRole("button", { name: "Copy", exact: true });
   await assertDisabled(copyCodeBtn, false);

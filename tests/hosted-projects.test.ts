@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  buildProjectCommand,
   buildProjectInstruction,
   expiryLabel,
   isExpired,
@@ -73,6 +74,22 @@ test("instruction is self-contained, quoted, and never interpolates project name
     selfHost,
     /QUOLI_PROJECT_SERVICE_URL='https:\/\/projects\.example\.test' QUOLI_PROJECT_PUBLISHABLE_KEY='pub_key_123' npx --yes/,
   );
+});
+
+test("displayed project commands quote hostile package URLs", () => {
+  const hostile = "https://example.test/$(touch${IFS}pwn)/quoli-1.2.3.tgz";
+  const flush = buildProjectCommand(hostile, "project flush .");
+  const watch = buildProjectCommand(hostile, "project watch .");
+  assert.equal(
+    flush,
+    "npx --yes 'https://example.test/$(touch${IFS}pwn)/quoli-1.2.3.tgz' project flush .",
+  );
+  assert.equal(
+    watch,
+    "npx --yes 'https://example.test/$(touch${IFS}pwn)/quoli-1.2.3.tgz' project watch .",
+  );
+  assert.match(flush, /^npx --yes '[^']+' project flush \.$/);
+  assert.match(watch, /^npx --yes '[^']+' project watch \.$/);
 });
 
 test("instruction rejects unsafe values and bad destination config", () => {
