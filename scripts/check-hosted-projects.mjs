@@ -412,9 +412,16 @@ async function runMainMatrix(browser, base, name, viewport) {
   assert.equal(await page.locator(".shell > nav.nav").count(), 1);
   assert.equal(await page.locator("main").count(), 1);
   assert.equal(await page.locator("main main").count(), 0);
-  for (const target of [page.locator("#projects-h"), page.getByRole("navigation", {name: "Project workspace"}), page.getByLabel("New project name")]) {
+  for (const target of [
+    page.locator("#projects-h"),
+    page.getByRole("navigation", { name: "Project workspace" }),
+    page.getByLabel("New project name"),
+  ]) {
     const box = await target.boundingBox();
-    assert(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width + 1, `board control clipped at ${name}: ${JSON.stringify(box)}`);
+    assert(
+      box && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width + 1,
+      `board control clipped at ${name}: ${JSON.stringify(box)}`,
+    );
   }
   await page.getByRole("link", { name: "Skip to content" }).focus();
   await page.keyboard.press("Enter");
