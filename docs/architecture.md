@@ -653,3 +653,7 @@ the new app. The new origin needs pairing again. Browser-local preferences and
 review marks remain in the old origin and do not transfer; local event history
 in `~/.quoli` is unchanged. Removing the old domain also breaks old install and
 update URLs; it is not a transparent upgrade for existing installations.
+
+## Hosted board shell (2026-11 increment #221)
+
+The signed-in hosted project workspace at `/app/` (when `VITE_PROJECTS_ENABLED`) reuses the familiar local app shell (NavSidebar + Board-style topbar/lenses layout) rendered by `web/src/class/HostedWorkspace.tsx` inside the `ClassApp` auth gate. Hosted data is loaded via Supabase RPCs and hosted endpoints only; the hosted UI does not call local `api.*` hooks, does not open local SSE, and does not perform local filesystem/Git/Docker/provider actions. Lens tabs map hosted views: Overview/Changes/Activity use `HostedSessions` panes; Code uses `HostedCode` (+ graph); Infrastructure uses `HostedInfra`. Git is explicitly unavailable in hosted mode. URL params `project` and `lens` (plus existing hosted params like `tab`, `source`, `agent`, `session`, `code_*`) are preserved for back/reload compatibility within `/app/`.

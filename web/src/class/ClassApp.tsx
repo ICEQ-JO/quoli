@@ -5,6 +5,7 @@ import { Mark } from "../components/Mark.tsx";
 import { ago, compact, usd } from "../format.ts";
 import { Activity } from "./Activity.tsx";
 import { HostedProjects, projectsEnabled } from "./HostedProjects.tsx";
+import { HostedWorkspace } from "./HostedWorkspace.tsx";
 import { type LiveRow, overlaps } from "./live.ts";
 import { PROJECT_SERVICE_KEY, PROJECT_SERVICE_URL } from "./service.ts";
 
@@ -108,6 +109,19 @@ export function ClassApp() {
     return () => data.subscription.unsubscribe();
   }, [client]);
 
+  const signOut = useCallback(() => {
+    if (client) client.auth.signOut();
+  }, [client]);
+  if (client && ready && session && projectsEnabled()) {
+    return (
+      <HostedWorkspace
+        key={session.user.id}
+        client={client}
+        userId={session.user.id}
+        onSignOut={signOut}
+      />
+    );
+  }
   return (
     <div className="class-shell">
       <header className="class-top">
