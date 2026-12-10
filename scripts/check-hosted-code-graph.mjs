@@ -525,7 +525,9 @@ async function main() {
       await page.waitForTimeout(300);
 
       // select source
-      const sourceSelect = page.getByRole('region', { name: 'Published code' }).getByLabel('Published source');
+      const sourceSelect = page
+        .getByRole("region", { name: "Published code" })
+        .getByLabel("Published source");
       await sourceSelect.waitFor({ timeout: 10_000 });
       await sourceSelect.selectOption(SID);
       await page.getByText("src/a.ts").first().waitFor({ timeout: 10_000 });
