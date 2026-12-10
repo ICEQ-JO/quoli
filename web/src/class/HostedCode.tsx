@@ -567,7 +567,7 @@ export function HostedCode({
         !mounted.current ||
         id !== graphReq.current ||
         epoch !== graphEpoch.current ||
-        ac.signal.aborted ||
+        (ac.signal.aborted && !timedOut) ||
         projectRef.current !== projectAtCall ||
         userRef.current !== userAtCall ||
         refState.current?.source_id !== sourceAtCall ||
@@ -576,10 +576,12 @@ export function HostedCode({
     };
 
     let timedOut = false;
+    const timeoutMs =
+      (globalThis as { __QUOLI_GRAPH_TIMEOUT_MS?: number }).__QUOLI_GRAPH_TIMEOUT_MS ?? 20_000;
     const timeout = setTimeout(() => {
       timedOut = true;
       ac.abort();
-    }, 20_000);
+    }, timeoutMs);
     try {
       const sessionPromise = client.auth.getSession();
       const { data: sessionData, error: sessionError } = await Promise.race([
@@ -588,9 +590,16 @@ export function HostedCode({
           const onAbort = () => rej(new Error("aborted"));
           if (ac.signal.aborted) return rej(new Error("aborted"));
           ac.signal.addEventListener("abort", onAbort, { once: true });
-          void sessionPromise.finally(() => ac.signal.removeEventListener("abort", onAbort));
+          void sessionPromise
+            .finally(() => ac.signal.removeEventListener("abort", onAbort))
+            .catch(() => {});
         }),
       ]);
+      if (timedOut) {
+        if (mounted.current && id === graphReq.current && epoch === graphEpoch.current)
+          setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
+        return;
+      }
       if (stale()) return;
       const token = sessionData.session?.access_token;
       if (sessionError || !token) {
@@ -607,10 +616,20 @@ export function HostedCode({
         body: JSON.stringify(body),
         signal: ac.signal,
       });
+      if (timedOut) {
+        if (mounted.current && id === graphReq.current && epoch === graphEpoch.current)
+          setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
+        return;
+      }
       if (stale()) return;
 
       if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
+        void res.body?.cancel().catch(() => {});
+        if (timedOut) {
+          if (mounted.current && id === graphReq.current && epoch === graphEpoch.current)
+            setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
+          return;
+        }
         if (stale()) return;
         let msg = "Graph could not be loaded.";
         if (res.status === 401 || res.status === 403)
@@ -624,13 +643,15 @@ export function HostedCode({
       }
 
       const read = await readBoundedResponseText(res, MAX_GRAPH_RESPONSE_BYTES, ac.signal);
+      const current = mounted.current && id === graphReq.current && epoch === graphEpoch.current;
+      if (timedOut) {
+        if (current)
+          setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
+        return;
+      }
       if (stale()) return;
       if (!read.ok) {
-        if (read.reason === "aborted") {
-          if (timedOut && !stale())
-            setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
-          return;
-        }
+        if (read.reason === "aborted") return;
         setGraphState({
           kind: "error",
           message:
@@ -679,24 +700,22 @@ export function HostedCode({
       }
       setGraphState({ kind: "ready", graph, identity, paths: pathsAtCall });
     } catch (e) {
-      if (ac.signal.aborted || stale()) {
-        if (
-          timedOut &&
-          mounted.current &&
-          id === graphReq.current &&
-          epoch === graphEpoch.current
-        ) {
+      const current = mounted.current && id === graphReq.current && epoch === graphEpoch.current;
+      if (timedOut) {
+        if (current)
           setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
-        }
         return;
       }
-      setGraphState({
-        kind: "error",
-        message:
-          e instanceof TypeError
-            ? "Graph request did not complete. Try again."
-            : "Graph could not be loaded.",
-      });
+      if (ac.signal.aborted || stale()) return;
+      if (current) {
+        setGraphState({
+          kind: "error",
+          message:
+            e instanceof TypeError
+              ? "Graph request did not complete. Try again."
+              : "Graph could not be loaded.",
+        });
+      }
     } finally {
       clearTimeout(timeout);
     }

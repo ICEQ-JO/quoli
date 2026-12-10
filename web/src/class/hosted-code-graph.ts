@@ -180,7 +180,7 @@ function validEdge(v: unknown, ids: Set<string>, files: Set<string>): boolean {
   return true;
 }
 
-function validCoverage(v: unknown, allowed: Set<string>): v is HostedGraphCoverage {
+function validCoverageShape(v: unknown): v is HostedGraphCoverage {
   if (!isObj(v)) return false;
   if (
     !(
@@ -197,6 +197,41 @@ function validCoverage(v: unknown, allowed: Set<string>): v is HostedGraphCovera
   if (!(isStrArray(v.unsupportedFiles) && v.unsupportedFiles.every(isSafeManifestPath)))
     return false;
   if (!(v.unavailableReason === null || typeof v.unavailableReason === "string")) return false;
+  return true;
+}
+
+function validCoverage(
+  v: HostedGraphCoverage,
+  selected: Set<string>,
+  graphFiles: Set<string>,
+): boolean {
+  if (v.manifestFiles > 5000 || v.eligibleTextFiles > 5000) return false;
+  if (v.eligibleTextFiles > v.manifestFiles) return false;
+  if (v.admittedFiles > v.eligibleTextFiles) return false;
+  if (v.admittedFiles > selected.size) return false;
+  if (selected.size > MAX_GRAPH_PATHS) return false;
+  if (v.skippedFiles > v.admittedFiles) return false;
+  if (v.omissions > v.manifestFiles) return false;
+  const missing = v.missingEligibleFiles;
+  if (new Set(missing).size !== missing.length) return false;
+  for (const p of missing) {
+    if (graphFiles.has(p)) return false;
+    if (!selected.has(p)) return false;
+  }
+  if (v.admittedFiles + missing.length !== v.eligibleTextFiles) return false;
+  const unsupported = v.unsupportedFiles;
+  if (new Set(unsupported).size !== unsupported.length) return false;
+  for (const p of unsupported) {
+    if (!selected.has(p)) return false;
+    if (!graphFiles.has(p)) return false;
+  }
+  if (unsupported.length > v.admittedFiles) return false;
+  // disjoint missing vs unsupported
+  const missSet = new Set(missing);
+  for (const p of unsupported) if (missSet.has(p)) return false;
+  for (const p of graphFiles) {
+    if (!selected.has(p)) return false;
+  }
   return true;
 }
 
@@ -253,7 +288,7 @@ export function parseHostedGraphResponse(
   if (allowed.size < 1 || allowed.size > MAX_GRAPH_PATHS) return null;
 
   if (!validSource(value.source, id)) return null;
-  if (!validCoverage(value.coverage, allowed)) return null;
+  if (!validCoverageShape(value.coverage)) return null;
   if (value.commit !== null && !(typeof value.commit === "string" && HEAD.test(value.commit)))
     return null;
   if (typeof value.generatedAt !== "string" || Number.isNaN(Date.parse(value.generatedAt)))
@@ -293,6 +328,7 @@ export function parseHostedGraphResponse(
     if (filePaths.has(f.path)) return null;
     filePaths.add(f.path);
   }
+  if (!validCoverage(value.coverage, allowed, filePaths)) return null;
 
   const ids = new Set<string>();
   for (const s of value.symbols) {
@@ -380,7 +416,7 @@ export async function readBoundedResponseText(
   if (len) {
     const n = Number(len);
     if (Number.isFinite(n) && n > maxBytes) {
-      await res.body?.cancel().catch(() => {});
+      void res.body?.cancel().catch(() => {});
       return { ok: false, reason: "too_large" };
     }
   }
@@ -389,7 +425,7 @@ export async function readBoundedResponseText(
     return { ok: true, text: "" };
   }
   if (signal.aborted) {
-    await res.body.cancel().catch(() => {});
+    void res.body.cancel().catch(() => {});
     return { ok: false, reason: "aborted" };
   }
   const reader = res.body.getReader();
@@ -408,13 +444,13 @@ export async function readBoundedResponseText(
       if (part.done) break;
       total += part.value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        void reader.cancel().catch(() => {});
         return { ok: false, reason: "too_large" };
       }
       chunks.push(part.value);
     }
   } catch {
-    await reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
     return { ok: false, reason: signal.aborted ? "aborted" : "network" };
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -436,7 +472,7 @@ export async function readBoundedResponseText(
 }
 export function graphCoverageSummary(c: HostedGraphCoverage): string {
   const parts: string[] = [];
-  parts.push(`${c.admittedFiles} of ${c.eligibleTextFiles} eligible text files analyzed`);
+  parts.push(`${c.admittedFiles} of ${c.eligibleTextFiles} eligible text files included`);
   if (c.missingEligibleFiles.length)
     parts.push(`${c.missingEligibleFiles.length} missing file body`);
   if (c.skippedFiles) parts.push(`${c.skippedFiles} skipped by analysis`);

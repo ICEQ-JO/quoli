@@ -291,6 +291,41 @@ test("parseHostedGraphResponse accepts real engine output (route/call/import/fra
   assert.ok(parsed.edges.some((e) => e.kind === "import"));
 });
 
+test("parseHostedGraphResponse rejects contradictory coverage counts/paths", () => {
+  const badCounts = graph();
+  badCounts.coverage.admittedFiles = 1; // does not match eligible - missing
+  assert.equal(parseHostedGraphResponse(badCounts, ID, ALLOWED), null);
+
+  const badMissing = graph();
+  (badMissing.coverage.missingEligibleFiles as string[]) = ["src/missing.ts"];
+  badMissing.coverage.eligibleTextFiles = 2; // should be 3
+  assert.equal(parseHostedGraphResponse(badMissing, ID, ALLOWED), null);
+
+  const dupMissing = graph();
+  (dupMissing.coverage.missingEligibleFiles as string[]) = ["src/missing.ts", "src/missing.ts"];
+  dupMissing.coverage.eligibleTextFiles = 4;
+  assert.equal(parseHostedGraphResponse(dupMissing, ID, ALLOWED), null);
+
+  const missingAlsoAdmitted = graph();
+  (missingAlsoAdmitted.coverage.missingEligibleFiles as string[]) = ["src/a.ts"];
+  missingAlsoAdmitted.coverage.eligibleTextFiles = 3;
+  assert.equal(parseHostedGraphResponse(missingAlsoAdmitted, ID, ALLOWED), null);
+
+  const badUnsupported = graph();
+  (badUnsupported.coverage.unsupportedFiles as string[]) = ["src/not-selected.ts"];
+  assert.equal(parseHostedGraphResponse(badUnsupported, ID, ALLOWED), null);
+
+  const unsupportedNotInGraph = graph();
+  (unsupportedNotInGraph.coverage as any).unsupportedFiles = ["src/missing.ts"];
+  (unsupportedNotInGraph.coverage as any).missingEligibleFiles = ["src/missing.ts"];
+  (unsupportedNotInGraph.coverage as any).eligibleTextFiles = 3;
+  assert.equal(parseHostedGraphResponse(unsupportedNotInGraph, ID, ALLOWED), null);
+
+  const skippedTooHigh = graph();
+  skippedTooHigh.coverage.skippedFiles = 99;
+  assert.equal(parseHostedGraphResponse(skippedTooHigh, ID, ALLOWED), null);
+});
+
 test("parseHostedGraphResponse rejects malformed columns/stack/paths outside selected set", () => {
   const badColumns = graph();
   (badColumns.tables[0] as any).columns = [null];
@@ -371,6 +406,49 @@ test("readBoundedResponseText rejects oversized multibyte/chunked and stream err
   const out3 = await readBoundedResponseText(new Response(stalled), 1024, ac.signal);
   assert.deepEqual(out3, { ok: false, reason: "aborted" });
 });
+
+test("readBoundedResponseText does not hang when cancel() never settles (oversize + abort)", async () => {
+  const enc = new TextEncoder();
+  let pulls = 0;
+  const neverCancel = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(enc.encode("x".repeat(64)));
+    },
+    cancel() {
+      return new Promise(() => {}); // never settles
+    },
+  });
+  const out = await Promise.race([
+    readBoundedResponseText(new Response(neverCancel), 32, new AbortController().signal),
+    new Promise<{ ok: false; reason: "network" }>((resolve) =>
+      setTimeout(() => resolve({ ok: false, reason: "network" }), 300),
+    ),
+  ]);
+  assert.deepEqual(out, { ok: false, reason: "too_large" });
+  assert.ok(pulls >= 1);
+
+  const ac = new AbortController();
+  const stalled = new ReadableStream<Uint8Array>({
+    start() {
+      ac.abort();
+    },
+    pull() {
+      return new Promise(() => {});
+    },
+    cancel() {
+      return new Promise(() => {});
+    },
+  });
+  const out2 = await Promise.race([
+    readBoundedResponseText(new Response(stalled), 1024, ac.signal),
+    new Promise<{ ok: false; reason: "network" }>((resolve) =>
+      setTimeout(() => resolve({ ok: false, reason: "network" }), 300),
+    ),
+  ]);
+  assert.deepEqual(out2, { ok: false, reason: "aborted" });
+});
+
 test("graphCoverageSummary reports partial/missing coverage plainly", () => {
   const msg = graphCoverageSummary({
     manifestFiles: 10,
@@ -382,7 +460,7 @@ test("graphCoverageSummary reports partial/missing coverage plainly", () => {
     unsupportedFiles: ["a.bin"],
     unavailableReason: "partial artifact: missing or omitted eligible files",
   });
-  assert.match(msg, /6 of 8 eligible text files analyzed/);
+  assert.match(msg, /6 of 8 eligible text files included/);
   assert.match(msg, /2 missing file body/);
   assert.match(msg, /1 skipped by analysis/);
   assert.match(msg, /1 unsupported for graph analysis/);
