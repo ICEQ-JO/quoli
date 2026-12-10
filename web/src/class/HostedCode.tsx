@@ -26,8 +26,10 @@ import {
   graphRequestBody,
   type HostedArtifactGraph,
   MAX_GRAPH_PATHS,
+  MAX_GRAPH_RESPONSE_BYTES,
   parseHostedGraphResponse,
   pruneGraphSelection,
+  readBoundedResponseText,
   sameGraphIdentity,
   toggleGraphPath,
 } from "./hosted-code-graph.ts";
@@ -177,18 +179,9 @@ export function HostedCode({
       setManifest({ kind: "idle" });
       setSearch("");
       setFocusLine(null);
-    } else {
-      // same source/revision: keep manifest/graph/selection; just switch file.
-      // If manifest is already ready for this source, keep it to avoid graph flicker.
-      // (manifest will be reloaded by effect when ref identity changes otherwise.)
     }
     setRef(next);
     setFileState({ kind: "idle" });
-    if (!sameRev) {
-      // cleared above
-    } else {
-      // keep manifest if it already matches this source; effect guards will handle stale loads.
-    }
     const url = withCodeRef(new URL(location.href), next);
     const href = url.pathname + url.search + url.hash;
     if (mode === "replace") history.replaceState(null, "", href);
@@ -582,8 +575,22 @@ export function HostedCode({
       );
     };
 
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, 20_000);
     try {
-      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      const sessionPromise = client.auth.getSession();
+      const { data: sessionData, error: sessionError } = await Promise.race([
+        sessionPromise,
+        new Promise<never>((_, rej) => {
+          const onAbort = () => rej(new Error("aborted"));
+          if (ac.signal.aborted) return rej(new Error("aborted"));
+          ac.signal.addEventListener("abort", onAbort, { once: true });
+          void sessionPromise.finally(() => ac.signal.removeEventListener("abort", onAbort));
+        }),
+      ]);
       if (stale()) return;
       const token = sessionData.session?.access_token;
       if (sessionError || !token) {
@@ -603,6 +610,8 @@ export function HostedCode({
       if (stale()) return;
 
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        if (stale()) return;
         let msg = "Graph could not be loaded.";
         if (res.status === 401 || res.status === 403)
           msg = "Sign in is required, or this project is not available.";
@@ -614,21 +623,32 @@ export function HostedCode({
         return;
       }
 
-      const text = await res.text();
+      const read = await readBoundedResponseText(res, MAX_GRAPH_RESPONSE_BYTES, ac.signal);
       if (stale()) return;
-      if (text.length > 2 * 1024 * 1024) {
-        setGraphState({ kind: "error", message: "The graph response was too large to display." });
+      if (!read.ok) {
+        if (read.reason === "aborted") {
+          if (timedOut && !stale())
+            setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
+          return;
+        }
+        setGraphState({
+          kind: "error",
+          message:
+            read.reason === "too_large"
+              ? "The graph response was too large to display."
+              : "The graph response was invalid.",
+        });
         return;
       }
       let raw: unknown;
       try {
-        raw = JSON.parse(text);
+        raw = JSON.parse(read.text);
       } catch {
         if (stale()) return;
         setGraphState({ kind: "error", message: "The graph response was invalid." });
         return;
       }
-      const graph = parseHostedGraphResponse(raw, identity);
+      const graph = parseHostedGraphResponse(raw, identity, pathsAtCall);
       if (stale()) return;
       if (!graph) {
         setGraphState({
@@ -659,7 +679,17 @@ export function HostedCode({
       }
       setGraphState({ kind: "ready", graph, identity, paths: pathsAtCall });
     } catch (e) {
-      if (ac.signal.aborted || stale()) return;
+      if (ac.signal.aborted || stale()) {
+        if (
+          timedOut &&
+          mounted.current &&
+          id === graphReq.current &&
+          epoch === graphEpoch.current
+        ) {
+          setGraphState({ kind: "error", message: "Graph request timed out. Try again." });
+        }
+        return;
+      }
       setGraphState({
         kind: "error",
         message:
@@ -667,6 +697,8 @@ export function HostedCode({
             ? "Graph request did not complete. Try again."
             : "Graph could not be loaded.",
       });
+    } finally {
+      clearTimeout(timeout);
     }
   };
 

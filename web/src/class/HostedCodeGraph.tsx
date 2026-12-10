@@ -44,7 +44,7 @@ export function HostedCodeGraph({
   const [view, setView] = useState<View>("graph");
   const [selected, setSelected] = useState<string | null>(null);
 
-  const allNodeIds = useMemo(() => {
+  const cappedIds = useMemo(() => {
     const ids: string[] = [];
     for (const r of graph.routes ?? []) ids.push(r.id);
     for (const t of graph.tables ?? []) ids.push(t.id);
@@ -52,13 +52,13 @@ export function HostedCodeGraph({
       if (s.kind === "module") continue;
       ids.push(s.id);
     }
-    // include modules only if nothing else
     if (ids.length === 0) for (const s of graph.symbols) ids.push(s.id);
     return ids.slice(0, EXPLORATION_LIMIT);
   }, [graph]);
 
-  const [placed, setPlaced] = useState<PlacedNode[]>(() => initialPlacement(allNodeIds));
-  // reset placement when graph identity changes (component keyed by parent)
+  const [placed, setPlaced] = useState<PlacedNode[]>(() =>
+    initialPlacement(cappedIds.slice(0, Math.min(24, cappedIds.length))),
+  );
   const placedIds = useMemo(() => new Set(placed.map((p) => p.id)), [placed]);
 
   const selectedDesc = useMemo(
@@ -77,17 +77,17 @@ export function HostedCodeGraph({
   );
 
   const showMore = useCallback(() => {
-    const hidden = allNodeIds.filter((id) => !placedIds.has(id));
+    const hidden = cappedIds.filter((id) => !placedIds.has(id));
     if (hidden.length === 0) return;
     const origin = placed[placed.length - 1]?.id;
     setPlaced((cur) => revealNodes(cur, hidden, origin, 1));
-  }, [allNodeIds, placedIds, placed]);
+  }, [cappedIds, placedIds, placed]);
 
   const flagsOf = useCallback((_id: string, _file: string) => neutralFlags(), []);
   const coverage = graph.coverage;
   const routes = graph.routes ?? [];
   const tables = graph.tables ?? [];
-  const hiddenCount = Math.max(0, allNodeIds.length - placed.length);
+  const hiddenCount = Math.max(0, cappedIds.length - placed.length);
 
   return (
     <section className="class-graph" aria-label="Published code graph">
@@ -99,20 +99,19 @@ export function HostedCodeGraph({
             checkout, runtime trace, or deployment proof.
           </p>
         </div>
-        <div className="class-graph-tabs" role="tablist" aria-label="Graph view">
+        <section className="class-graph-tabs" aria-label="Graph view">
           {VIEWS.map((v) => (
             <button
               key={v.id}
               type="button"
-              role="tab"
-              aria-selected={view === v.id}
+              aria-pressed={view === v.id}
               className={`btn${view === v.id ? " is-on" : ""}`}
               onClick={() => setView(v.id)}
             >
               {v.label}
             </button>
           ))}
-        </div>
+        </section>
       </div>
 
       <section className="class-graph-meta" aria-label="Graph coverage">
@@ -155,7 +154,7 @@ export function HostedCodeGraph({
             </p>
           ) : (
             <>
-              <div className="class-graph-canvas">
+              <div className="class-graph-canvas code-exploration">
                 <CodeCanvas
                   idx={idx}
                   placed={placed}
@@ -163,6 +162,13 @@ export function HostedCodeGraph({
                   pick={pick}
                   flagsOf={flagsOf}
                   fitKey={`${graph.source.projectId}:${graph.source.revisionId}:${placed.length}:${view}`}
+                  fitMinZoom={0.15}
+                  legend={
+                    <>
+                      <span>Static source relationships</span>
+                      <span>Dashed edges: possible relationship</span>
+                    </>
+                  }
                 />
               </div>
               <div className="class-graph-canvas-actions">
@@ -172,8 +178,8 @@ export function HostedCodeGraph({
                   </button>
                 )}
                 <p className="faint">
-                  Showing {placed.length} of {allNodeIds.length} graph nodes (limit{" "}
-                  {EXPLORATION_LIMIT}).
+                  Showing {placed.length} of {cappedIds.length} graph nodes on the canvas (graph
+                  limit {EXPLORATION_LIMIT}).
                 </p>
               </div>
             </>
@@ -210,9 +216,12 @@ export function HostedCodeGraph({
           </section>
 
           <details className="class-code-omissions">
-            <summary>Node list (keyboard alternative)</summary>
+            <summary>Node list (keyboard alternative, {cappedIds.length} shown)</summary>
+            <p className="faint class-code-note">
+              List is capped to {EXPLORATION_LIMIT} nodes for readability.
+            </p>
             <ul className="class-graph-node-list">
-              {allNodeIds.map((id) => {
+              {cappedIds.map((id) => {
                 const d = describeNode(idx, id);
                 if (!d) return null;
                 return (

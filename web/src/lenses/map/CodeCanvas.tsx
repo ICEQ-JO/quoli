@@ -1,5 +1,5 @@
 import { type Edge, Handle, MarkerType, type Node, type NodeProps, Position } from "@xyflow/react";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import { nodeA11y } from "../../a11y.ts";
 import { Board } from "../Board.tsx";
 import { type PlacedNode, relationLabel, visibleRelationships } from "./exploration.ts";
@@ -47,6 +47,8 @@ export function CodeCanvas({
   pick,
   flagsOf,
   fitKey,
+  fitMinZoom = 1,
+  legend,
 }: {
   idx: GraphIndex;
   placed: PlacedNode[];
@@ -54,6 +56,8 @@ export function CodeCanvas({
   pick: (id: string) => void;
   flagsOf: (id: string, file: string) => NodeFlags;
   fitKey: string;
+  fitMinZoom?: number;
+  legend?: ReactNode;
 }) {
   const { nodes, edges } = useMemo(() => {
     const nodes: Node[] = placed.flatMap((p, i) => {
@@ -105,14 +109,16 @@ export function CodeCanvas({
       edges={edges}
       nodeTypes={nodeTypes}
       fitKey={fitKey}
-      fitMinZoom={1}
+      fitMinZoom={fitMinZoom}
       onNodeClick={(n) => pick(n.id)}
       legend={
-        <>
-          <span>Static source relationships</span>
-          <span className="lg edit">edit text matched</span>
-          <span>Dashed edges: possible · dashed cards: reached</span>
-        </>
+        legend ?? (
+          <>
+            <span>Static source relationships</span>
+            <span className="lg edit">edit text matched</span>
+            <span>Dashed edges: possible · dashed cards: reached</span>
+          </>
+        )
       }
     />
   );

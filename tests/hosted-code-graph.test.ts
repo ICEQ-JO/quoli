@@ -4,8 +4,10 @@ import {
   graphCoverageSummary,
   graphRequestBody,
   MAX_GRAPH_PATHS,
+  MAX_GRAPH_RESPONSE_BYTES,
   parseHostedGraphResponse,
   pruneGraphSelection,
+  readBoundedResponseText,
   sameGraphIdentity,
   toggleGraphPath,
 } from "../web/src/class/hosted-code-graph.ts";
@@ -15,12 +17,16 @@ const SID = "22222222-2222-4222-8222-222222222222";
 const RID = "33333333-3333-4333-8333-333333333333";
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const ID = { project_id: PID, source_id: SID, revision_id: RID, revision_digest: DIGEST };
+const ALLOWED = ["src/a.ts", "src/b.ts"];
 
 function graph() {
   return {
     commit: "a".repeat(40),
     generatedAt: "2026-12-08T00:00:00.000Z",
-    stack: { frameworks: [], packages: [] },
+    stack: {
+      frameworks: [{ name: "Hono", version: "4.0.0", package: "(root)", evidence: "package.json" }],
+      packages: [],
+    },
     files: [
       { path: "src/a.ts", language: "TypeScript", lines: 1 },
       { path: "src/b.ts", language: "TypeScript", lines: 2 },
@@ -49,16 +55,25 @@ function graph() {
     ],
     edges: [
       { from: "src/b.ts#run", to: "src/a.ts#hello", kind: "call", certainty: "resolved" },
-      { from: "src/b.ts", to: "src/a.ts", kind: "import" },
+      { from: "src/b.ts", to: "src/a.ts", kind: "import", certainty: "resolved" },
+      {
+        from: "route:GET:/hello:src/a.ts:1",
+        to: "src/a.ts#hello",
+        kind: "route",
+        certainty: "resolved",
+        file: "src/a.ts",
+        line: 1,
+      },
     ],
     routes: [
       {
-        id: "route:get:/hello:src/a.ts:1",
+        id: "route:GET:/hello:src/a.ts:1",
         method: "GET",
         path: "/hello",
         file: "src/a.ts",
         line: 1,
         framework: "hono",
+        handler: "hello",
       },
     ],
     tables: [
@@ -68,7 +83,7 @@ function graph() {
         file: "src/a.ts",
         line: 1,
         source: "sql",
-        columns: [{ name: "id", type: "text", pk: true }],
+        columns: [{ name: "id", type: "text", pk: true, references: null }],
       },
     ],
     truncated: false,
@@ -105,7 +120,7 @@ function graph() {
 }
 
 test("parseHostedGraphResponse accepts a scoped graph response", () => {
-  const got = parseHostedGraphResponse(graph(), ID);
+  const got = parseHostedGraphResponse(graph(), ID, ALLOWED);
   assert.ok(got);
   assert.equal(got.source.revisionId, RID);
   assert.equal(got.coverage.eligibleTextFiles, 2);
@@ -113,37 +128,41 @@ test("parseHostedGraphResponse accepts a scoped graph response", () => {
 });
 
 test("parseHostedGraphResponse rejects wrong identity or mismatched source scope", () => {
-  assert.equal(parseHostedGraphResponse(graph(), { ...ID, project_id: SID }), null);
+  assert.equal(parseHostedGraphResponse(graph(), { ...ID, project_id: SID }, ALLOWED), null);
   assert.equal(
-    parseHostedGraphResponse(graph(), {
-      ...ID,
-      revision_id: "44444444-4444-4444-8444-444444444444",
-    }),
+    parseHostedGraphResponse(
+      graph(),
+      {
+        ...ID,
+        revision_id: "44444444-4444-4444-8444-444444444444",
+      },
+      ALLOWED,
+    ),
     null,
   );
   const bad = graph();
   bad.source.sourceId = "99999999-9999-4999-8999-999999999999";
-  assert.equal(parseHostedGraphResponse(bad, ID), null);
+  assert.equal(parseHostedGraphResponse(bad, ID, ALLOWED), null);
   const badDigest = graph();
   badDigest.source.revisionDigest = `sha256:${"b".repeat(64)}`;
-  assert.equal(parseHostedGraphResponse(badDigest, ID), null);
+  assert.equal(parseHostedGraphResponse(badDigest, ID, ALLOWED), null);
 });
 
 test("parseHostedGraphResponse rejects malformed or dangling structures", () => {
-  assert.equal(parseHostedGraphResponse(null, ID), null);
-  assert.equal(parseHostedGraphResponse({ ...graph(), edges: {} }, ID), null);
+  assert.equal(parseHostedGraphResponse(null, ID, ALLOWED), null);
+  assert.equal(parseHostedGraphResponse({ ...graph(), edges: {} }, ID, ALLOWED), null);
   const dangling = graph();
   dangling.edges = [{ from: "src/b.ts#run", to: "missing", kind: "call", certainty: "resolved" }];
-  assert.equal(parseHostedGraphResponse(dangling, ID), null);
+  assert.equal(parseHostedGraphResponse(dangling, ID, ALLOWED), null);
   const badPath = graph();
   badPath.files = [{ path: "../x.ts", language: "TS", lines: 1 }];
-  assert.equal(parseHostedGraphResponse(badPath, ID), null);
+  assert.equal(parseHostedGraphResponse(badPath, ID, ALLOWED), null);
   const badCoverage = graph();
   (badCoverage.coverage as Record<string, unknown>).missingEligibleFiles = ["../x.ts"];
-  assert.equal(parseHostedGraphResponse(badCoverage, ID), null);
+  assert.equal(parseHostedGraphResponse(badCoverage, ID, ALLOWED), null);
   const notObj = graph();
   (notObj as Record<string, unknown>).source = "nope";
-  assert.equal(parseHostedGraphResponse(notObj, ID), null);
+  assert.equal(parseHostedGraphResponse(notObj, ID, ALLOWED), null);
 });
 
 test("toggleGraphPath respects eligible set and max selection", () => {
@@ -203,6 +222,155 @@ test("sameGraphIdentity compares full scoped identity", () => {
   assert.equal(sameGraphIdentity(null, ID), false);
 });
 
+test("parseHostedGraphResponse accepts real engine output (route/call/import/framework/schema roundtrip)", async () => {
+  const { buildCodeGraphFromArtifact } = await import("../server/codegraph/build.ts");
+  const { createHash } = await import("node:crypto");
+  const contents: Record<string, string> = {
+    "package.json": '{"dependencies":{"hono":"4.0.0"}}',
+    "src/app.ts":
+      'import { Hono } from "hono";\nimport { getUser } from "./db";\nconst app = new Hono();\napp.get("/users/:id", async (c) => c.json(await getUser(c.req.param("id"))));\nexport default app;\n',
+    "src/db.ts":
+      'import { users } from "./schema";\nexport async function getUser(id: string) { return { id, table: users }; }\n',
+    "src/schema.ts": 'export const users = { id: "id", name: "name" };\n',
+    "schema.sql": "CREATE TABLE users (id text primary key, name text not null);\n",
+  };
+  const manifest = {
+    schema_version: 1,
+    policy_version: "project-context-manifest-v1",
+    root_kind: "git-checkout",
+    head_commit: null,
+    worktree_state: "clean",
+    files: Object.keys(contents)
+      .sort()
+      .map((p) => ({
+        path: p,
+        kind: "tracked",
+        blob_sha: null,
+        size_bytes: Buffer.byteLength(contents[p]),
+        text: true,
+        old_path: null,
+      })),
+    omissions: [],
+  };
+  const digest = `sha256:${"b".repeat(64)}`;
+  const graph = await buildCodeGraphFromArtifact({
+    manifest: {
+      project_id: PID,
+      source_id: SID,
+      revision: { revision_id: RID, revision_digest: digest },
+      manifest,
+    } as never,
+    files: Object.entries(contents).map(([p, text]) => {
+      const h = createHash("sha256").update(text).digest("hex");
+      return {
+        project_id: PID,
+        source_id: SID,
+        revision_id: RID,
+        revision_digest: digest,
+        path: p,
+        content_text: text,
+        stored_sha256: h,
+        client_content_sha256: h,
+        redaction_applied: false,
+        size_bytes: Buffer.byteLength(text),
+      };
+    }) as never,
+    grammarDir: "node_modules/@vscode/tree-sitter-wasm/wasm",
+    runtimeWasm: "node_modules/web-tree-sitter/web-tree-sitter.wasm",
+  });
+  const parsed = parseHostedGraphResponse(
+    graph,
+    { ...ID, revision_digest: digest },
+    Object.keys(contents).sort(),
+  );
+  assert.ok(parsed, "real engine graph should be accepted by browser parser");
+  assert.ok((parsed.stack.frameworks as Array<{ name: string }>).some((f) => f.name === "Hono"));
+  assert.ok(parsed.routes?.some((r) => r.path === "/users/:id"));
+  assert.ok(parsed.edges.some((e) => e.kind === "route" && e.certainty === "resolved"));
+  assert.ok(parsed.edges.some((e) => e.kind === "call"));
+  assert.ok(parsed.edges.some((e) => e.kind === "import"));
+});
+
+test("parseHostedGraphResponse rejects malformed columns/stack/paths outside selected set", () => {
+  const badColumns = graph();
+  (badColumns.tables[0] as any).columns = [null];
+  assert.equal(parseHostedGraphResponse(badColumns, ID, ALLOWED), null);
+
+  const badRef = graph();
+  (badRef.tables[0] as any).columns = [
+    { name: "id", type: "text", pk: true, references: { table: "x" } },
+  ];
+  assert.equal(parseHostedGraphResponse(badRef, ID, ALLOWED), null);
+
+  const outside = graph();
+  outside.files.push({ path: "secret.ts", language: "TypeScript", lines: 1 } as any);
+  (outside.symbols as any).push({
+    id: "secret.ts#x",
+    file: "secret.ts",
+    name: "x",
+    qualifiedName: "x",
+    kind: "function",
+    startLine: 1,
+    endLine: 1,
+    exported: true,
+  });
+  assert.equal(parseHostedGraphResponse(outside, ID, ALLOWED), null);
+
+  const badStack = graph();
+  (badStack.stack as any).frameworks = ["Hono"];
+  assert.equal(parseHostedGraphResponse(badStack, ID, ALLOWED), null);
+
+  const badRouteEdge = graph();
+  (badRouteEdge.edges as any).push({
+    from: "route:GET:/hello:src/a.ts:1",
+    to: "src/a.ts#hello",
+    kind: "route",
+    certainty: "maybe",
+  });
+  assert.equal(parseHostedGraphResponse(badRouteEdge, ID, ALLOWED), null);
+
+  const badKind = graph();
+  (badKind.symbols[0] as any).kind = "weird";
+  assert.equal(parseHostedGraphResponse(badKind, ID, ALLOWED), null);
+});
+
+test("readBoundedResponseText rejects oversized multibyte/chunked and stream errors", async () => {
+  const enc = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode("a".repeat(10)));
+      controller.enqueue(enc.encode("🙂".repeat(400))); // multibyte
+      controller.close();
+    },
+  });
+  const res = new Response(body);
+  const out = await readBoundedResponseText(res, 40, new AbortController().signal);
+  assert.deepEqual(out, { ok: false, reason: "too_large" });
+
+  const errBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(new Error("boom"));
+    },
+  });
+  const out2 = await readBoundedResponseText(
+    new Response(errBody),
+    1024,
+    new AbortController().signal,
+  );
+  assert.deepEqual(out2, { ok: false, reason: "network" });
+
+  const ac = new AbortController();
+  const stalled = new ReadableStream<Uint8Array>({
+    start() {
+      ac.abort();
+    },
+    pull() {
+      return new Promise(() => {});
+    },
+  });
+  const out3 = await readBoundedResponseText(new Response(stalled), 1024, ac.signal);
+  assert.deepEqual(out3, { ok: false, reason: "aborted" });
+});
 test("graphCoverageSummary reports partial/missing coverage plainly", () => {
   const msg = graphCoverageSummary({
     manifestFiles: 10,
@@ -214,7 +382,7 @@ test("graphCoverageSummary reports partial/missing coverage plainly", () => {
     unsupportedFiles: ["a.bin"],
     unavailableReason: "partial artifact: missing or omitted eligible files",
   });
-  assert.match(msg, /6\/8 eligible text files included/);
+  assert.match(msg, /6 of 8 eligible text files analyzed/);
   assert.match(msg, /2 missing file body/);
   assert.match(msg, /1 skipped by analysis/);
   assert.match(msg, /1 unsupported for graph analysis/);

@@ -201,7 +201,7 @@ function makeGraph(paths, opts = {}) {
   const edges = [];
   if (hasA && hasB) {
     edges.push({ from: "src/b.ts#run", to: "src/a.ts#hello", kind: "call", certainty: "resolved" });
-    edges.push({ from: "src/b.ts", to: "src/a.ts", kind: "import" });
+    edges.push({ from: "src/b.ts", to: "src/a.ts", kind: "import", certainty: "resolved" });
   }
   const routes = hasRoute
     ? [
@@ -212,6 +212,7 @@ function makeGraph(paths, opts = {}) {
           file: "src/route.ts",
           line: 3,
           framework: "hono",
+          handler: null,
         },
       ]
     : [];
@@ -219,7 +220,12 @@ function makeGraph(paths, opts = {}) {
   return {
     commit: "a".repeat(40),
     generatedAt: "2026-12-08T00:00:00.000Z",
-    stack: { frameworks: hasRoute ? ["Hono"] : [], packages: [] },
+    stack: {
+      frameworks: hasRoute
+        ? [{ name: "Hono", version: "4.0.0", package: "(root)", evidence: "package.json" }]
+        : [],
+      packages: [],
+    },
     files: paths.map((p) => ({
       path: p,
       language: "TypeScript",
@@ -252,7 +258,8 @@ function makeGraph(paths, opts = {}) {
     coverage: {
       manifestFiles: 4,
       omissions: 1,
-      eligibleTextFiles: 3,
+      eligibleTextFiles:
+        opts.eligibleTextFiles ?? paths.length + (opts.missingEligibleFiles?.length ?? 0),
       admittedFiles: paths.length,
       missingEligibleFiles: opts.missingEligibleFiles ?? [],
       skippedFiles: opts.skippedFiles ?? 0,
@@ -501,9 +508,14 @@ async function main() {
       const context = await newContext(browser, { width: 1360, height: 900 });
       const page = await context.newPage();
       await page.route("**/*", makeApi(state));
-      page.on('console', msg => { if (msg.type()==='error' || msg.type()==='warning') console.log('PAGE:'+msg.type()+':'+msg.text()); });
-      page.on('pageerror', err => console.log('PAGEERR:'+err.message));
-      page.on('requestfailed', req => console.log('REQFAIL:'+req.url()+' '+req.failure()?.errorText));
+      page.on("console", (msg) => {
+        if (msg.type() === "error" || msg.type() === "warning")
+          console.log("PAGE:" + msg.type() + ":" + msg.text());
+      });
+      page.on("pageerror", (err) => console.log("PAGEERR:" + err.message));
+      page.on("requestfailed", (req) =>
+        console.log("REQFAIL:" + req.url() + " " + req.failure()?.errorText),
+      );
       await page.goto(`${base}/app/?project=${PID}&view=code`, { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(300);
 
@@ -524,14 +536,14 @@ async function main() {
       // generate graph
       await page.getByRole("button", { name: "Generate graph" }).click();
       await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
-      await page.getByText("3/3 eligible text files included").waitFor({ timeout: 10_000 });
+      await page.getByText("3 of 4 eligible text files analyzed").waitFor({ timeout: 10_000 });
       await page.getByText("1 missing file body").waitFor({ timeout: 5_000 });
       await page.getByText("1 unsupported for graph analysis").waitFor({ timeout: 5_000 });
       record("desktop:graph-rendered");
 
       // graph rendered with provenance list (keyboard alternative)
-      const list = page.locator("details", { hasText: "Node list (keyboard alternative)" });
-      await list.locator("summary").click();
+      await page.getByText("Node list (keyboard alternative", { exact: false }).click();
+      const list = page.locator("details").filter({ hasText: "Node list (keyboard alternative" });
       await list.getByRole("button", { name: /GET \/hello/i }).click();
       await page.getByText("Selected file").waitFor({ timeout: 10_000 });
       await page.getByText("src/route.ts").first().waitFor({ timeout: 10_000 });
@@ -539,21 +551,21 @@ async function main() {
       record("desktop:graph-provenance-opens-file");
 
       // routes tab
-      await page.getByRole("tab", { name: "Routes" }).click();
+      await page.getByRole("button", { name: "Routes", exact: true }).click();
       await page.getByText("GET /hello").first().waitFor({ timeout: 10_000 });
       await page.getByRole("button", { name: "GET /hello" }).click();
       await page.getByText("src/route.ts").first().waitFor({ timeout: 10_000 });
       record("desktop:graph-routes");
 
       // database tab (empty in this case)
-      await page.getByRole("tab", { name: "Database" }).click();
+      await page.getByRole("button", { name: "Database", exact: true }).click();
       await page
         .getByText("No supported table declarations found.", { exact: false })
         .waitFor({ timeout: 10_000 });
       record("desktop:graph-database-empty");
 
       // graph still visible after opening file (same revision)
-      await page.getByRole("tab", { name: "Graph" }).click();
+      await page.getByRole("button", { name: "Graph", exact: true }).click();
       await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
       record("desktop:graph-survives-file-open");
 
@@ -561,6 +573,17 @@ async function main() {
       await page.getByText("Missing stored file bodies (1)").click();
       await page.getByText("src/missing.ts").first().waitFor({ timeout: 5_000 });
       record("desktop:graph-partial-coverage");
+
+      // keyboard view control (native button)
+      await page.getByRole("button", { name: "Database", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await page
+        .getByText("No supported table declarations found.", { exact: false })
+        .waitFor({ timeout: 10_000 });
+      await page.getByRole("button", { name: "Graph", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
+      record("desktop:graph-keyboard-view");
 
       // scoped axe
       await page.evaluate((src) => {
@@ -689,9 +712,11 @@ async function main() {
       await context.close();
     }
 
-    // Sign-out clears graph (no stale graph after losing session)
+    // Real sign-out clears graph and stale in-flight response cannot land
     {
       const state = baseState();
+      const gate = makeGate();
+      state.delayGraph = { gate, once: true };
       state.graphBody = makeGraph(["src/a.ts", "src/b.ts"]);
       const context = await newContext(browser, { width: 1360, height: 900 });
       const page = await context.newPage();
@@ -703,25 +728,66 @@ async function main() {
       await page.getByText("src/a.ts").first().waitFor({ timeout: 10_000 });
       await page.getByLabel("Select src/a.ts for graph").check();
       await page.getByRole("button", { name: "Generate graph" }).click();
-      await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
+      await waitFor(() => gate.started >= 1, "graph delayed before signout");
+      await page.getByRole("button", { name: "Sign out" }).click();
+      gate.release();
+      await page.waitForTimeout(500);
+      assert.equal(await page.getByText("Derived source graph").count(), 0);
+      record("desktop:graph-signout-clears-stale");
+      await context.close();
+    }
 
-      // simulate sign-out by clearing stored auth and reloading
-      await page.evaluate(() => localStorage.removeItem("sb-xjmuqwertdohaqlljyhw-auth-token"));
-      state.authResponse = { user: null };
+    // In-session account switch clears graph (synthetic Supabase BroadcastChannel) and stale result cannot land
+    {
+      const state = baseState();
+      const gate = makeGate();
+      state.delayGraph = { gate, once: true };
+      state.graphBody = makeGraph(["src/a.ts", "src/b.ts"]);
+      const context = await newContext(browser, { width: 1360, height: 900 });
+      const page = await context.newPage();
+      await page.route("**/*", makeApi(state));
       await page.goto(
         `${base}/app/?project=${PID}&view=code&code_source=${SID}&code_revision=${RID}`,
         { waitUntil: "domcontentloaded" },
       );
-      await page.waitForTimeout(400);
+      await page.getByText("src/a.ts").first().waitFor({ timeout: 10_000 });
+      await page.getByLabel("Select src/a.ts for graph").check();
+      await page.getByRole("button", { name: "Generate graph" }).click();
+      await waitFor(() => gate.started >= 1, "graph delayed before account switch");
+      // switch to a different user in-session (same mechanism as existing hosted-sessions harness)
+      await page.evaluate(() => {
+        const next = {
+          access_token:
+            "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c2VyLTIiLCJlbWFpbCI6Im90aGVyQGV4YW1wbGUudGVzdCIsInJvbGUiOiJhdXRoZW50aWNhdGVkIiwiYXVkIjoiYXV0aGVudGljYXRlZCIsImV4cCI6NDEwMjQ0NDgwMH0.sig",
+          refresh_token: "r2",
+          token_type: "bearer",
+          expires_in: 3600,
+          expires_at: 4102444800,
+          user: {
+            id: "user-2",
+            email: "other@example.test",
+            aud: "authenticated",
+            role: "authenticated",
+            app_metadata: {},
+            user_metadata: {},
+          },
+        };
+        localStorage.setItem("sb-xjmuqwertdohaqlljyhw-auth-token", JSON.stringify(next));
+        const bc = new BroadcastChannel("sb-xjmuqwertdohaqlljyhw-auth-token");
+        bc.postMessage({ event: "SIGNED_IN", session: next });
+        bc.close();
+      });
+      gate.release();
+      await page.waitForTimeout(600);
       assert.equal(await page.getByText("Derived source graph").count(), 0);
-      record("desktop:graph-signout-clears");
+      record("desktop:graph-account-switch-clears-stale");
       await context.close();
     }
 
     // Mobile screenshot / overflow
     {
       const state = baseState();
-      state.graphBody = makeGraph(["src/a.ts", "src/b.ts", "src/route.ts"]);
+      state.graphBody = makeGraph(["src/a.ts", "src/route.ts"]);
       const context = await newContext(browser, { width: 390, height: 844 });
       const page = await context.newPage();
       await page.route("**/*", makeApi(state));
@@ -733,7 +799,17 @@ async function main() {
       await page.getByLabel("Select src/a.ts for graph").check();
       await page.getByLabel("Select src/route.ts for graph").check();
       await page.getByRole("button", { name: "Generate graph" }).click();
-      await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
+      try {
+        await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
+      } catch (e) {
+        await page.screenshot({ path: join(out, "mobile-debug.png"), fullPage: true });
+        const err = await page
+          .locator(".form-error")
+          .allTextContents()
+          .catch(() => []);
+        console.log("MOBILE-ERR", JSON.stringify(err));
+        throw e;
+      }
       const hasHOverflow = await page.evaluate(() => {
         const el = document.documentElement;
         return el.scrollWidth - el.clientWidth;
