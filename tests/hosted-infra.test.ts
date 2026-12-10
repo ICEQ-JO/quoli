@@ -135,6 +135,39 @@ test("parseHostedInfraResponse enforces coverage/selection consistency", () => {
   const badEvidence = envelope();
   badEvidence.coverage.evidenceFiles = [];
   assert.equal(parseHostedInfraResponse(badEvidence, ID, ALLOWED), null);
+
+  // impossible: missing intersects evidence/admitted config, or admitted bytes/evidence counts impossible
+  const intersects = envelope();
+  intersects.coverage.admittedFiles = 0;
+  intersects.coverage.eligibleTextFiles = 1;
+  intersects.coverage.missingEligibleFiles = ["docker-compose.yml"];
+  intersects.coverage.admittedConfigFiles = ["docker-compose.yml"];
+  intersects.coverage.evidenceFiles = ["docker-compose.yml"];
+  intersects.services = [];
+  intersects.links = [];
+  assert.equal(parseHostedInfraResponse(intersects, ID, ALLOWED), null);
+
+  const tooManyEvidence = envelope();
+  tooManyEvidence.coverage.evidenceFiles = ["docker-compose.yml", "other.yml"];
+  tooManyEvidence.coverage.admittedConfigFiles = ["docker-compose.yml", "other.yml"];
+  assert.equal(
+    parseHostedInfraResponse(tooManyEvidence, ID, ["docker-compose.yml", "other.yml"]),
+    null,
+  );
+
+  const overflow = envelope();
+  overflow.coverage.manifestFiles = 4000;
+  overflow.coverage.omissions = 1001;
+  assert.equal(parseHostedInfraResponse(overflow, ID, ALLOWED), null);
+});
+
+test("parseHostedInfraResponse accepts long disambiguated IDs and real envelope shape", () => {
+  const got = envelope();
+  const longPath = "a/".repeat(200) + "docker-compose.yml";
+  got.services[0].id = `dockerfile:${longPath}:web`;
+  got.links[0].from = got.services[0].id;
+  // still valid when evidence resolves and identity matches
+  assert.ok(parseHostedInfraResponse(got, ID, ALLOWED));
 });
 
 test("evidencePath resolves exact and longest admitted prefix", () => {

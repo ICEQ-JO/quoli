@@ -45,6 +45,7 @@ type Props = {
   client: SupabaseClient;
   projectId: string;
   userId: string;
+  active: boolean;
   sources: ProjectSource[] | null;
   sourcesError: string | null;
   sourcesLoading: boolean;
@@ -187,6 +188,15 @@ function TierNode({ data }: NodeProps<Node<{ label: string }>>) {
 }
 const nodeTypes = { service: ServiceNode, tier: TierNode };
 
+function serviceHeight(s: Service): number {
+  let h = 170;
+  if (s.ports.length > 0) h += 22;
+  if (s.sourceDir) h += 18;
+  h += Math.min(4, Math.ceil(s.evidence.length / 28)) * 16;
+  h += Math.min(2, Math.ceil(s.name.length / 18)) * 16;
+  return h;
+}
+
 function makeBoard(
   infra: HostedArtifactInfra,
   selectedId: string | null,
@@ -194,30 +204,35 @@ function makeBoard(
 ): { nodes: Node[]; edges: Edge[] } {
   const services = infra.services;
   const nodes: Node[] = [];
-  const W = 260;
-  const GAP = 90;
+  const W = 280;
+  const GAP = 100;
   let first = true;
-  const used = [...new Set(services.map((s) => TIER[s.kind]))].sort();
+  const used = [...new Set(services.map((s) => TIER[s.kind]))].sort((a, b) => a - b);
   const columns = [
-    [1, 2],
+    [0, 1, 2],
     [3, 4],
   ]
     .map((tiers) => tiers.filter((t) => used.includes(t)))
     .filter((tiers) => tiers.length);
-  if (columns.length === 0 && services.length > 0) columns.push([0]);
+  const placed = new Set<number>(columns.flat());
+  const leftovers = used.filter((t) => !placed.has(t));
+  if (leftovers.length) columns.push(leftovers);
+  if (columns.length === 0 && services.length > 0) columns.push([TIER[services[0].kind] ?? 2]);
   columns.forEach((tiers, col) => {
     let y = 0;
     for (const tier of tiers) {
+      const tierServices = services.filter((x) => TIER[x.kind] === tier);
+      if (tierServices.length === 0) continue;
       nodes.push({
-        id: `tier:${tier}`,
+        id: `__tier__:${tier}`,
         type: "tier",
         position: { x: col * (W + GAP), y },
         data: { label: TIER_NAMES[tier] ?? "Services" },
         draggable: false,
         ...quietNode,
       });
-      y += 32;
-      for (const s of services.filter((x) => TIER[x.kind] === tier)) {
+      y += 34;
+      for (const s of tierServices) {
         const selected = selectedId === s.id;
         nodes.push({
           id: s.id,
@@ -225,12 +240,14 @@ function makeBoard(
           position: { x: col * (W + GAP), y },
           data: { service: s, selected, onOpen: () => onOpen(s) },
           style: { width: W },
-          ...nodeA11y(`${s.name}. ${s.kind} service. ${s.basis}. ${s.platform}.`, first),
+          ariaLabel: `${s.name}. ${s.kind} service. ${s.basis}. ${s.platform}.`,
+          ariaRole: "group",
+          focusable: false,
         });
         first = false;
-        y += 190;
+        y += serviceHeight(s) + 28;
       }
-      y += 28;
+      y += 20;
     }
   });
   const ids = new Set(services.map((s) => s.id));
@@ -259,6 +276,7 @@ export function HostedInfra({
   client,
   projectId,
   userId,
+  active,
   sources,
   sourcesError,
   sourcesLoading,
@@ -344,12 +362,18 @@ export function HostedInfra({
 
   useEffect(() => {
     const onPop = () => {
+      const next = readCodeRef(location.search);
+      const nextRef = next
+        ? { source_id: next.source_id, revision_id: next.revision_id, path: null }
+        : null;
+      const prev = refState.current;
+      const same =
+        (prev?.source_id ?? null) === (nextRef?.source_id ?? null) &&
+        (prev?.revision_id ?? null) === (nextRef?.revision_id ?? null);
+      if (same) return;
       manifestEpoch.current += 1;
       clearInfra();
-      const next = readCodeRef(location.search);
-      setRef(
-        next ? { source_id: next.source_id, revision_id: next.revision_id, path: null } : null,
-      );
+      setRef(nextRef);
       setManifest({ kind: "idle" });
       setSelectedPaths([]);
       setSearch("");
@@ -357,6 +381,28 @@ export function HostedInfra({
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [clearInfra]);
+
+  // Sync source/revision from URL when this view becomes active (other mounted view may have changed it).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sync only on activation; clearInfra is stable
+  useEffect(() => {
+    if (!active) return;
+    const next = readCodeRef(location.search);
+    const nextRef = next
+      ? { source_id: next.source_id, revision_id: next.revision_id, path: null }
+      : null;
+    const prev = refState.current;
+    const same =
+      (prev?.source_id ?? null) === (nextRef?.source_id ?? null) &&
+      (prev?.revision_id ?? null) === (nextRef?.revision_id ?? null);
+    if (same) return;
+    manifestEpoch.current += 1;
+    clearInfra();
+    setRef(nextRef);
+    setManifest({ kind: "idle" });
+    setSelectedPaths([]);
+    setSearch("");
+    // clearInfra is stable; omitted to satisfy lint.
+  }, [active]);
 
   const selectedSource = useMemo(() => {
     if (!ref || !sources) return null;
@@ -540,7 +586,15 @@ export function HostedInfra({
       ac.abort();
     }, 20_000);
     try {
-      const sessionPromise = client.auth.getSession();
+      const testGetSession = (
+        globalThis as unknown as {
+          __quoliGetSession?: () => Promise<{
+            data: { session: { access_token?: string } | null };
+            error: unknown;
+          }>;
+        }
+      ).__quoliGetSession;
+      const sessionPromise = testGetSession ? testGetSession() : client.auth.getSession();
       const { data: sessionData, error: sessionError } = await Promise.race([
         sessionPromise,
         new Promise<never>((_, rej) => {

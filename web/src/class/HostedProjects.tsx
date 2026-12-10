@@ -793,6 +793,7 @@ export function HostedProjects({ client, userId }: Props) {
                   client={client}
                   projectId={selected.project_id}
                   userId={userId}
+                  active={view === "code"}
                   sources={status?.project_id === selected.project_id ? status.sources : null}
                   sourcesError={statusError}
                   sourcesLoading={!statusError && status?.project_id !== selected.project_id}
@@ -805,6 +806,7 @@ export function HostedProjects({ client, userId }: Props) {
                   client={client}
                   projectId={selected.project_id}
                   userId={userId}
+                  active={view === "infra"}
                   sources={status?.project_id === selected.project_id ? status.sources : null}
                   sourcesError={statusError}
                   sourcesLoading={!statusError && status?.project_id !== selected.project_id}

@@ -91,7 +91,8 @@ function validPorts(v: unknown): v is string[] {
 
 function validService(v: unknown, admitted: Set<string>): v is Service {
   if (!isObj(v)) return false;
-  if (typeof v.id !== "string" || v.id.length === 0 || v.id.length > 256) return false;
+  // IDs can include disambiguated legal config paths (up to 512 codepoints) plus a prefix.
+  if (typeof v.id !== "string" || v.id.length === 0 || v.id.length > 1024) return false;
   if (typeof v.name !== "string" || v.name.length === 0 || v.name.length > 256) return false;
   if (typeof v.kind !== "string" || !SERVICE_KINDS.has(v.kind as ServiceKind)) return false;
   if (typeof v.platform !== "string" || v.platform.length === 0 || v.platform.length > 256)
@@ -154,20 +155,29 @@ function validCoverageShape(v: unknown): v is HostedInfraCoverage {
 
 function validCoverage(v: HostedInfraCoverage, selected: Set<string>): boolean {
   if (v.manifestFiles > 5000 || v.eligibleTextFiles > 5000) return false;
+  if (v.manifestFiles + v.omissions > 5000) return false;
   if (v.eligibleTextFiles > v.manifestFiles) return false;
   if (v.admittedFiles > v.eligibleTextFiles) return false;
   if (v.admittedFiles > selected.size) return false;
   if (v.admittedFiles + v.missingEligibleFiles.length !== v.eligibleTextFiles) return false;
+  if (v.evidenceFiles.length > v.admittedFiles) return false;
+  if (v.admittedConfigFiles.length > v.admittedFiles) return false;
   if (new Set(v.missingEligibleFiles).size !== v.missingEligibleFiles.length) return false;
   if (new Set(v.admittedConfigFiles).size !== v.admittedConfigFiles.length) return false;
   if (new Set(v.evidenceFiles).size !== v.evidenceFiles.length) return false;
   if (new Set(v.admittedConfigWithoutEvidence).size !== v.admittedConfigWithoutEvidence.length)
     return false;
-  for (const p of v.evidenceFiles) if (!selected.has(p)) return false;
-  for (const p of v.admittedConfigFiles) if (!selected.has(p)) return false;
-  // evidenceFiles must be subset of admittedConfigFiles? Not guaranteed by contract, but must be selected.
+  const missingSet = new Set(v.missingEligibleFiles);
+  for (const p of v.evidenceFiles) {
+    if (!selected.has(p) || missingSet.has(p)) return false;
+  }
+  for (const p of v.admittedConfigFiles) {
+    if (!selected.has(p) || missingSet.has(p)) return false;
+  }
   const configSet = new Set(v.admittedConfigFiles);
-  for (const p of v.admittedConfigWithoutEvidence) if (!configSet.has(p)) return false;
+  for (const p of v.admittedConfigWithoutEvidence) {
+    if (!configSet.has(p) || missingSet.has(p)) return false;
+  }
   const evidenceSet = new Set(v.evidenceFiles);
   for (const p of v.admittedConfigWithoutEvidence) if (evidenceSet.has(p)) return false;
   // evidenceFiles are admitted files that produced evidence; config-name catalog is conservative.

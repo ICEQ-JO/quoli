@@ -39,6 +39,7 @@ type Props = {
   client: SupabaseClient;
   projectId: string;
   userId: string;
+  active: boolean;
   sources: ProjectSource[] | null;
   sourcesError: string | null;
   sourcesLoading: boolean;
@@ -92,6 +93,7 @@ export function HostedCode({
   client,
   projectId,
   userId,
+  active,
   sources,
   sourcesError,
   sourcesLoading,
@@ -190,23 +192,55 @@ export function HostedCode({
 
   useEffect(() => {
     const onPop = () => {
+      const next = readCodeRef(location.search);
+      const prev = refState.current;
+      const same =
+        (prev?.source_id ?? null) === (next?.source_id ?? null) &&
+        (prev?.revision_id ?? null) === (next?.revision_id ?? null) &&
+        (prev?.path ?? null) === (next?.path ?? null);
+      if (same) return;
       manifestEpoch.current += 1;
       fileEpoch.current += 1;
       graphEpoch.current += 1;
       graphReq.current += 1;
       graphAbort.current?.abort();
       graphAbort.current = null;
-      const next = readCodeRef(location.search);
       setRef(next);
       setManifest({ kind: "idle" });
       setFileState({ kind: "idle" });
       setGraphState({ kind: "idle" });
       setGraphPaths([]);
       setSearch("");
+      setFocusLine(null);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  // Sync source/revision/path from URL when this view becomes active.
+  useEffect(() => {
+    if (!active) return;
+    const next = readCodeRef(location.search);
+    const prev = refState.current;
+    const same =
+      (prev?.source_id ?? null) === (next?.source_id ?? null) &&
+      (prev?.revision_id ?? null) === (next?.revision_id ?? null) &&
+      (prev?.path ?? null) === (next?.path ?? null);
+    if (same) return;
+    manifestEpoch.current += 1;
+    fileEpoch.current += 1;
+    graphEpoch.current += 1;
+    graphReq.current += 1;
+    graphAbort.current?.abort();
+    graphAbort.current = null;
+    setRef(next);
+    setManifest({ kind: "idle" });
+    setFileState({ kind: "idle" });
+    setGraphState({ kind: "idle" });
+    setGraphPaths([]);
+    setSearch("");
+    setFocusLine(null);
+  }, [active]);
 
   // When project/account changes this component is remounted by key; this is defensive.
   useEffect(() => {
@@ -875,7 +909,7 @@ export function HostedCode({
               )}
               <ul className="class-code-files">
                 {visibleFiles.map((f) => {
-                  const active =
+                  const fileActive =
                     ref?.path === f.path &&
                     activeRevisionId === manifestReady.revision?.revision_id;
                   const checked = graphPaths.includes(f.path);
@@ -892,8 +926,8 @@ export function HostedCode({
                       </label>
                       <button
                         type="button"
-                        className={`class-code-file${active ? " on" : ""}`}
-                        aria-pressed={active}
+                        className={`class-code-file${fileActive ? " on" : ""}`}
+                        aria-pressed={fileActive}
                         onClick={() => openFile(f)}
                       >
                         <span className="class-code-file-path">{f.path}</span>
