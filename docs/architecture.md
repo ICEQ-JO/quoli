@@ -42,7 +42,20 @@ Node provenance opens the exact stored source file/line in the existing reader.
 This is not Git/Infrastructure/full-board parity, not a live checkout, and not
 runtime, deployment or authorship proof.
 
-`POST /api/project-codegraph` (#211) is a bounded owner-only endpoint that forwards a caller Supabase bearer token to existing manifest/file read RPCs (fixed service URL/key env, no service role) and builds an artifact-backed graph from explicitly selected admitted files. Missing file bodies become coverage gaps; malformed/auth/identity failures fail closed. It is not deployed by this branch.
+Primary validation passed 28 graph/Code tests, TypeScript, Biome (warnings only),
+production build, 20 synthetic graph browser checks and the existing 53-milestone
+session/Code/review harness. Browser coverage includes a stalled response body
+that times out and successfully retries, partial inventory, and stale selection,
+account-switch and sign-out replies. The scoped axe and Impeccable detector checks
+passed. Desktop/mobile pixels were inspected in a bounded review pass.
+
+An isolated Vercel preview also passed real managed Supabase owner authentication,
+manifest/file reads, graph generation, view switching and reload on desktop and
+mobile. Only synthetic source was published: a function, Hono route and SQL table
+were present in the returned derived graph; package metadata remains skipped
+analysis coverage. This is preview acceptance, not production/load/restore proof.
+
+`POST /api/project-codegraph` (#211) is a bounded owner-only endpoint that forwards a caller Supabase bearer token to existing manifest/file read RPCs (fixed service URL/key env, no service role) and builds an artifact-backed graph from explicitly selected admitted files. Missing file bodies become coverage gaps; malformed/auth/identity failures fail closed. The endpoint and hosted graph UI have been verified together in an isolated owner preview; the public production deployment and main branch are unchanged.
 
 ## Hosted session review workspace (#200)
 

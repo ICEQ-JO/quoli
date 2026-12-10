@@ -211,19 +211,18 @@ function validCoverage(
   if (v.admittedFiles > selected.size) return false;
   if (selected.size > MAX_GRAPH_PATHS) return false;
   if (v.skippedFiles > v.admittedFiles) return false;
-  if (v.omissions > v.manifestFiles) return false;
+  if (v.manifestFiles + v.omissions > 5000) return false;
   const missing = v.missingEligibleFiles;
   if (new Set(missing).size !== missing.length) return false;
   for (const p of missing) {
     if (graphFiles.has(p)) return false;
-    if (!selected.has(p)) return false;
   }
   if (v.admittedFiles + missing.length !== v.eligibleTextFiles) return false;
   const unsupported = v.unsupportedFiles;
   if (new Set(unsupported).size !== unsupported.length) return false;
   for (const p of unsupported) {
     if (!selected.has(p)) return false;
-    if (!graphFiles.has(p)) return false;
+    if (graphFiles.has(p)) return false;
   }
   if (unsupported.length > v.admittedFiles) return false;
   // disjoint missing vs unsupported

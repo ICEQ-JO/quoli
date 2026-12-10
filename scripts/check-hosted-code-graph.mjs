@@ -111,6 +111,7 @@ async function waitFor(pred, label, ms = 10_000) {
 }
 
 const files = {
+  "notes.txt": "Published prose is not parsed as code.\n",
   "src/a.ts": "export function hello() { return 1; }\n",
   "src/b.ts": 'import { hello } from "./a";\nexport function run() { return hello(); }\n',
   "src/route.ts":
@@ -142,8 +143,8 @@ const revision = {
   client_sequence: 1,
   client_recorded_at: "2026-12-08T00:00:00Z",
   received_at: "2026-12-08T00:00:01Z",
-  file_count: 4,
-  admitted_count: 3,
+  file_count: 5,
+  admitted_count: 4,
   omission_count: 1,
   total_bytes: Object.values(files).reduce((n, s) => n + Buffer.byteLength(s, "utf8"), 0),
 };
@@ -256,12 +257,12 @@ function makeGraph(paths, opts = {}) {
       headCommit: "a".repeat(40),
     },
     coverage: {
-      manifestFiles: 4,
+      manifestFiles: Object.keys(files).length,
       omissions: 1,
-      eligibleTextFiles:
-        opts.eligibleTextFiles ?? paths.length + (opts.missingEligibleFiles?.length ?? 0),
+      eligibleTextFiles: opts.eligibleTextFiles ?? Object.keys(files).length,
       admittedFiles: paths.length,
-      missingEligibleFiles: opts.missingEligibleFiles ?? [],
+      missingEligibleFiles:
+        opts.missingEligibleFiles ?? Object.keys(files).filter((p) => !paths.includes(p)),
       skippedFiles: opts.skippedFiles ?? 0,
       unsupportedFiles: opts.unsupportedFiles ?? [],
       unavailableReason: opts.unavailableReason ?? null,
@@ -500,13 +501,14 @@ async function main() {
       state.fileByKey[`${PID}\0${SID}\0${RID}\0src/b.ts`] = fileEnvelope("src/b.ts");
       state.graphOpts = {
         missingEligibleFiles: ["src/b.ts"],
-        unsupportedFiles: ["src/route.ts"],
-        eligibleTextFiles: 3,
+        unsupportedFiles: ["notes.txt"],
+        eligibleTextFiles: 4,
         unavailableReason:
           "partial artifact: missing or omitted eligible files; some admitted files are unsupported for graph analysis",
       };
       // admitted graph files are a.ts and route.ts; b.ts is selected but missing.
       state.graphBody = makeGraph(["src/a.ts", "src/route.ts"], state.graphOpts);
+      state.graphBody.coverage.admittedFiles = 3;
 
       const context = await newContext(browser, { width: 1360, height: 900 });
       const page = await context.newPage();
@@ -533,13 +535,14 @@ async function main() {
       await page.getByLabel("Select src/a.ts for graph").check();
       await page.getByLabel("Select src/b.ts for graph").check();
       await page.getByLabel("Select src/route.ts for graph").check();
-      await page.getByText("3 of 32 files selected for graph.").waitFor({ timeout: 5_000 });
+      await page.getByLabel("Select notes.txt for graph").check();
+      await page.getByText("4 of 32 files selected for graph.").waitFor({ timeout: 5_000 });
       record("desktop:graph-selection");
 
       // generate graph
       await page.getByRole("button", { name: "Generate graph" }).click();
       await page.getByText("Derived source graph").waitFor({ timeout: 10_000 });
-      await page.getByText("2 of 3 eligible text files included").waitFor({ timeout: 10_000 });
+      await page.getByText("3 of 4 eligible text files included").waitFor({ timeout: 10_000 });
       await page.getByText("1 missing file body").waitFor({ timeout: 5_000 });
       await page.getByText("1 unsupported for graph analysis").waitFor({ timeout: 5_000 });
       record("desktop:graph-rendered");
@@ -812,6 +815,54 @@ async function main() {
       await page.waitForTimeout(600);
       assert.equal(await page.getByText("Derived source graph").count(), 0);
       record("desktop:graph-account-switch-clears-stale");
+      await context.close();
+    }
+
+    // A stalled response body must leave loading and allow a successful retry.
+    {
+      const state = baseState();
+      const context = await newContext(browser, { width: 1360, height: 900 });
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.route("**/*", makeApi(state));
+      await page.goto(
+        `${base}/app/?project=${PID}&view=code&code_source=${SID}&code_revision=${RID}`,
+        { waitUntil: "domcontentloaded" },
+      );
+      await page.getByLabel("Select src/a.ts for graph").check();
+      await page.clock.install();
+      await page.evaluate(() => {
+        const original = window.fetch;
+        let first = true;
+        window.fetch = async (...args) => {
+          if (first && String(args[0]) === "/api/project-codegraph") {
+            first = false;
+            window.__graphBodyStarted = true;
+            return new Response(
+              new ReadableStream({
+                pull() {
+                  return new Promise(() => {});
+                },
+              }),
+            );
+          }
+          return original(...args);
+        };
+      });
+      await page.getByRole("button", { name: "Generate graph" }).click();
+      await page.waitForFunction(() => window.__graphBodyStarted);
+      await page.clock.fastForward(20_001);
+      await page
+        .getByRole("alert")
+        .filter({ hasText: "Graph request timed out. Try again." })
+        .waitFor();
+      const generate = page.getByRole("button", { name: "Generate graph", exact: true });
+      assert.equal(await generate.isEnabled(), true);
+      await generate.click();
+      await page.getByText("Derived source graph").waitFor();
+      assert.deepEqual(errors, []);
+      record("desktop:graph-stalled-body-timeout-retry");
       await context.close();
     }
 

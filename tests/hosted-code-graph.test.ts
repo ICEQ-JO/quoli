@@ -4,7 +4,6 @@ import {
   graphCoverageSummary,
   graphRequestBody,
   MAX_GRAPH_PATHS,
-  MAX_GRAPH_RESPONSE_BYTES,
   parseHostedGraphResponse,
   pruneGraphSelection,
   readBoundedResponseText,
@@ -324,6 +323,24 @@ test("parseHostedGraphResponse rejects contradictory coverage counts/paths", () 
   const skippedTooHigh = graph();
   skippedTooHigh.coverage.skippedFiles = 99;
   assert.equal(parseHostedGraphResponse(skippedTooHigh, ID, ALLOWED), null);
+});
+
+test("coverage includes unselected missing inventory, omitted paths and unsupported admitted text", () => {
+  const partial = graph();
+  partial.files = partial.files.filter((f) => f.path === "src/a.ts");
+  partial.symbols = partial.symbols.filter((s) => s.file === "src/a.ts");
+  partial.edges = [];
+  partial.coverage.manifestFiles = 3;
+  partial.coverage.omissions = 10;
+  partial.coverage.eligibleTextFiles = 3;
+  Object.assign(partial.coverage, {
+    missingEligibleFiles: ["src/unselected.ts"],
+    unsupportedFiles: ["src/b.ts"],
+  });
+  Object.assign(partial.coverage, { unavailableReason: "partial artifact" });
+  assert.ok(parseHostedGraphResponse(partial, ID, ALLOWED));
+  Object.assign(partial.coverage, { unsupportedFiles: ["src/a.ts"] });
+  assert.equal(parseHostedGraphResponse(partial, ID, ALLOWED), null);
 });
 
 test("parseHostedGraphResponse rejects malformed columns/stack/paths outside selected set", () => {

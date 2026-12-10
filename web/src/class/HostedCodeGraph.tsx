@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { CodeCanvas, describeNode, type NodeFlags } from "../lenses/map/CodeCanvas.tsx";
 import { Database } from "../lenses/map/Database.tsx";
 import { EXPLORATION_LIMIT, type PlacedNode, revealNodes } from "../lenses/map/exploration.ts";
-import { fileOfNode, indexGraph, nodeOf } from "../lenses/map/graph.ts";
+import { indexGraph, nodeOf } from "../lenses/map/graph.ts";
 import { Routes } from "../lenses/map/Routes.tsx";
 import type { HostedArtifactGraph } from "./hosted-code-graph.ts";
 import { graphCoverageSummary } from "./hosted-code-graph.ts";
@@ -80,7 +80,7 @@ export function HostedCodeGraph({
     const hidden = cappedIds.filter((id) => !placedIds.has(id));
     if (hidden.length === 0) return;
     const origin = placed[placed.length - 1]?.id;
-    setPlaced((cur) => revealNodes(cur, hidden, origin, 1));
+    setPlaced((cur) => revealNodes(cur, hidden.slice(0, 12), origin, 1));
   }, [cappedIds, placedIds, placed]);
 
   const flagsOf = useCallback((_id: string, _file: string) => neutralFlags(), []);

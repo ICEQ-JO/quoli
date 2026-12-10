@@ -576,12 +576,10 @@ export function HostedCode({
     };
 
     let timedOut = false;
-    const timeoutMs =
-      (globalThis as { __QUOLI_GRAPH_TIMEOUT_MS?: number }).__QUOLI_GRAPH_TIMEOUT_MS ?? 20_000;
     const timeout = setTimeout(() => {
       timedOut = true;
       ac.abort();
-    }, timeoutMs);
+    }, 20_000);
     try {
       const sessionPromise = client.auth.getSession();
       const { data: sessionData, error: sessionError } = await Promise.race([
