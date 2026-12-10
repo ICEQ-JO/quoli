@@ -32,8 +32,15 @@ do not imply every file has bytes for that revision; one command publishes one f
 The isolated managed preview passed copied-release publication and exact owner
 read-back using synthetic source, plus desktop/mobile Code/reload/hash checks and
 existing Activity/Overview/Changes/review checks. Combined Node24 tests passed
-118/118, typecheck, Biome and release packaging. This provides a bounded source
-reader, not codegraph, Routes/Database, Git or Infrastructure parity.
+118/118, typecheck, Biome and release packaging.
+
+The hosted Code destination also offers a bounded derived source graph (#213).
+The owner selects 1-32 eligible published files and generates graph, Routes and
+Database views from the same-origin `/api/project-codegraph` endpoint. Coverage,
+missing stored file bodies, unsupported/skipped files and omissions are shown.
+Node provenance opens the exact stored source file/line in the existing reader.
+This is not Git/Infrastructure/full-board parity, not a live checkout, and not
+runtime, deployment or authorship proof.
 
 `POST /api/project-codegraph` (#211) is a bounded owner-only endpoint that forwards a caller Supabase bearer token to existing manifest/file read RPCs (fixed service URL/key env, no service role) and builds an artifact-backed graph from explicitly selected admitted files. Missing file bodies become coverage gaps; malformed/auth/identity failures fail closed. It is not deployed by this branch.
 

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ago } from "../format.ts";
+import { HostedCodeGraph } from "./HostedCodeGraph.tsx";
 import {
   type CodeRef,
   codeRefForFile,
@@ -21,6 +22,15 @@ import {
   utf8ByteLength,
   withCodeRef,
 } from "./hosted-code.ts";
+import {
+  graphRequestBody,
+  type HostedArtifactGraph,
+  MAX_GRAPH_PATHS,
+  parseHostedGraphResponse,
+  pruneGraphSelection,
+  sameGraphIdentity,
+  toggleGraphPath,
+} from "./hosted-code-graph.ts";
 import { formatError, type ProjectSource } from "./projects.ts";
 
 type Props = {
@@ -108,18 +118,77 @@ export function HostedCode({
   const [manifest, setManifest] = useState<ManifestState>({ kind: "idle" });
   const [fileState, setFileState] = useState<FileState>({ kind: "idle" });
   const [search, setSearch] = useState("");
+  const [focusLine, setFocusLine] = useState<number | null>(null);
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const manifestReadyRef = useRef<ManifestEnvelope | null>(null);
   const manifestReq = useRef(0);
   const fileReq = useRef(0);
   const manifestEpoch = useRef(0);
   const fileEpoch = useRef(0);
 
+  type GraphState =
+    | { kind: "idle" }
+    | { kind: "loading" }
+    | { kind: "error"; message: string }
+    | {
+        kind: "ready";
+        graph: HostedArtifactGraph;
+        identity: {
+          project_id: string;
+          source_id: string;
+          revision_id: string;
+          revision_digest: string;
+        };
+        paths: string[];
+      };
+  const [graphPaths, setGraphPaths] = useState<string[]>([]);
+  const [graphState, setGraphState] = useState<GraphState>({ kind: "idle" });
+  const graphReq = useRef(0);
+  const graphEpoch = useRef(0);
+  const graphAbort = useRef<AbortController | null>(null);
+  const graphPathsRef = useRef<string[]>([]);
+  graphPathsRef.current = graphPaths;
+
+  const clearGraph = useCallback(() => {
+    graphEpoch.current += 1;
+    graphReq.current += 1;
+    graphAbort.current?.abort();
+    graphAbort.current = null;
+    setGraphState({ kind: "idle" });
+  }, []);
+
   const setRefUrl = useCallback((next: CodeRef | null, mode: "push" | "replace" = "push") => {
+    const prev = refState.current;
+    const sameSource = !!prev && !!next && prev.source_id === next.source_id;
+    const sameRev =
+      sameSource &&
+      ((prev.revision_id ?? null) === (next.revision_id ?? null) ||
+        // allow pinning null->concrete revision id for same source
+        (!!prev.revision_id === false && !!next.revision_id));
     manifestEpoch.current += 1;
     fileEpoch.current += 1;
+    if (!sameRev) {
+      graphEpoch.current += 1;
+      graphReq.current += 1;
+      graphAbort.current?.abort();
+      graphAbort.current = null;
+      setGraphState({ kind: "idle" });
+      setGraphPaths([]);
+      setManifest({ kind: "idle" });
+      setSearch("");
+      setFocusLine(null);
+    } else {
+      // same source/revision: keep manifest/graph/selection; just switch file.
+      // If manifest is already ready for this source, keep it to avoid graph flicker.
+      // (manifest will be reloaded by effect when ref identity changes otherwise.)
+    }
     setRef(next);
-    setManifest({ kind: "idle" });
     setFileState({ kind: "idle" });
-    setSearch("");
+    if (!sameRev) {
+      // cleared above
+    } else {
+      // keep manifest if it already matches this source; effect guards will handle stale loads.
+    }
     const url = withCodeRef(new URL(location.href), next);
     const href = url.pathname + url.search + url.hash;
     if (mode === "replace") history.replaceState(null, "", href);
@@ -130,10 +199,16 @@ export function HostedCode({
     const onPop = () => {
       manifestEpoch.current += 1;
       fileEpoch.current += 1;
+      graphEpoch.current += 1;
+      graphReq.current += 1;
+      graphAbort.current?.abort();
+      graphAbort.current = null;
       const next = readCodeRef(location.search);
       setRef(next);
       setManifest({ kind: "idle" });
       setFileState({ kind: "idle" });
+      setGraphState({ kind: "idle" });
+      setGraphPaths([]);
       setSearch("");
     };
     window.addEventListener("popstate", onPop);
@@ -144,6 +219,15 @@ export function HostedCode({
   useEffect(() => {
     manifestEpoch.current += 1;
     fileEpoch.current += 1;
+    graphEpoch.current += 1;
+    graphAbort.current?.abort();
+    graphAbort.current = null;
+  }, []);
+  useEffect(() => {
+    return () => {
+      graphAbort.current?.abort();
+      graphAbort.current = null;
+    };
   }, []);
 
   const selectedSource = useMemo(() => {
@@ -228,6 +312,14 @@ export function HostedCode({
 
   useEffect(() => {
     if (!ref) return;
+    const ready = manifestReadyRef.current;
+    if (
+      ready?.revision &&
+      ready.source_id === ref.source_id &&
+      (ref.revision_id == null || ready.revision.revision_id === ref.revision_id)
+    ) {
+      return;
+    }
     void loadManifest(ref.source_id, ref.revision_id);
   }, [ref, loadManifest]);
 
@@ -351,6 +443,12 @@ export function HostedCode({
   );
 
   useEffect(() => {
+    if (fileState.kind !== "ready" || !focusLine || !preRef.current) return;
+    const lineHeight = 18; // approx 12px * 1.5
+    preRef.current.scrollTop = Math.max(0, (focusLine - 1) * lineHeight - 24);
+  }, [fileState, focusLine]);
+
+  useEffect(() => {
     const manifestReadyNow = manifest.kind === "ready" ? manifest.envelope : null;
     const rev = manifestReadyNow?.revision;
     if (!ref?.path || !ref.revision_id || !rev || !manifestReadyNow?.manifest) {
@@ -373,6 +471,7 @@ export function HostedCode({
   }, [ref, manifest, loadFile]);
 
   const manifestReady = manifest.kind === "ready" ? manifest.envelope : null;
+  manifestReadyRef.current = manifestReady;
   const files = useMemo(() => {
     if (!manifestReady?.manifest) return [];
     return eligibleFiles(manifestReady.manifest);
@@ -381,6 +480,31 @@ export function HostedCode({
   const filtered = useMemo(() => filterManifestFiles(files, search), [files, search]);
   const visibleFiles = filtered.slice(0, MAX_RENDER_FILES);
   const activeRevisionId = ref?.revision_id ?? manifestReady?.revision?.revision_id ?? null;
+  const eligiblePathSet = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+
+  useEffect(() => {
+    setGraphPaths((cur) => {
+      const next = pruneGraphSelection(cur, eligiblePathSet);
+      return next.length === cur.length && next.every((p, i) => p === cur[i]) ? cur : next;
+    });
+  }, [eligiblePathSet]);
+
+  useEffect(() => {
+    if (graphState.kind !== "ready") return;
+    const rev = manifestReady?.revision;
+    const current =
+      ref && rev
+        ? {
+            project_id: projectId,
+            source_id: ref.source_id,
+            revision_id: rev.revision_id,
+            revision_digest: rev.revision_digest,
+          }
+        : null;
+    if (!current || !sameGraphIdentity(current, graphState.identity)) {
+      clearGraph();
+    }
+  }, [graphState, manifestReady, ref, projectId, clearGraph]);
 
   const openSource = (sourceId: string) => {
     if (!sourceId) return;
@@ -389,13 +513,172 @@ export function HostedCode({
 
   const openFile = (file: ManifestFile) => {
     if (!ref || !manifestReady?.revision) return;
+    setFocusLine(null);
     // Bind file to the exact revision shown.
     setRefUrl(codeRefForFile(ref.source_id, manifestReady.revision.revision_id, file.path));
+  };
+
+  const toggleGraphFile = (path: string) => {
+    setGraphPaths((cur) => {
+      const next = toggleGraphPath(cur, path, eligiblePathSet);
+      if (next !== cur) {
+        graphEpoch.current += 1;
+        graphReq.current += 1;
+        graphAbort.current?.abort();
+        graphAbort.current = null;
+        setGraphState({ kind: "idle" });
+      }
+      return next;
+    });
+  };
+
+  const generateGraph = async () => {
+    const rev = manifestReady?.revision;
+    if (!ref || !rev || !manifestReady?.manifest) return;
+    if (ref.source_id !== manifestReady.source_id) return;
+    const revId = ref.revision_id ?? rev.revision_id;
+    if (rev.revision_id !== revId) return;
+    const paths = pruneGraphSelection(
+      graphPathsRef.current,
+      new Set(eligibleFiles(manifestReady.manifest).map((f) => f.path)),
+    );
+    if (paths.length < 1 || paths.length > MAX_GRAPH_PATHS) return;
+    const identity = {
+      project_id: projectId,
+      source_id: ref.source_id,
+      revision_id: rev.revision_id,
+      revision_digest: rev.revision_digest,
+    };
+    const body = graphRequestBody({ ...identity, paths });
+    if (!body) {
+      setGraphState({ kind: "error", message: "Selected files could not be validated." });
+      return;
+    }
+
+    const id = ++graphReq.current;
+    const epoch = ++graphEpoch.current;
+    graphAbort.current?.abort();
+    const ac = new AbortController();
+    graphAbort.current = ac;
+    setGraphState({ kind: "loading" });
+
+    const projectAtCall = projectId;
+    const userAtCall = userId;
+    const sourceAtCall = ref.source_id;
+    const revAtCall = rev.revision_id;
+    const digestAtCall = rev.revision_digest;
+    const pathsAtCall = [...paths];
+
+    const stale = () => {
+      return (
+        !mounted.current ||
+        id !== graphReq.current ||
+        epoch !== graphEpoch.current ||
+        ac.signal.aborted ||
+        projectRef.current !== projectAtCall ||
+        userRef.current !== userAtCall ||
+        refState.current?.source_id !== sourceAtCall ||
+        (refState.current?.revision_id ?? revAtCall) !== revAtCall
+      );
+    };
+
+    try {
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      if (stale()) return;
+      const token = sessionData.session?.access_token;
+      if (sessionError || !token) {
+        setGraphState({ kind: "error", message: "Sign in is required before loading a graph." });
+        return;
+      }
+
+      const res = await fetch("/api/project-codegraph", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+        signal: ac.signal,
+      });
+      if (stale()) return;
+
+      if (!res.ok) {
+        let msg = "Graph could not be loaded.";
+        if (res.status === 401 || res.status === 403)
+          msg = "Sign in is required, or this project is not available.";
+        else if (res.status === 413) msg = "The selected graph is too large. Select fewer files.";
+        else if (res.status === 400) msg = "The graph request was rejected. Refresh and try again.";
+        else if (res.status === 404)
+          msg = "The selected published source was not found. Refresh sources.";
+        setGraphState({ kind: "error", message: msg });
+        return;
+      }
+
+      const text = await res.text();
+      if (stale()) return;
+      if (text.length > 2 * 1024 * 1024) {
+        setGraphState({ kind: "error", message: "The graph response was too large to display." });
+        return;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        if (stale()) return;
+        setGraphState({ kind: "error", message: "The graph response was invalid." });
+        return;
+      }
+      const graph = parseHostedGraphResponse(raw, identity);
+      if (stale()) return;
+      if (!graph) {
+        setGraphState({
+          kind: "error",
+          message: "The graph response did not match the selected source.",
+        });
+        return;
+      }
+      // guard against A-B-A: selection/path identity must still match.
+      if (
+        projectRef.current !== projectAtCall ||
+        userRef.current !== userAtCall ||
+        refState.current?.source_id !== sourceAtCall ||
+        (refState.current?.revision_id ?? revAtCall) !== revAtCall ||
+        manifestReady?.revision?.revision_digest !== digestAtCall
+      ) {
+        return;
+      }
+      const currentPaths = pruneGraphSelection(
+        graphPathsRef.current,
+        new Set(eligibleFiles(manifestReady.manifest).map((f) => f.path)),
+      );
+      if (
+        currentPaths.length !== pathsAtCall.length ||
+        currentPaths.some((p, i) => p !== pathsAtCall[i])
+      ) {
+        return;
+      }
+      setGraphState({ kind: "ready", graph, identity, paths: pathsAtCall });
+    } catch (e) {
+      if (ac.signal.aborted || stale()) return;
+      setGraphState({
+        kind: "error",
+        message:
+          e instanceof TypeError
+            ? "Graph request did not complete. Try again."
+            : "Graph could not be loaded.",
+      });
+    }
   };
 
   const refresh = () => {
     manifestEpoch.current += 1;
     fileEpoch.current += 1;
+    graphEpoch.current += 1;
+    graphReq.current += 1;
+    graphAbort.current?.abort();
+    graphAbort.current = null;
+    setGraphState({ kind: "idle" });
+    setGraphPaths([]);
     setManifest({ kind: "idle" });
     setFileState({ kind: "idle" });
     if (ref) void loadManifest(ref.source_id, ref.revision_id);
@@ -546,8 +829,18 @@ export function HostedCode({
                   const active =
                     ref?.path === f.path &&
                     activeRevisionId === manifestReady.revision?.revision_id;
+                  const checked = graphPaths.includes(f.path);
                   return (
-                    <li key={f.path}>
+                    <li key={f.path} className="class-code-file-row">
+                      <label className="class-graph-pick" title="Select file for graph">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleGraphFile(f.path)}
+                          aria-label={`Select ${f.path} for graph`}
+                          disabled={!checked && graphPaths.length >= MAX_GRAPH_PATHS}
+                        />
+                      </label>
                       <button
                         type="button"
                         className={`class-code-file${active ? " on" : ""}`}
@@ -563,6 +856,45 @@ export function HostedCode({
                   );
                 })}
               </ul>
+              <section className="class-graph-controls" aria-label="Graph selection">
+                <p className="faint" aria-live="polite">
+                  {graphPaths.length} of {MAX_GRAPH_PATHS} files selected for graph.
+                </p>
+                <div className="class-code-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void generateGraph()}
+                    disabled={
+                      graphState.kind === "loading" ||
+                      !manifestReady?.revision ||
+                      graphPaths.length < 1
+                    }
+                  >
+                    {graphState.kind === "loading" ? "Generating graph…" : "Generate graph"}
+                  </button>
+                  {graphPaths.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        graphEpoch.current += 1;
+                        graphReq.current += 1;
+                        graphAbort.current?.abort();
+                        graphAbort.current = null;
+                        setGraphState({ kind: "idle" });
+                        setGraphPaths([]);
+                      }}
+                    >
+                      Clear selection
+                    </button>
+                  )}
+                </div>
+                <p className="faint class-code-note">
+                  Select 1 to {MAX_GRAPH_PATHS} eligible files, then generate a derived graph. No
+                  files are uploaded automatically.
+                </p>
+              </section>
               {filtered.length > visibleFiles.length && (
                 <p className="faint">
                   List capped to {MAX_RENDER_FILES} rows. Refine the filter to narrow results.
@@ -646,6 +978,30 @@ export function HostedCode({
               Select a file from the inventory. File bytes are read only when you select a file.
             </p>
           )}
+
+          {graphState.kind === "loading" && (
+            <p className="faint" role="status">
+              Generating graph from selected published files…
+            </p>
+          )}
+          {graphState.kind === "error" && (
+            <p className="form-error" role="alert">
+              {graphState.message}
+            </p>
+          )}
+          {graphState.kind === "ready" && manifestReady?.revision && ref && (
+            <HostedCodeGraph
+              key={`${graphState.identity.project_id}:${graphState.identity.source_id}:${graphState.identity.revision_id}:${graphState.identity.revision_digest}:${graphState.paths.join("|")}`}
+              graph={graphState.graph}
+              onOpenSource={(path, line) => {
+                const rev = manifestReady.revision;
+                if (!rev) return;
+                setFocusLine(typeof line === "number" && line > 0 ? line : null);
+                setRefUrl(codeRefForFile(ref.source_id, rev.revision_id, path));
+              }}
+            />
+          )}
+
           {ref?.path && !activeRevisionId && manifest.kind === "loading" && (
             <p className="faint">Loading selected revision…</p>
           )}
@@ -674,6 +1030,11 @@ export function HostedCode({
                 </div>
               </div>
               <p className="faint class-code-note">{redactionLabel(fileState.redactionApplied)}</p>
+              {focusLine && (
+                <p className="faint class-code-note">
+                  Source line: <code>{focusLine}</code> (from graph provenance).
+                </p>
+              )}
               {(() => {
                 const v = hashVerifyLabel({
                   computed: fileState.computedSha256,
@@ -683,7 +1044,7 @@ export function HostedCode({
                 });
                 return <p className={`faint class-code-verify is-${v.tone}`}>{v.text}</p>;
               })()}
-              <pre className="class-code-pre">
+              <pre className="class-code-pre" ref={preRef}>
                 <code>{fileState.content}</code>
               </pre>
               <details className="class-code-omissions">
