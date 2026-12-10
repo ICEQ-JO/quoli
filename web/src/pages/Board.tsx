@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionDetail, ToolCall } from "../../../shared/model.ts";
 import { isTypingTarget, modalOpen, modKey, roveTarget } from "../a11y.ts";
 import { api, useData, useLiveEvents } from "../api.ts";
+import { BoardHeader } from "../components/BoardHeader.tsx";
 import { Inspector } from "../components/Inspector.tsx";
 import { LiveAnnouncer } from "../components/LiveAnnouncer.tsx";
 import { Palette } from "../components/Palette.tsx";
@@ -272,158 +273,157 @@ export function BoardPage({
         panelOpen ? "" : "no-details"
       } ${sessionId && session && !wide && replayOpen ? "" : "no-replay"}`}
     >
-      <header className="topbar">
-        <div className="board-context">
-          <button
-            type="button"
-            className={`icon-btn ${listOpen ? "on" : ""}`}
-            onClick={() => setListOpen(!listOpen)}
-            aria-pressed={listOpen}
-            aria-label="Sessions list"
-            title={listOpen ? "Hide the sessions list" : "Show the sessions list"}
-          >
-            {Icon.panel}
-          </button>
-          <select
-            className="project-select"
-            value={project.id}
-            onChange={(e) => navigate(paths.board(e.target.value))}
-            aria-label="Project"
-            title={project.root}
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          {branch && (
-            <span className="branch-pill" title={`Current working tree branch: ${branch.name}`}>
-              <span className="bp-name">{branch.name}</span>
-              {(git?.changed ?? 0) > 0 && <em>{git?.changed} changed</em>}
-            </span>
-          )}
-          <span className="board-scope">{sessionId ? "Session" : "Project"}</span>
-          {sessionId && (
-            <Link className="board-project-link" to={paths.board(project.id)}>
-              Project overview
-            </Link>
-          )}
-        </div>
-        <div className="board-navigation">
-          <div
-            className="lenses"
-            role="tablist"
-            aria-label={sessionId ? "Session views" : "Project views"}
-            onKeyDown={(e) => {
-              const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
-              const to = roveTarget(
-                e.key,
-                tabs.indexOf(document.activeElement as HTMLElement),
-                tabs.length,
-              );
-              if (to === null || e.key === "ArrowUp" || e.key === "ArrowDown") return;
-              e.preventDefault();
-              tabs[to].click();
-              requestAnimationFrame(() => {
-                const tab = tabs[to];
-                tab?.focus({ preventScroll: true });
-                tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
-              });
-            }}
-          >
-            {!sessionId && (
-              <>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={landing === "overview"}
-                  tabIndex={landing === "overview" ? 0 : -1}
-                  className={`project-view-link ${landing === "overview" ? "active" : ""}`}
-                  aria-current={landing === "overview" ? "page" : undefined}
-                  onClick={() => navigate(paths.board(projectId))}
-                >
-                  Overview
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={landing === "sessions"}
-                  tabIndex={landing === "sessions" ? 0 : -1}
-                  className={`project-view-link ${landing === "sessions" ? "active" : ""}`}
-                  aria-current={landing === "sessions" ? "page" : undefined}
-                  onClick={() => navigate(`${paths.board(projectId)}?view=sessions`)}
-                >
-                  Sessions
-                </button>
-              </>
-            )}
-            {LENSES.map((l, i) =>
-              !sessionId && sessionOnly(l.id) ? null : (
-                <button
-                  type="button"
-                  role="tab"
-                  id={`tab-${l.id}`}
-                  key={l.id}
-                  className={`${lens === l.id && !landing ? "active" : ""} ${l.id === "map" && sessionId ? "project-lens-start" : ""}`}
-                  aria-selected={lens === l.id && !landing}
-                  tabIndex={lens === l.id && !landing ? 0 : -1}
-                  onClick={() => setLens(l.id)}
-                  title={`${l.label} (${i + 1}) · ${l.hint}`}
-                >
-                  {l.label}
-                </button>
-              ),
-            )}
-          </div>
-          <div className="board-tools">
+      <BoardHeader
+        context={
+          <>
             <button
               type="button"
-              className="search-button"
-              title={`Search this board (${modKey()}+K)`}
-              onClick={() => setPalette(true)}
+              className={`icon-btn ${listOpen ? "on" : ""}`}
+              onClick={() => setListOpen(!listOpen)}
+              aria-pressed={listOpen}
+              aria-label="Sessions list"
+              title={listOpen ? "Hide the sessions list" : "Show the sessions list"}
             >
-              {Icon.search}
-              <span className="sr-only">Search this board</span>
+              {Icon.panel}
             </button>
-            {sessionId && session && !wide && (
+            <select
+              className="project-select"
+              value={project.id}
+              onChange={(e) => navigate(paths.board(e.target.value))}
+              aria-label="Project"
+              title={project.root}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            {branch && (
+              <span className="branch-pill" title={`Current working tree branch: ${branch.name}`}>
+                <span className="bp-name">{branch.name}</span>
+                {(git?.changed ?? 0) > 0 && <em>{git?.changed} changed</em>}
+              </span>
+            )}
+            <span className="board-scope">{sessionId ? "Session" : "Project"}</span>
+            {sessionId && (
+              <Link className="board-project-link" to={paths.board(project.id)}>
+                Project overview
+              </Link>
+            )}
+          </>
+        }
+      >
+        <div
+          className="lenses"
+          role="tablist"
+          aria-label={sessionId ? "Session views" : "Project views"}
+          onKeyDown={(e) => {
+            const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+            const to = roveTarget(
+              e.key,
+              tabs.indexOf(document.activeElement as HTMLElement),
+              tabs.length,
+            );
+            if (to === null || e.key === "ArrowUp" || e.key === "ArrowDown") return;
+            e.preventDefault();
+            tabs[to].click();
+            requestAnimationFrame(() => {
+              const tab = tabs[to];
+              tab?.focus({ preventScroll: true });
+              tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+            });
+          }}
+        >
+          {!sessionId && (
+            <>
               <button
                 type="button"
-                className={`icon-btn ${replayOpen ? "on" : ""}`}
-                aria-expanded={replayOpen}
-                aria-label="Replay controls"
-                title={
-                  replayOpen ? "Hide replay and show the whole session" : "Show replay controls"
-                }
-                onClick={() => {
-                  setCursor(null);
-                  setReplayOpen(!replayOpen);
-                }}
+                role="tab"
+                aria-selected={landing === "overview"}
+                tabIndex={landing === "overview" ? 0 : -1}
+                className={`project-view-link ${landing === "overview" ? "active" : ""}`}
+                aria-current={landing === "overview" ? "page" : undefined}
+                onClick={() => navigate(paths.board(projectId))}
               >
-                {Icon.play}
+                Overview
               </button>
-            )}
-            {!wide && !internalDetails && (
               <button
                 type="button"
-                className={`icon-btn ${panelOpen ? "on" : ""}`}
-                onClick={() => (selection && !inPlace ? select(null) : toggleDetails())}
-                aria-pressed={panelOpen}
-                aria-label="Details panel"
-                title={
-                  selection && !inPlace
-                    ? "Close details (Esc)"
-                    : details
-                      ? "Hide the details panel"
-                      : "Show the details panel"
-                }
+                role="tab"
+                aria-selected={landing === "sessions"}
+                tabIndex={landing === "sessions" ? 0 : -1}
+                className={`project-view-link ${landing === "sessions" ? "active" : ""}`}
+                aria-current={landing === "sessions" ? "page" : undefined}
+                onClick={() => navigate(`${paths.board(projectId)}?view=sessions`)}
               >
-                {Icon.inspector}
+                Sessions
               </button>
-            )}
-          </div>
+            </>
+          )}
+          {LENSES.map((l, i) =>
+            !sessionId && sessionOnly(l.id) ? null : (
+              <button
+                type="button"
+                role="tab"
+                id={`tab-${l.id}`}
+                key={l.id}
+                className={`${lens === l.id && !landing ? "active" : ""} ${l.id === "map" && sessionId ? "project-lens-start" : ""}`}
+                aria-selected={lens === l.id && !landing}
+                tabIndex={lens === l.id && !landing ? 0 : -1}
+                onClick={() => setLens(l.id)}
+                title={`${l.label} (${i + 1}) · ${l.hint}`}
+              >
+                {l.label}
+              </button>
+            ),
+          )}
         </div>
-      </header>
+        <div className="board-tools">
+          <button
+            type="button"
+            className="search-button"
+            title={`Search this board (${modKey()}+K)`}
+            onClick={() => setPalette(true)}
+          >
+            {Icon.search}
+            <span className="sr-only">Search this board</span>
+          </button>
+          {sessionId && session && !wide && (
+            <button
+              type="button"
+              className={`icon-btn ${replayOpen ? "on" : ""}`}
+              aria-expanded={replayOpen}
+              aria-label="Replay controls"
+              title={replayOpen ? "Hide replay and show the whole session" : "Show replay controls"}
+              onClick={() => {
+                setCursor(null);
+                setReplayOpen(!replayOpen);
+              }}
+            >
+              {Icon.play}
+            </button>
+          )}
+          {!wide && !internalDetails && (
+            <button
+              type="button"
+              className={`icon-btn ${panelOpen ? "on" : ""}`}
+              onClick={() => (selection && !inPlace ? select(null) : toggleDetails())}
+              aria-pressed={panelOpen}
+              aria-label="Details panel"
+              title={
+                selection && !inPlace
+                  ? "Close details (Esc)"
+                  : details
+                    ? "Hide the details panel"
+                    : "Show the details panel"
+              }
+            >
+              {Icon.inspector}
+            </button>
+          )}
+        </div>
+      </BoardHeader>
 
       {listOpen && (
         <Sidebar

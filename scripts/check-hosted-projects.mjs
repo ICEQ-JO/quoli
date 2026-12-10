@@ -396,10 +396,30 @@ async function runMainMatrix(browser, base, name, viewport) {
   await context.route("**/*", makeApi(state));
   const page = await context.newPage();
   attachLogging(page, name);
+  const localDataRequests = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      url.origin === new URL(base).origin &&
+      (url.pathname.startsWith("/api/") || url.pathname === "/events")
+    )
+      localDataRequests.push(url.pathname);
+  });
 
   await page.goto(`${base}/app/?view=settings`, { waitUntil: "domcontentloaded" });
   await waitForProjectsLoaded(page);
   record(`${name}:mounted-loads`);
+  assert.equal(await page.locator(".shell > nav.nav").count(), 1);
+  assert.equal(await page.locator("main").count(), 1);
+  assert.equal(await page.locator("main main").count(), 0);
+  for (const target of [page.locator("#projects-h"), page.getByRole("navigation", {name: "Project workspace"}), page.getByLabel("New project name")]) {
+    const box = await target.boundingBox();
+    assert(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width + 1, `board control clipped at ${name}: ${JSON.stringify(box)}`);
+  }
+  await page.getByRole("link", { name: "Skip to content" }).focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#main").evaluate((el) => el === document.activeElement), true);
+  record(`${name}:board-shared-frame-and-keyboard`);
 
   // Disclosure gates create/mint (gate assertion covered in strictmode smoke; this covers the full flow)
   await page.getByLabel("New project name").fill("alpha");
@@ -422,6 +442,18 @@ async function runMainMatrix(browser, base, name, viewport) {
   const linkText = await page.locator(".class-project-detail code").first().textContent();
   assert.equal(linkText, `/app/?project=${state.projects[0].project_id}`);
   record(`${name}:create-selected-detail`);
+  const workspace = page.getByRole("navigation", { name: "Project workspace" });
+  await workspace.getByRole("button", { name: "Git", exact: true }).click();
+  await page.getByText("Git history is not available here yet", { exact: true }).waitFor();
+  assert(page.url().includes(`project=${state.projects[0].project_id}`));
+  await page.goBack();
+  await page.getByRole("button", { name: "Generate setup code", exact: true }).waitFor();
+  assert.equal(
+    localDataRequests.length,
+    0,
+    `hosted mode called local data APIs: ${localDataRequests}`,
+  );
+  record(`${name}:board-git-unavailable-and-history`);
 
   // Reload preserves selection
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -1198,14 +1230,9 @@ async function runAccountSwitch(browser, base) {
   await page.getByText("No projects yet.", { exact: true }).waitFor({ timeout: 10_000 });
   assert.equal(await page.locator(".class-project-item", { hasText: /^alpha/ }).count(), 0);
   assert.equal(await page.getByText("PRIVATE-OLD-TEAM-NAME", { exact: true }).count(), 0);
-  await waitFor(
-    () => (state.counts["/rest/v1/classes"] ?? 0) > classesBefore,
-    "account-switch class refetch under user-2",
-  );
-  await waitFor(
-    () => (state.counts["/rest/v1/rpc/my_account"] ?? 0) > accountBefore,
-    "account-switch account refetch under user-2",
-  );
+  // Project mode never mounts the account/team controller, including after account changes.
+  assert.equal(state.counts["/rest/v1/classes"] ?? 0, classesBefore);
+  assert.equal(state.counts["/rest/v1/rpc/my_account"] ?? 0, accountBefore);
   await waitFor(
     () => (state.counts["/rest/v1/rpc/project_list"] ?? 0) > projectListBefore,
     "account-switch project list refetch under user-2",

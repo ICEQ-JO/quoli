@@ -6,9 +6,18 @@ type Props = {
   mainId?: string;
   mainTabIndex?: number;
   mainClassName?: string;
+  board?: boolean;
 };
 
-export function WorkspaceShell({ nav, children, mainId, mainTabIndex, mainClassName }: Props) {
+export function WorkspaceShell({
+  nav,
+  children,
+  mainId,
+  mainTabIndex,
+  mainClassName,
+  board = false,
+}: Props) {
+  const Main = board ? "div" : "main";
   return (
     <div className="shell">
       {/* biome-ignore lint/a11y/useValidAnchor: a real in-page link that also moves focus */}
@@ -24,9 +33,13 @@ export function WorkspaceShell({ nav, children, mainId, mainTabIndex, mainClassN
         Skip to content
       </a>
       {nav}
-      <main className={mainClassName ?? "shell-main"} id={mainId} tabIndex={mainTabIndex}>
+      <Main
+        className={mainClassName ?? "shell-main"}
+        id={mainId ?? (board ? undefined : "main")}
+        tabIndex={mainTabIndex ?? (board ? undefined : -1)}
+      >
         {children}
-      </main>
+      </Main>
     </div>
   );
 }

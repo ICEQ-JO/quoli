@@ -11,8 +11,8 @@ import {
   useFirstRunSkipped,
 } from "./components/FirstRun.tsx";
 import { NavSidebar } from "./components/NavSidebar.tsx";
-import { WorkspaceShell } from "./components/WorkspaceShell.tsx";
 import { type PaletteItem, PaletteView, pageItems } from "./components/Palette.tsx";
+import { WorkspaceShell } from "./components/WorkspaceShell.tsx";
 import { BoardPage } from "./pages/Board.tsx";
 import { DashboardPage } from "./pages/Dashboard.tsx";
 import { ProjectsPage } from "./pages/Projects.tsx";
@@ -58,7 +58,6 @@ export function App() {
     page.current = route.name;
     document.getElementById("main")?.focus({ preventScroll: true });
   }, [route.name]);
-  const Main = route.name === "board" ? "div" : "main";
 
   // No session yet: the first run takes the whole window, and dissolves into the app once the
   // first session arrives (or the person skips it).
@@ -78,6 +77,7 @@ export function App() {
   return (
     <>
       <WorkspaceShell
+        board={route.name === "board"}
         nav={<NavSidebar pathname={pathname} projects={projects} overview={overview} />}
         mainId={route.name === "board" ? undefined : "main"}
         mainTabIndex={route.name === "board" ? undefined : -1}

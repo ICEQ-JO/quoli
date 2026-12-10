@@ -1,6 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HOSTED_SUPABASE } from "../../../shared/hosted.ts";
+import { BoardHeader } from "../components/BoardHeader.tsx";
+import { Mark } from "../components/Mark.tsx";
+import { Icon } from "../components/ui.tsx";
+import { WorkspaceNav } from "../components/WorkspaceNav.tsx";
+import { WorkspaceShell } from "../components/WorkspaceShell.tsx";
 import { ago } from "../format.ts";
 import { HostedCode } from "./HostedCode.tsx";
 import { HostedInfra } from "./HostedInfra.tsx";
@@ -41,7 +46,12 @@ export function projectsEnabled(): boolean {
   return import.meta.env.VITE_PROJECTS_ENABLED === "1";
 }
 
-type Props = { client: SupabaseClient; userId: string };
+type Props = {
+  client: SupabaseClient;
+  userId: string;
+  onSignOut?: () => void;
+  accountLabel?: string;
+};
 
 function CopyButton({
   text,
@@ -80,27 +90,33 @@ function CopyButton({
   );
 }
 
-export function HostedProjects({ client, userId }: Props) {
-  const [view, setView] = useState<"activity" | "settings" | "code" | "infra">(() => {
-    const v = new URLSearchParams(location.search).get("view");
+export function HostedProjects({ client, userId, onSignOut, accountLabel }: Props) {
+  const [view, setView] = useState<"activity" | "settings" | "code" | "infra" | "git">(() => {
+    const v =
+      new URLSearchParams(location.search).get("view") ??
+      new URLSearchParams(location.search).get("lens");
     return v === "settings"
       ? "settings"
       : v === "code"
         ? "code"
         : v === "infra"
           ? "infra"
-          : "activity";
+          : v === "git"
+            ? "git"
+            : "activity";
   });
-  const changeView = (nextView: "activity" | "settings" | "code" | "infra") => {
+  const changeView = (nextView: "activity" | "settings" | "code" | "infra" | "git") => {
     if (busy) return;
     selEpoch.current += 1;
     setActionError(null);
     setView(nextView);
     setCode(null);
     const url = new URL(location.href);
+    url.searchParams.delete("lens");
     if (nextView === "settings") url.searchParams.set("view", "settings");
     else if (nextView === "code") url.searchParams.set("view", "code");
     else if (nextView === "infra") url.searchParams.set("view", "infra");
+    else if (nextView === "git") url.searchParams.set("view", "git");
     else url.searchParams.delete("view");
     history.pushState(null, "", url.pathname + url.search + url.hash);
   };
@@ -171,7 +187,9 @@ export function HostedProjects({ client, userId }: Props) {
 
   useEffect(() => {
     const onPop = () => {
-      const v = new URLSearchParams(location.search).get("view");
+      const v =
+        new URLSearchParams(location.search).get("view") ??
+        new URLSearchParams(location.search).get("lens");
       setView(
         v === "settings"
           ? "settings"
@@ -179,7 +197,9 @@ export function HostedProjects({ client, userId }: Props) {
             ? "code"
             : v === "infra"
               ? "infra"
-              : "activity",
+              : v === "git"
+                ? "git"
+                : "activity",
       );
       const nextId = readProjectId(location.search);
       const projectChanged = nextId !== selectedRef.current;
@@ -474,55 +494,100 @@ export function HostedProjects({ client, userId }: Props) {
     }
   };
 
-  return (
-    <section className="class-projects class-workspace" aria-labelledby="projects-h">
-      <div className="class-head">
-        <div>
-          <h2 id="projects-h">{selected?.name ?? "Your projects"}</h2>
-          <p className="faint">
-            Review your project’s recorded agent work here. No local dashboard needs to be running.
+  const projectList = (
+    <div className="class-project-list">
+      {loading && !projects && <p className="faint">Loading projects…</p>}
+      {!loading && projects?.length === 0 && <p className="faint">No projects yet.</p>}
+      {projects?.map((p) => (
+        <button
+          key={p.project_id}
+          type="button"
+          className={`class-project-item${p.project_id === selectedId ? " on" : ""}`}
+          onClick={() => select(p.project_id)}
+          aria-pressed={p.project_id === selectedId}
+        >
+          <span className="class-project-name">{p.name}</span>
+          <span className="faint">
+            {p.active_source_count} active {p.active_source_count === 1 ? "source" : "sources"}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+
+  const content = (
+    <section
+      className={`class-projects class-workspace${onSignOut ? " hosted-board" : ""}`}
+      aria-labelledby="projects-h"
+    >
+      <BoardHeader
+        context={
+          <>
+            <h2 id="projects-h">{selected?.name ?? "Your projects"}</h2>
+            <span className="board-scope">Stored project evidence</span>
+          </>
+        }
+      >
+        <nav
+          className={onSignOut ? "class-workspace-nav lenses" : "class-workspace-nav"}
+          aria-label="Project workspace"
+        >
+          <button
+            type="button"
+            className="btn"
+            disabled={!!busy}
+            aria-pressed={view === "activity"}
+            onClick={() => changeView("activity")}
+          >
+            Activity
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!!busy}
+            aria-pressed={view === "code"}
+            onClick={() => changeView("code")}
+          >
+            Code
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!!busy}
+            aria-pressed={view === "infra"}
+            onClick={() => changeView("infra")}
+          >
+            Infrastructure
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!!busy}
+            aria-pressed={view === "settings"}
+            onClick={() => changeView("settings")}
+          >
+            Project settings
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!!busy}
+            aria-pressed={view === "git"}
+            onClick={() => changeView("git")}
+          >
+            Git
+          </button>
+        </nav>
+      </BoardHeader>
+      {view === "git" && (
+        <div className="state empty">
+          <h3>Git history is not available here yet</h3>
+          <p>
+            Hosted Quoli currently shows recorded agent work and explicitly published source files.
+            Branches, commits and diffs have not been synchronized.
           </p>
         </div>
-      </div>
-
-      <nav className="class-workspace-nav" aria-label="Project workspace">
-        <button
-          type="button"
-          className="btn"
-          disabled={!!busy}
-          aria-pressed={view === "activity"}
-          onClick={() => changeView("activity")}
-        >
-          Activity
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={!!busy}
-          aria-pressed={view === "code"}
-          onClick={() => changeView("code")}
-        >
-          Code
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={!!busy}
-          aria-pressed={view === "infra"}
-          onClick={() => changeView("infra")}
-        >
-          Infrastructure
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={!!busy}
-          aria-pressed={view === "settings"}
-          onClick={() => changeView("settings")}
-        >
-          Project settings
-        </button>
-      </nav>
+      )}
       <div hidden={view !== "settings"}>
         <h3>Connect a project</h3>
         <div className="class-disclosure" role="note">
@@ -591,30 +656,13 @@ export function HostedProjects({ client, userId }: Props) {
       )}
 
       <div className="class-project-layout">
-        <div className="class-project-list">
-          {loading && !projects && <p className="faint">Loading projects…</p>}
-          {!loading && projects?.length === 0 && <p className="faint">No projects yet.</p>}
-          {projects?.map((p) => (
-            <button
-              key={p.project_id}
-              type="button"
-              className={`class-project-item${p.project_id === selectedId ? " on" : ""}`}
-              onClick={() => select(p.project_id)}
-              aria-pressed={p.project_id === selectedId}
-            >
-              <span className="class-project-name">{p.name}</span>
-              <span className="faint">
-                {p.active_source_count} active {p.active_source_count === 1 ? "source" : "sources"}
-              </span>
-            </button>
-          ))}
-        </div>
+        {!onSignOut && projectList}
 
         <div className="class-project-detail">
           {!selectedId && (
             <p className="faint">
               {view === "settings"
-                ? "Choose an existing project below, or enter a name above to create one."
+                ? "Choose an existing project, or enter a name above to create one."
                 : "Choose a project to review its recorded work, or open Project settings to connect a new project."}
             </p>
           )}
@@ -819,5 +867,45 @@ export function HostedProjects({ client, userId }: Props) {
         </div>
       </div>
     </section>
+  );
+  if (!onSignOut) return content;
+  return (
+    <WorkspaceShell
+      nav={
+        <WorkspaceNav
+          top={
+            <a className="nav-brand" href="/app/" aria-label="Quoli home">
+              <Mark small />
+              <span className="nav-wordmark">Quoli</span>
+            </a>
+          }
+        >
+          <div className="nav-section">
+            <span className="nav-heading">Projects</span>
+          </div>
+          {projectList}
+          <div className="nav-bottom">
+            <span className="nav-account">{accountLabel}</span>
+            <a
+              className="nav-item"
+              href="?view=settings"
+              aria-disabled={!!busy}
+              onClick={(event) => {
+                event.preventDefault();
+                changeView("settings");
+              }}
+            >
+              {Icon.settings}
+              <span className="nav-label">Project settings</span>
+            </a>
+            <button type="button" className="nav-item" onClick={onSignOut}>
+              <span className="nav-label">Sign out</span>
+            </button>
+          </div>
+        </WorkspaceNav>
+      }
+    >
+      {content}
+    </WorkspaceShell>
   );
 }
