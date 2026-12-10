@@ -17,8 +17,8 @@ Issue: [#214](https://github.com/ICEQ-JO/quoli/issues/214) (Phase 2/5, M). Depen
 
 - Static config facts only. Services/links keep `metrics: null`, `url: null`, `manual: null`; no deployed health/proof, ownership, or machine-wide Docker state.
 - Evidence and `derived`/`inferred` basis are preserved by the existing detector. Evidence paths are validated to reference only admitted files.
-- Detector-supported config is name/path based and mostly shallow (<=3 path segments) for compose, Dockerfiles, hosting platform files, and package.json; render, Terraform, and GitHub workflow files follow their detector rules. Unknown/deeper config is not analyzed.
-- Missing/redacted/omitted/unsupported config is reported as limits; zero facts is reported as "not proof the repository has no infrastructure". Admitted supported config that yields no evidence is reported explicitly (presence does not mean fully understood).
+- Coverage lists admitted config-name candidates (conservative catalog, not detector parity). The detector reads known config names; most are shallow-scanned (<=3 path segments) while render/Terraform/GitHub workflow files follow their own detector rules. Unknown/deeper config is not analyzed.
+- Missing/redacted/omitted/unsupported config is reported as limits; zero facts is reported as "not proof the repository has no infrastructure". Admitted config-name candidates that yield no evidence are reported explicitly (presence does not mean fully understood).
 - Malformed/untrusted YAML/JSON/Terraform text must fail safely; the detector has targeted guards for non-object compose defs and non-array render services (concrete reproduced crash cases).
 
 ## Synthetic measurement (bounded, not a load claim)

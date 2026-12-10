@@ -154,30 +154,42 @@ export function detectInfra({ list, read }: Files): InfraMap {
 
   // docker compose
   const composedDirs = new Set<string>();
-  for (const file of list.filter(
+  const composeFiles = list.filter(
     (p) => /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$/.test(p) && shallow(p),
-  )) {
+  );
+  const composeDefs = new Map<string, Record<string, unknown>>();
+  const nameFiles = new Map<string, string[]>();
+  for (const file of composeFiles) {
     const doc = safeYaml(read(file));
     const raw = doc?.services;
     const defs = isRecord(raw) ? (raw as Record<string, unknown>) : {};
-    const local = new Map<string, string>();
+    const valid: Record<string, unknown> = {};
     for (const [name, def] of Object.entries(defs)) {
       if (!isRecord(def)) continue;
-      const base = `compose:${name}`;
-      const existing = services.get(base);
-      local.set(
-        name,
-        existing && existing.evidence !== file ? `compose:${dirOf(file) || "."}/${name}` : base,
-      );
+      valid[name] = def;
+      nameFiles.set(name, [...(nameFiles.get(name) ?? []), file]);
+    }
+    composeDefs.set(file, valid);
+  }
+  for (const file of composeFiles) {
+    const defs = composeDefs.get(file) ?? {};
+    const local = new Map<string, string>();
+    for (const name of Object.keys(defs)) {
+      const owners = nameFiles.get(name) ?? [];
+      local.set(name, owners.length > 1 ? `compose:${file}::${name}` : `compose:${name}`);
     }
     for (const [name, def] of Object.entries(defs)) {
-      if (!isRecord(def)) continue;
       const svc = def as Record<string, unknown>;
       const id = local.get(name);
       if (!id) continue;
       const image = typeof svc.image === "string" ? svc.image : "";
+      const buildRaw = svc.build;
       const build =
-        typeof svc.build === "string" ? svc.build : (svc.build as { context?: string })?.context;
+        typeof buildRaw === "string"
+          ? buildRaw
+          : isRecord(buildRaw) && typeof (buildRaw as { context?: unknown }).context === "string"
+            ? (buildRaw as { context: string }).context
+            : null;
       const sourceDir = build ? clean(join(dirOf(file), build)) : null;
       if (sourceDir !== null) composedDirs.add(sourceDir);
       add({
@@ -197,8 +209,10 @@ export function detectInfra({ list, read }: Files): InfraMap {
         : isRecord(svc.depends_on)
           ? Object.keys(svc.depends_on as Record<string, unknown>)
           : [];
-      for (const d of deps)
-        link(id, local.get(String(d)) ?? `compose:${String(d)}`, "depends_on", "derived");
+      for (const d of deps) {
+        const target = local.get(String(d));
+        if (target) link(id, target, "depends_on", "derived");
+      }
     }
   }
 
@@ -260,13 +274,14 @@ export function detectInfra({ list, read }: Files): InfraMap {
     const items = Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [];
     for (const item of items) {
       if (!isRecord(item) || typeof item.name !== "string" || !item.name) continue;
-      const s = item as Record<string, string>;
+      const s = item as Record<string, unknown>;
+      const rootDir = typeof s.rootDir === "string" && s.rootDir ? clean(s.rootDir) : null;
       add({
-        id: `render:${s.name}`,
-        name: s.name,
+        id: `render:${String(s.name)}`,
+        name: String(s.name),
         kind: s.type === "worker" ? "worker" : s.type === "web" ? "web" : "api",
         platform: "render",
-        sourceDir: s.rootDir ? clean(s.rootDir) : null,
+        sourceDir: rootDir,
         basis: "derived",
         evidence: file,
       });

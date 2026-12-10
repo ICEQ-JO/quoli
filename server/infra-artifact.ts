@@ -28,30 +28,37 @@ export interface ArtifactInfraMap extends InfraMap {
   };
 }
 
+// Conservative catalog for coverage notes only (not detector parity).
 const CONFIG_NAME =
   /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$|(^|\/)Dockerfile(\.[\w-]+)?$|(^|\/)vercel\.json$|(^|\/)netlify\.toml$|(^|\/)railway\.(json|toml)$|(^|\/)fly\.toml$|(^|\/)wrangler\.(toml|jsonc?)$|(^|\/)serverless\.ya?ml$|(^|\/)render\.ya?ml$|(^|\/)package\.json$|\.tf$|^\.github\/workflows\/[^/]+\.ya?ml$/;
-const SHALLOW = (p: string) => p.split("/").length <= 3;
 
-function isSupportedConfigPath(path: string): boolean {
-  if (!CONFIG_NAME.test(path)) return false;
-  // Mirrors detector: render/tf/workflows are not shallow-limited; others are.
-  if (/(^|\/)render\.ya?ml$/.test(path)) return true;
-  if (path.endsWith(".tf")) return true;
-  if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) return true;
-  return SHALLOW(path);
+function isConfigCandidate(path: string): boolean {
+  return CONFIG_NAME.test(path);
 }
 
-function evidencePath(evidence: string): string | null {
+function evidencePath(evidence: string, admitted: ReadonlySet<string>): string | null {
   if (evidence === "added by you") return null;
-  const idx = evidence.indexOf(" → ");
-  return idx >= 0 ? evidence.slice(0, idx) : evidence;
+  if (admitted.has(evidence)) return evidence;
+  const sep = " → ";
+  let best: string | null = null;
+  let pos = evidence.indexOf(sep);
+  while (pos !== -1) {
+    const candidate = evidence.slice(0, pos);
+    if (admitted.has(candidate) && (best === null || candidate.length > best.length))
+      best = candidate;
+    pos = evidence.indexOf(sep, pos + sep.length);
+  }
+  return best;
 }
 
-function collectEvidenceFiles(map: InfraMap): string[] {
+function collectEvidenceFiles(map: InfraMap, admitted: ReadonlySet<string>): string[] {
   const out = new Set<string>();
   for (const s of map.services) {
-    const p = evidencePath(s.evidence);
+    const p = evidencePath(s.evidence, admitted);
     if (p) out.add(p);
+    else if (s.evidence !== "added by you") {
+      throw new Error("Infra evidence references a non-admitted file");
+    }
   }
   return [...out].sort();
 }
@@ -67,15 +74,10 @@ export function buildInfraFromArtifact(
   const read = (path: string): string | null => v.files.get(path) ?? null;
   const map = detectInfra({ list, read });
 
-  const evidenceFiles = collectEvidenceFiles(map);
   const admitted = new Set(v.files.keys());
-  for (const p of evidenceFiles) {
-    if (!admitted.has(p)) throw new Error("Infra evidence references a non-admitted file");
-  }
-  // Also ensure service sourceDir/ids don't imply source fs; detector only derives from admitted paths.
-  // Evidence is the provenance claim we expose.
+  const evidenceFiles = collectEvidenceFiles(map, admitted);
 
-  const admittedConfigFiles = list.filter(isSupportedConfigPath);
+  const admittedConfigFiles = list.filter(isConfigCandidate);
   const evidenceSet = new Set(evidenceFiles);
   const admittedConfigWithoutEvidence = admittedConfigFiles.filter((p) => !evidenceSet.has(p));
 
@@ -84,7 +86,7 @@ export function buildInfraFromArtifact(
     "Static config facts only: no Docker runtime inspection, no Git/network/source filesystem reads, no command execution, no live metrics or provider API calls.",
   );
   notes.push(
-    "Detector reads known shallow config names (most <=3 path segments; render.tf/workflows follow their own detector rules). Unknown or deeper config is not analyzed.",
+    "Detector reads known config names; most are shallow-scanned (<=3 path segments) while render/Terraform/workflows follow their own detector rules. Unknown or deeper config is not analyzed.",
   );
   if (v.coverage.omissions > 0) {
     notes.push("Manifest reports omitted paths; omitted config cannot be analyzed.");
@@ -96,7 +98,7 @@ export function buildInfraFromArtifact(
   }
   if (admittedConfigWithoutEvidence.length > 0) {
     notes.push(
-      "Some admitted detector-supported config files produced no evidence (unrecognized content, unsupported shape, or no detectable facts); presence does not mean fully understood.",
+      "Some admitted config-name candidates produced no evidence (unrecognized content, unsupported shape, shallow-scan skip, or no detectable facts); presence does not mean fully understood.",
     );
   }
   if (map.services.length === 0) {

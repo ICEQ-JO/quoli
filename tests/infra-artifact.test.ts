@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -180,21 +181,51 @@ test("missing admitted config does not create filename-only service and no git/d
 
   const oldPath = process.env.PATH;
   process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  let fsCalls = 0;
+  const names = [
+    "readFileSync",
+    "statSync",
+    "lstatSync",
+    "readdirSync",
+    "readdir",
+    "readFile",
+    "stat",
+    "lstat",
+    "existsSync",
+    "accessSync",
+    "realpathSync",
+    "openSync",
+    "createReadStream",
+  ] as const;
+  const originals = new Map<string, unknown>();
+  for (const name of names) {
+    originals.set(name, (fs as any)[name]);
+    (fs as any)[name] = (..._args: any[]) => {
+      fsCalls++;
+      throw new Error(`unexpected fs ${name}`);
+    };
+  }
+  syncBuiltinESMExports();
+  let out: ReturnType<typeof buildInfraFromArtifact> | undefined;
   try {
     const m = manifest([{ path: "docker-compose.yml" }, { path: "Dockerfile" }]);
     // No file envelopes admitted.
-    const out = buildInfraFromArtifact(envelope(m), []);
-    assert.deepEqual(out.services, []);
-    assert.deepEqual(out.links, []);
-    assert.deepEqual(out.coverage.missingEligibleFiles, ["Dockerfile", "docker-compose.yml"]);
-    assert.deepEqual(out.coverage.admittedFiles, 0);
-    assert.ok(out.coverage.notes.some((n) => n.includes("not admitted")));
-    assert.ok(out.coverage.notes.some((n) => n.includes("No infrastructure facts")));
-    assert.equal(existsSync(log), false);
+    out = buildInfraFromArtifact(envelope(m), []);
   } finally {
+    for (const name of names) (fs as any)[name] = originals.get(name);
+    syncBuiltinESMExports();
     process.env.PATH = oldPath;
-    rmSync(root, { recursive: true, force: true });
   }
+  assert.ok(out);
+  assert.deepEqual(out.services, []);
+  assert.deepEqual(out.links, []);
+  assert.deepEqual(out.coverage.missingEligibleFiles, ["Dockerfile", "docker-compose.yml"]);
+  assert.deepEqual(out.coverage.admittedFiles, 0);
+  assert.ok(out.coverage.notes.some((n) => n.includes("not admitted")));
+  assert.ok(out.coverage.notes.some((n) => n.includes("No infrastructure facts")));
+  assert.equal(fs.existsSync(log), false);
+  assert.equal(fsCalls, 0);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("malformed/hostile config fails safely or yields no false facts; output stays bounded", () => {
@@ -410,6 +441,121 @@ test("same-named compose services from different admitted config files do not me
     "a/docker-compose.yml",
     "b/docker-compose.yml",
   ]);
-  assert.ok(out.services.some((s) => s.id === "compose:web"));
-  assert.ok(out.services.some((s) => s.id !== "compose:web" && s.name === "web"));
+  assert.deepEqual(out.services.map((s) => s.id).sort(), [
+    "compose:a/docker-compose.yml::web",
+    "compose:b/docker-compose.yml::web",
+  ]);
+});
+
+test("same-dir compose variants do not merge and ambiguous depends_on stays local", () => {
+  const m = manifest([
+    { path: "a/compose.yml" },
+    { path: "a/compose.dev.yml" },
+    { path: "a/compose.prod.yml" },
+    { path: "b/compose.yml" },
+  ]);
+  const files = [
+    file("a/compose.yml", "services:\n  db:\n    image: postgres:16\n"),
+    file("a/compose.dev.yml", "services:\n  db:\n    image: postgres:16\n"),
+    file("a/compose.prod.yml", "services:\n  db:\n    image: postgres:16\n"),
+    file("b/compose.yml", "services:\n  web:\n    image: node:20\n    depends_on: [db]\n"),
+  ];
+  const out = buildInfraFromArtifact(envelope(m), files);
+  const dbs = out.services.filter((s) => s.name === "db");
+  assert.equal(dbs.length, 3);
+  assert.deepEqual(dbs.map((s) => s.evidence).sort(), [
+    "a/compose.dev.yml",
+    "a/compose.prod.yml",
+    "a/compose.yml",
+  ]);
+  // No cross-config depends_on invented when local target is absent.
+  assert.deepEqual(out.links, []);
+});
+
+test("duplicate compose names disambiguate by full config path and local deps stay in-file (reorder invariant)", () => {
+  const mk = (paths: string[]) => manifest(paths.map((path) => ({ path })));
+  const defs = {
+    "a/compose.yml":
+      "services:\n  web:\n    image: node:20\n    depends_on: [db]\n  db:\n    image: postgres:16\n",
+    "b/compose.yml":
+      "services:\n  web:\n    image: python:3\n    depends_on: [db]\n  db:\n    image: mysql:8\n",
+  } as Record<string, string>;
+  const run = (paths: string[]) =>
+    buildInfraFromArtifact(
+      envelope(mk(paths)),
+      paths.map((p) => file(p, defs[p])),
+    );
+  const a = run(["a/compose.yml", "b/compose.yml"]);
+  const b = run(["b/compose.yml", "a/compose.yml"]);
+  const norm = (o: ReturnType<typeof buildInfraFromArtifact>) => ({
+    services: o.services
+      .map((s) => ({ id: s.id, name: s.name, evidence: s.evidence, kind: s.kind }))
+      .sort((x, y) => x.id.localeCompare(y.id)),
+    links: o.links
+      .map((l) => ({ ...l }))
+      .sort((x, y) => (x.from + x.to).localeCompare(y.from + y.to)),
+  });
+  assert.deepEqual(norm(a), norm(b));
+  const ids = new Set(a.services.map((s) => s.id));
+  assert.ok(ids.has("compose:a/compose.yml::web"));
+  assert.ok(ids.has("compose:a/compose.yml::db"));
+  assert.ok(ids.has("compose:b/compose.yml::web"));
+  assert.ok(ids.has("compose:b/compose.yml::db"));
+  assert.ok(
+    a.links.some(
+      (l) => l.from === "compose:a/compose.yml::web" && l.to === "compose:a/compose.yml::db",
+    ),
+  );
+  assert.ok(
+    a.links.some(
+      (l) => l.from === "compose:b/compose.yml::web" && l.to === "compose:b/compose.yml::db",
+    ),
+  );
+  assert.ok(
+    !a.links.some(
+      (l) => l.from === "compose:a/compose.yml::web" && l.to === "compose:b/compose.yml::db",
+    ),
+  );
+});
+
+test("malformed nested build/rootDir values do not crash and keep valid facts", () => {
+  const compose = detectInfra({
+    list: ["docker-compose.yml"],
+    read: () =>
+      'services:\n  api:\n    build: {context: 42}\n    ports: ["3000:3000"]\n  ok:\n    image: redis:7\n',
+  });
+  assert.deepEqual(compose.services.map((s) => s.id).sort(), ["compose:api", "compose:ok"]);
+  assert.equal(compose.services.find((s) => s.id === "compose:api")?.sourceDir, null);
+  assert.deepEqual(compose.services.find((s) => s.id === "compose:api")?.ports, ["3000:3000"]);
+
+  const render = detectInfra({
+    list: ["render.yaml"],
+    read: () =>
+      "services:\n  - name: api\n    type: web\n    rootDir: 42\n  - name: worker\n    type: worker\n    rootDir: apps/worker\n",
+  });
+  assert.equal(render.services.find((s) => s.name === "api")?.sourceDir, null);
+  assert.equal(render.services.find((s) => s.name === "worker")?.sourceDir, "apps/worker");
+
+  // Same shapes through artifact boundary.
+  const m = manifest([{ path: "docker-compose.yml" }, { path: "render.yaml" }]);
+  const out = buildInfraFromArtifact(envelope(m), [
+    file(
+      "docker-compose.yml",
+      "services:\n  api:\n    build: {context: 42}\n  ok:\n    image: redis:7\n",
+    ),
+    file("render.yaml", "services:\n  - name: api\n    type: web\n    rootDir: 42\n"),
+  ]);
+  assert.ok(out.services.some((s) => s.id === "compose:ok"));
+  assert.ok(out.services.some((s) => s.id === "render:api" && s.sourceDir === null));
+});
+
+test("evidence path resolution handles admitted filenames containing the dependency delimiter", () => {
+  const path = "config → prod/package.json";
+  const m = manifest([{ path }]);
+  const out = buildInfraFromArtifact(envelope(m), [
+    file(path, JSON.stringify({ name: "x", dependencies: { pg: "^8" } })),
+  ]);
+  assert.equal(out.services.length, 1);
+  assert.equal(out.services[0]?.evidence, `${path} → pg`);
+  assert.deepEqual(out.coverage.evidenceFiles, [path]);
 });
