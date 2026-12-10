@@ -32,7 +32,7 @@ This is a single small in-memory measurement, not a production/SLO guarantee.
 
 ## Not included
 
-Capture/upload automation, Supabase migration/RPC/auth, hosted endpoint, UI, saved layouts, live provider or machine-wide Docker capture, Git snapshots, complete #143, managed deployment.
+Capture/upload automation, new Supabase migrations/RPCs, UI, saved layouts, live provider or machine-wide Docker capture, Git snapshots and complete #143. The hosted read endpoint is described below.
 
 ## Hosted endpoint (Phase 2/5, #217)
 
@@ -41,3 +41,14 @@ Capture/upload automation, Supabase migration/RPC/auth, hosted endpoint, UI, sav
 It passes admitted file envelopes to `buildInfraFromArtifact(...)` and returns the infra map + scoped source/coverage/provenance. Missing stored file bodies after manifest ownership remain explicit partial coverage; auth/identity/malformed/project-not-found/mismatch cases fail closed. No service role, no source upload, no local filesystem/Git/Docker/source fallback, no live deployment/ownership/health/traffic/cost claims.
 
 Validation (synthetic fixtures only): handler tests cover nonempty compose infra/provenance, missing bytes, wrong/foreign/malformed scoped RPCs, anon/auth/origin/method denial, oversized/chunked bodies, UTF-8 acceptance/rejection, caller cancellation and shared deadline. A function-shaped bundle smoke (`scripts/check-hosted-project-infra.mjs`) proves an admitted config yields services and failure responses leak no caller token or config/source text. Existing graph handler tests and infra/artifact suites remain green.
+
+Primary acceptance also passed on an isolated Vercel deployment with managed
+Supabase Auth and real manifest/file RPCs. Synthetic Compose/Dockerfile inputs
+produced scoped services and their dependency link; a deliberately unadmitted
+inventory file remained missing coverage. Owner reads, partial selection,
+unauthenticated/invalid/foreign-owner denial, origin/path/method/body limits,
+no-store responses and retained owner history after source revocation passed.
+The shared reader's managed graph regression still returned the synthetic
+function, Hono route and SQL table. No private code or sessions were used.
+This is endpoint preview evidence, not dashboard UI or production/load/restore
+proof; the usual owner-preview alias was not moved for this backend increment.
