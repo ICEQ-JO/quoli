@@ -144,30 +144,36 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
   const s = data.service;
   return (
     <article
-      className={`infra-node ${s.basis}${data.selected ? " selected" : ""}`}
+      className={`service-node kind-${s.kind}${data.selected ? " selected" : ""}`}
       aria-label={`${s.name} service`}
     >
       <Handle type="target" position={Position.Left} />
-      <div className="infra-node-head">
-        <span className="infra-node-name">
-          <KindIcon kind={s.kind} />
-          <span>{s.name}</span>
+      <div className="svc-head">
+        <KindIcon kind={s.kind} />
+        <span className="svc-name" title={s.name}>
+          {s.name}
         </span>
-        <span className={`infra-basis ${s.basis}`}>{s.basis}</span>
+        <span className="svc-platform">{s.platform}</span>
       </div>
-      <div className="infra-node-meta">
-        <span className="infra-node-kind">{s.kind}</span>
-        <span className="infra-node-platform">{s.platform}</span>
+      <div className="svc-sub">
+        <span>{s.kind}</span>
+        {s.sourceDir && <span title={s.sourceDir}>{s.sourceDir}</span>}
+        {s.ports.length > 0 && <span>{s.ports.join(" · ")}</span>}
       </div>
-      {s.ports.length > 0 && <div className="infra-node-ports">{s.ports.join(" · ")}</div>}
-      <p className="infra-node-evidence" title={s.evidence}>
-        <span className="infra-node-evidence-label">Evidence</span>
+      <div className="svc-metrics">
+        <span>
+          <span className="state">state</span> unknown
+        </span>
+        <span>metrics unavailable</span>
+      </div>
+      <div className="svc-basis" title={s.evidence}>
+        {s.basis === "inferred" ? "Inferred from config" : "Static config"} ·{" "}
         <code>{s.evidence}</code>
-      </p>
-      <p className="infra-node-muted">Metrics unknown. No live runtime or deployment proof.</p>
+      </div>
       <button
         type="button"
-        className="infra-node-link"
+        className="btn sm"
+        style={{ marginTop: 8 }}
         onClick={(e) => {
           e.stopPropagation();
           data.onOpen();
@@ -181,7 +187,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
 }
 function TierNode({ data }: NodeProps<Node<{ label: string }>>) {
   return (
-    <div className="infra-tier" aria-hidden="true">
+    <div className="tier-node" aria-hidden="true">
       {data.label}
     </div>
   );
@@ -189,11 +195,11 @@ function TierNode({ data }: NodeProps<Node<{ label: string }>>) {
 const nodeTypes = { service: ServiceNode, tier: TierNode };
 
 function serviceHeight(s: Service): number {
-  let h = 170;
-  if (s.ports.length > 0) h += 22;
+  let h = 190;
+  if (s.ports.length > 0) h += 18;
   if (s.sourceDir) h += 18;
-  h += Math.min(4, Math.ceil(s.evidence.length / 28)) * 16;
-  h += Math.min(2, Math.ceil(s.name.length / 18)) * 16;
+  h += Math.min(4, Math.ceil(s.evidence.length / 24)) * 16;
+  h += Math.min(2, Math.ceil(s.name.length / 16)) * 16;
   return h;
 }
 
@@ -204,8 +210,8 @@ function makeBoard(
 ): { nodes: Node[]; edges: Edge[] } {
   const services = infra.services;
   const nodes: Node[] = [];
-  const W = 280;
-  const GAP = 100;
+  const W = 260;
+  const GAP = 90;
   let first = true;
   const used = [...new Set(services.map((s) => TIER[s.kind]))].sort((a, b) => a - b);
   const columns = [

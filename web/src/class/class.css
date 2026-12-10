@@ -1213,6 +1213,18 @@ body {
   border-color: var(--text);
   background: var(--bg-raised);
 }
+
+/* Hosted infra map reuses service-node styles; provide icon stroke outside .infra-lens. */
+.class-graph .svc-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.class-graph .tier-node {
+  padding: 2px 0;
+}
 @media (max-width: 900px) {
   .class-code-layout {
     grid-template-columns: 1fr;
