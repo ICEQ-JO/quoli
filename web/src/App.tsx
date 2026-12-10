@@ -11,6 +11,7 @@ import {
   useFirstRunSkipped,
 } from "./components/FirstRun.tsx";
 import { NavSidebar } from "./components/NavSidebar.tsx";
+import { WorkspaceShell } from "./components/WorkspaceShell.tsx";
 import { type PaletteItem, PaletteView, pageItems } from "./components/Palette.tsx";
 import { BoardPage } from "./pages/Board.tsx";
 import { DashboardPage } from "./pages/Dashboard.tsx";
@@ -75,23 +76,12 @@ export function App() {
   if (firstRun) return <FirstRun mode="setup" onSkip={() => setFirstRunSkipped(true)} />;
 
   return (
-    <div className="shell">
-      {/* biome-ignore lint/a11y/useValidAnchor: a real in-page link that also moves focus */}
-      <a
-        href="#main"
-        className="skip-link"
-        onClick={(e) => {
-          e.preventDefault();
-          document.getElementById("main")?.focus();
-        }}
-      >
-        Skip to content
-      </a>
-      <NavSidebar pathname={pathname} projects={projects} overview={overview} />
-      <Main
-        className="shell-main"
-        id={route.name === "board" ? undefined : "main"}
-        tabIndex={route.name === "board" ? undefined : -1}
+    <>
+      <WorkspaceShell
+        nav={<NavSidebar pathname={pathname} projects={projects} overview={overview} />}
+        mainId={route.name === "board" ? undefined : "main"}
+        mainTabIndex={route.name === "board" ? undefined : -1}
+        mainClassName="shell-main"
       >
         {route.name === "home" && <DashboardPage />}
         {route.name === "usage" && <UsagePage />}
@@ -107,12 +97,12 @@ export function App() {
           />
         )}
         {route.name === "notfound" && <NotFound />}
-      </Main>
+      </WorkspaceShell>
       <Toasts {...alerts} />
       <ShortcutsHost />
       {route.name !== "board" && <GlobalPalette />}
       {dissolve && <PixelDissolve onDone={() => setDissolve(false)} />}
-    </div>
+    </>
   );
 }
 

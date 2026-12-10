@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "../../../shared/model.ts";
 import { NavSidebar } from "../components/NavSidebar.tsx";
+import { WorkspaceShell } from "../components/WorkspaceShell.tsx";
 import { HostedCode } from "./HostedCode.tsx";
 import { HostedInfra } from "./HostedInfra.tsx";
 import { HostedSessions } from "./HostedSessions.tsx";
@@ -9,15 +10,16 @@ import { codeRefForFile, withCodeRef } from "./hosted-code.ts";
 import {
   formatError,
   type ProjectRow,
-  type ProjectSource,
   parseProjectRows,
+  parseProjectStatus,
+  type ProjectStatus,
   readProjectId,
   withProjectId,
 } from "./projects.ts";
 
 type Props = { client: SupabaseClient; userId: string; onSignOut: () => void };
 
-type HostedLens = "overview" | "changes" | "activity" | "code" | "infra" | "git";
+type HostedLens = "overview" | "changes" | "activity" | "code" | "infra" | "git" | "settings";
 
 const LENSES: { id: HostedLens; label: string; hint: string }[] = [
   { id: "overview", label: "Overview", hint: "Session overview" },
@@ -25,12 +27,19 @@ const LENSES: { id: HostedLens; label: string; hint: string }[] = [
   { id: "activity", label: "Activity", hint: "Recorded activity" },
   { id: "code", label: "Code", hint: "Code graph and source" },
   { id: "infra", label: "Infrastructure", hint: "Declared services" },
+  { id: "settings", label: "Project settings", hint: "Project and sources" },
   { id: "git", label: "Git", hint: "Not available in hosted view" },
 ];
 
 function readLens(search: string): HostedLens {
-  const v = new URLSearchParams(search).get("lens");
-  if (v === "changes" || v === "activity" || v === "code" || v === "infra" || v === "git") return v;
+  const sp = new URLSearchParams(search);
+  const v = sp.get("lens");
+  if (v === "changes" || v === "activity" || v === "code" || v === "infra" || v === "git" || v === "settings") return v as HostedLens;
+  // Backward compat with old ?view=
+  const view = sp.get("view");
+  if (view === "code") return "code";
+  if (view === "infra") return "infra";
+  if (view === "settings") return "settings";
   return "overview";
 }
 
@@ -81,10 +90,22 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
   }, []);
 
   const selectProject = (id: string | null) => {
+    selEpoch.current += 1;
     setSelectedId(id);
+    setStatus(null);
+    setStatusError(null);
+    setStatusLoading(false);
+    setLensState("overview");
     const next = withProjectId(new URL(location.href), id);
     next.searchParams.delete("lens");
     next.searchParams.delete("view");
+    next.searchParams.delete("source");
+    next.searchParams.delete("agent");
+    next.searchParams.delete("session");
+    next.searchParams.delete("tab");
+    next.searchParams.delete("code_source");
+    next.searchParams.delete("code_revision");
+    next.searchParams.delete("code_path");
     history.pushState(null, "", next.pathname + next.search + next.hash);
   };
   const setLens = (l: HostedLens) => {
@@ -98,6 +119,7 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
       next.searchParams.delete("tab");
     }
     history.pushState(null, "", next.pathname + next.search + next.hash);
+    window.dispatchEvent(new PopStateEvent("popstate"));
   };
 
   const navProjects: Project[] | null = useMemo(() => {
@@ -118,39 +140,59 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
 
   const selected = projects?.find((p) => p.project_id === selectedId) ?? null;
 
-  // Sources for code/infra
-  const [sources, setSources] = useState<ProjectSource[] | null>(null);
-  const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const [sourcesLoading, setSourcesLoading] = useState(false);
-  const loadSources = useCallback(async () => {
+  // Project status (sources) with epoch/guarding, reusing the proven controller pattern
+  const [status, setStatus] = useState<ProjectStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const statusReq = useRef(0);
+  const selEpoch = useRef(0);
+
+  const loadStatus = useCallback(
+    async (projectId: string) => {
+      const id = ++statusReq.current;
+      const epoch = selEpoch.current;
+      setStatusLoading(true);
+      setStatusError(null);
+      try {
+        const { data, error } = await client.rpc("project_status", { p_project_id: projectId });
+        if (!mounted.current || id !== statusReq.current || epoch !== selEpoch.current) return;
+        if (error) {
+          setStatusError(formatError(error));
+          setStatus(null);
+          setStatusLoading(false);
+          return;
+        }
+        const parsed = parseProjectStatus(data);
+        if (!mounted.current || id !== statusReq.current || epoch !== selEpoch.current) return;
+        if (!parsed || parsed.project_id !== projectId) {
+          setStatusError("The project service returned an unexpected response.");
+          setStatus(null);
+          setStatusLoading(false);
+          return;
+        }
+        setStatus(parsed);
+        setStatusError(null);
+        setStatusLoading(false);
+      } catch {
+        if (!mounted.current || id !== statusReq.current || epoch !== selEpoch.current) return;
+        setStatusError(formatError(null));
+        setStatus(null);
+        setStatusLoading(false);
+      }
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    selEpoch.current += 1;
     if (!selectedId) {
-      setSources(null);
+      setStatus(null);
+      setStatusError(null);
+      setStatusLoading(false);
       return;
     }
-    setSourcesLoading(true);
-    setSourcesError(null);
-    try {
-      const { data, error } = await client.rpc("project_list_sources", {
-        p_project_id: selectedId,
-      });
-      if (!mounted.current) return;
-      if (error) {
-        setSourcesError(formatError(error));
-        setSources(null);
-      } else {
-        setSources(Array.isArray(data) ? (data as ProjectSource[]) : []);
-      }
-    } catch {
-      if (!mounted.current) return;
-      setSourcesError(formatError(null));
-      setSources(null);
-    } finally {
-      if (mounted.current) setSourcesLoading(false);
-    }
-  }, [client, selectedId]);
-  useEffect(() => {
-    void loadSources();
-  }, [loadSources]);
+    void loadStatus(selectedId);
+  }, [selectedId, loadStatus]);
 
   const accountSlot = (
     <div style={{ padding: "8px 12px", borderTop: "1px solid var(--line)" }}>
@@ -161,64 +203,55 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
   );
 
   return (
-    <div className="shell">
-      {/* biome-ignore lint/a11y/useValidAnchor: a real in-page link that also moves focus */}
-      <a
-        href="#main"
-        className="skip-link"
-        onClick={(e) => {
-          e.preventDefault();
-          document.getElementById("main")?.focus();
-        }}
-      >
-        Skip to content
-      </a>
-      <NavSidebar
-        pathname={location.pathname + location.search}
-        projects={navProjects}
-        overview={null}
-        mode="hosted"
-        showLocalNav={false}
-        showRepositories={true}
-        homeHref="/app/"
-        projectsHref="/app/"
-        onSearch={() => {
-          /* hosted search not implemented in this increment */
-        }}
-        onShortcuts={() => window.dispatchEvent(new Event("quoli:shortcuts"))}
-        linkTo={(to, className, children, opts) => {
-          let href = "/app/";
-          if (to.startsWith("?")) href = `/app/${to}`;
-          else if (to === "/") href = "/app/";
-          else href = to;
-          return (
-            <a
-              href={href}
-              className={className}
-              title={opts?.title}
-              aria-label={opts?.["aria-label"]}
-              aria-current={opts?.["aria-current"]}
-              onClick={(e) => {
-                e.preventDefault();
-                if (to.startsWith("?project=")) {
-                  const sp = new URLSearchParams(to.slice(1));
-                  selectProject(sp.get("project"));
-                } else if (to === "?" || to === "/app/" || to === "/") {
-                  selectProject(null);
-                } else {
-                  // For other links in hosted, just navigate by setting search params minimally
-                  window.history.pushState(null, "", href);
-                  window.dispatchEvent(new PopStateEvent("popstate"));
-                }
-              }}
-            >
-              {children}
-            </a>
-          );
-        }}
-        accountSlot={accountSlot}
-      />
-      <main className="shell-main" id="main" tabIndex={-1}>
+    <WorkspaceShell
+      nav={
+        <NavSidebar
+          pathname={location.pathname + location.search}
+          projects={navProjects}
+          overview={null}
+          mode="hosted"
+          showLocalNav={false}
+          showRepositories={true}
+          homeHref="/app/"
+          projectsHref="/app/"
+          onSearch={() => {
+            /* hosted search not implemented in this increment */
+          }}
+          onShortcuts={() => window.dispatchEvent(new Event("quoli:shortcuts"))}
+          linkTo={(to, className, children, opts) => {
+            let href = "/app/";
+            if (to.startsWith("?")) href = `/app/${to}`;
+            else if (to === "/") href = "/app/";
+            else href = to;
+            return (
+              <a
+                href={href}
+                className={className}
+                title={opts?.title}
+                aria-label={opts?.["aria-label"]}
+                aria-current={opts?.["aria-current"]}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (to.startsWith("?project=")) {
+                    const sp = new URLSearchParams(to.slice(1));
+                    selectProject(sp.get("project"));
+                  } else if (to === "?" || to === "/app/" || to === "/") {
+                    selectProject(null);
+                  } else {
+                    window.history.pushState(null, "", href);
+                    window.dispatchEvent(new PopStateEvent("popstate"));
+                  }
+                }}
+              >
+                {children}
+              </a>
+            );
+          }}
+          accountSlot={accountSlot}
+        />
+      }
+      mainClassName="shell-main"
+    >
         {!selectedId && (
           <div className="page">
             <div className="page-head">
@@ -227,7 +260,7 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
             {listError && <p className="form-error">{listError}</p>}
             {projects === null && <p className="faint">Loading projects…</p>}
             {projects && projects.length === 0 && (
-              <p className="faint">No projects yet. Connect one from the local Quoli app.</p>
+              <p className="faint">No projects yet. Create and connect projects using the Project settings flow (see settings) or your existing hosted project setup.</p>
             )}
             {projects && projects.length > 0 && (
               <ul className="list">
@@ -289,6 +322,26 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
                   <p className="faint">Git history is not available in hosted view.</p>
                 </div>
               )}
+              {lens === "settings" && (
+                <div className="page">
+                  <h2>Project settings</h2>
+                  <p className="faint">Project: {selected.name}</p>
+                  {statusLoading && <p className="faint">Loading status…</p>}
+                  {statusError && <p className="form-error">{statusError}</p>}
+                  {status && (
+                    <>
+                      <h3>Sources</h3>
+                      {status.sources.length === 0 && <p className="faint">No sources connected.</p>}
+                      <ul>
+                        {status.sources.map((s) => (
+                          <li key={s.source_id}>{s.source_id.slice(0, 8)}… — {s.state}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  <p className="faint">Full project onboarding/setup controls remain available in the existing hosted project management flow; this settings view is a minimal in-shell summary for this increment.</p>
+                </div>
+              )}
               {(lens === "overview" || lens === "changes" || lens === "activity") && (
                 <HostedSessions client={client} projectId={selected.project_id} />
               )}
@@ -298,10 +351,10 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
                   projectId={selected.project_id}
                   userId={userId}
                   active={lens === "code"}
-                  sources={sources}
-                  sourcesError={sourcesError}
-                  sourcesLoading={sourcesLoading}
-                  onRefreshSources={loadSources}
+                  sources={status?.sources ?? null}
+                  sourcesError={statusError}
+                  sourcesLoading={statusLoading}
+                  onRefreshSources={() => selectedId && loadStatus(selectedId)}
                 />
               )}
               {lens === "infra" && (
@@ -310,10 +363,10 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
                   projectId={selected.project_id}
                   userId={userId}
                   active={lens === "infra"}
-                  sources={sources}
-                  sourcesError={sourcesError}
-                  sourcesLoading={sourcesLoading}
-                  onRefreshSources={loadSources}
+                  sources={status?.sources ?? null}
+                  sourcesError={statusError}
+                  sourcesLoading={statusLoading}
+                  onRefreshSources={() => selectedId && loadStatus(selectedId)}
                   onOpenConfig={(sourceId, revisionId, path) => {
                     const url = withCodeRef(
                       new URL(location.href),
@@ -333,7 +386,6 @@ export function HostedWorkspace({ client, userId, onSignOut }: Props) {
             <p className="form-error">Project not found.</p>
           </div>
         )}
-      </main>
-    </div>
+    </WorkspaceShell>
   );
 }

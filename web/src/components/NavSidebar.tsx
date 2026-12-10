@@ -100,10 +100,12 @@ export function NavSidebar(props: NavSidebarProps) {
       <>
         <span className={`nav-dot ${n ? "live" : p.hookStatus}`} aria-hidden />
         <span className="nav-label">{p.name}</span>
-        <span className="nav-count">
-          {n ? `${n} live` : p.sessions}
-          {!n && <span className="sr-only"> sessions</span>}
-        </span>
+        {!isHosted && (
+          <span className="nav-count">
+            {n ? `${n} live` : p.sessions}
+            {!n && <span className="sr-only"> sessions</span>}
+          </span>
+        )}
       </>,
       title,
       undefined,
