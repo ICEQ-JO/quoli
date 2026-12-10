@@ -163,7 +163,7 @@ export function detectInfra({ list, read }: Files): InfraMap {
     const doc = safeYaml(read(file));
     const raw = doc?.services;
     const defs = isRecord(raw) ? (raw as Record<string, unknown>) : {};
-    const valid: Record<string, unknown> = {};
+    const valid: Record<string, unknown> = Object.create(null);
     for (const [name, def] of Object.entries(defs)) {
       if (!isRecord(def)) continue;
       valid[name] = def;

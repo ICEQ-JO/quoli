@@ -207,25 +207,38 @@ test("missing admitted config does not create filename-only service and no git/d
   }
   syncBuiltinESMExports();
   let out: ReturnType<typeof buildInfraFromArtifact> | undefined;
+  let missingOnly: ReturnType<typeof buildInfraFromArtifact> | undefined;
   try {
     const m = manifest([{ path: "docker-compose.yml" }, { path: "Dockerfile" }]);
-    // No file envelopes admitted.
-    out = buildInfraFromArtifact(envelope(m), []);
+    // One admitted compose service proves the adapter path; missing Dockerfile proves no filename-only fallback.
+    out = buildInfraFromArtifact(envelope(m), [
+      file("docker-compose.yml", "services:\n  api:\n    image: node:20\n"),
+    ]);
+    // Missing-only case still yields no invented services.
+    missingOnly = buildInfraFromArtifact(envelope(manifest([{ path: "Dockerfile" }])), []);
   } finally {
     for (const name of names) (fs as any)[name] = originals.get(name);
     syncBuiltinESMExports();
     process.env.PATH = oldPath;
   }
-  assert.ok(out);
-  assert.deepEqual(out.services, []);
-  assert.deepEqual(out.links, []);
-  assert.deepEqual(out.coverage.missingEligibleFiles, ["Dockerfile", "docker-compose.yml"]);
-  assert.deepEqual(out.coverage.admittedFiles, 0);
-  assert.ok(out.coverage.notes.some((n) => n.includes("not admitted")));
-  assert.ok(out.coverage.notes.some((n) => n.includes("No infrastructure facts")));
-  assert.equal(fs.existsSync(log), false);
-  assert.equal(fsCalls, 0);
-  rmSync(root, { recursive: true, force: true });
+  try {
+    assert.ok(out);
+    assert.deepEqual(
+      out.services.map((s) => s.id),
+      ["compose:api"],
+    );
+    assert.deepEqual(out.links, []);
+    assert.deepEqual(out.coverage.missingEligibleFiles, ["Dockerfile"]);
+    assert.deepEqual(out.coverage.admittedFiles, 1);
+    assert.equal(out.services[0]?.evidence, "docker-compose.yml");
+    assert.ok(missingOnly);
+    assert.deepEqual(missingOnly.services, []);
+    assert.deepEqual(missingOnly.coverage.missingEligibleFiles, ["Dockerfile"]);
+    assert.equal(fs.existsSync(log), false);
+    assert.equal(fsCalls, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("malformed/hostile config fails safely or yields no false facts; output stays bounded", () => {
@@ -418,6 +431,16 @@ test("detector safety: null/hostile compose defs do not throw (concrete reproduc
     out.services.map((s) => s.id),
     ["compose:ok"],
   );
+});
+
+test("compose service named __proto__ is kept (no prototype-keyed map)", () => {
+  const out = detectInfra({
+    list: ["compose.yml"],
+    read: () => "services:\n  __proto__:\n    image: postgres:16\n",
+  });
+  assert.equal(out.services.length, 1);
+  assert.equal(out.services[0]?.id, "compose:__proto__");
+  assert.equal(out.services[0]?.name, "__proto__");
 });
 
 test("evidence references only admitted files (package dep evidence keeps file path)", () => {
