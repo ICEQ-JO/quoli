@@ -1953,6 +1953,65 @@ async function runDesktop(browser, base, axeSource) {
       .first()
       .waitFor({ timeout: 10_000 });
     await page.screenshot({ path: join(out, "desktop-overview.png"), fullPage: true });
+
+    // Dark-theme overview cards must keep readable contrast (synthetic; no real owner data).
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute("data-theme");
+      document.documentElement.style.colorScheme = "dark";
+    });
+    await page.waitForTimeout(100);
+    const darkOverview = await page.evaluate(() => {
+      const parse = (v) => {
+        const m = String(v).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (!m) return null;
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+      };
+      const lum = ([r, g, b]) => {
+        const c = [r, g, b].map((n) => {
+          const s = n / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+      };
+      const contrast = (a, b) => {
+        const l1 = lum(a);
+        const l2 = lum(b);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const cards = Array.from(document.querySelectorAll(".class-overview-card"));
+      return cards.slice(0, 4).map((card) => {
+        const bg = parse(getComputedStyle(card).backgroundColor);
+        const fg = parse(getComputedStyle(card).color);
+        const title = card.querySelector("h5");
+        const titleFg = title ? parse(getComputedStyle(title).color) : fg;
+        return {
+          bg,
+          fg,
+          titleFg,
+          bgLum: bg ? lum(bg) : null,
+          fgLum: fg ? lum(fg) : null,
+          contrast: bg && fg ? contrast(bg, fg) : null,
+          titleContrast: bg && titleFg ? contrast(bg, titleFg) : null,
+        };
+      });
+    });
+    if (darkOverview.length < 1) throw new Error("desktop:overview-dark missing cards");
+    for (const c of darkOverview) {
+      if (!c.bg || !c.fg)
+        throw new Error(`desktop:overview-dark missing colors ${JSON.stringify(c)}`);
+      if (c.bgLum > 0.8)
+        throw new Error(`desktop:overview-dark card background too light ${JSON.stringify(c)}`);
+      if ((c.contrast ?? 0) < 4.5)
+        throw new Error(`desktop:overview-dark contrast too low ${JSON.stringify(c)}`);
+    }
+    await page.screenshot({ path: join(out, "desktop-overview-dark.png"), fullPage: true });
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.theme;
+      document.documentElement.style.colorScheme = "";
+    });
+    await page.waitForTimeout(100);
+    record("desktop:overview-dark-contrast");
+
     record("desktop:workspace-tabs");
 
     // Changes tab

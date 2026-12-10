@@ -864,7 +864,7 @@ body {
   background: #fff7f7;
 }
 .class-proj-ok {
-  background: var(--paper);
+  background: var(--panel);
 }
 .class-overview-note {
   margin: 0 0 10px;
@@ -878,7 +878,7 @@ body {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 12px;
-  background: #fff;
+  background: var(--panel);
   min-width: 0;
 }
 .class-overview-card h5 {
@@ -1025,7 +1025,7 @@ body {
   width: 100%;
   text-align: left;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--panel);
   border-radius: 6px;
   padding: 8px 10px;
   display: flex;
@@ -1063,7 +1063,7 @@ body {
 .class-code-viewer {
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--panel);
   padding: 12px;
   min-width: 0;
 }
@@ -1120,7 +1120,7 @@ body {
 .class-graph {
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--panel);
   padding: 12px;
   min-width: 0;
   margin-bottom: 12px;
@@ -1196,7 +1196,7 @@ body {
   width: 100%;
   text-align: left;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--panel);
   border-radius: 6px;
   padding: 8px 10px;
   display: flex;
