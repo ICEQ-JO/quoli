@@ -789,6 +789,7 @@ body {
 }
 .class-workspace-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 18px 0;
   margin-bottom: 22px;
@@ -1226,3 +1227,11 @@ body {
     gap: 2px;
   }
 }
+
+/* Hosted infrastructure (Phase 2/5 #219) */
+.class-infra-result { display: grid; gap: 14px; }
+.class-infra-canvas .board { min-height: 420px; }
+.class-infra-notes { display: grid; gap: 4px; margin-top: 6px; }
+.class-infra-service-meta { margin-top: 4px; line-height: 1.5; word-break: break-word; }
+.class-infra-open { margin-top: 6px; }
+.class-infra-links { margin-top: 10px; }

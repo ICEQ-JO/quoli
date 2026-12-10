@@ -2435,7 +2435,7 @@ async function runCodeDesktop(browser, base, axeSource) {
   await page.goto(`${base}/app/?project=${ALPHA}&view=code`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Code", exact: true }).waitFor({ timeout: 20_000 });
   // source selection includes revoked
-  const code = page.locator(".class-code");
+  const code = page.getByRole("region", { name: "Published code" });
   const srcSelect = code.getByLabel("Published source");
   await srcSelect.waitFor({ timeout: 10_000 });
   await srcSelect.selectOption(SRC_B);

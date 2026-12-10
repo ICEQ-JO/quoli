@@ -3,8 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HOSTED_SUPABASE } from "../../../shared/hosted.ts";
 import { ago } from "../format.ts";
 import { HostedCode } from "./HostedCode.tsx";
+import { HostedInfra } from "./HostedInfra.tsx";
 import { HostedSessions } from "./HostedSessions.tsx";
-import { withCodeRef } from "./hosted-code.ts";
+import { codeRefForFile, withCodeRef } from "./hosted-code.ts";
 import { withoutSessionParams } from "./hosted-sessions.ts";
 import {
   buildProjectCommand,
@@ -80,11 +81,17 @@ function CopyButton({
 }
 
 export function HostedProjects({ client, userId }: Props) {
-  const [view, setView] = useState<"activity" | "settings" | "code">(() => {
+  const [view, setView] = useState<"activity" | "settings" | "code" | "infra">(() => {
     const v = new URLSearchParams(location.search).get("view");
-    return v === "settings" ? "settings" : v === "code" ? "code" : "activity";
+    return v === "settings"
+      ? "settings"
+      : v === "code"
+        ? "code"
+        : v === "infra"
+          ? "infra"
+          : "activity";
   });
-  const changeView = (nextView: "activity" | "settings" | "code") => {
+  const changeView = (nextView: "activity" | "settings" | "code" | "infra") => {
     if (busy) return;
     selEpoch.current += 1;
     setActionError(null);
@@ -93,8 +100,20 @@ export function HostedProjects({ client, userId }: Props) {
     const url = new URL(location.href);
     if (nextView === "settings") url.searchParams.set("view", "settings");
     else if (nextView === "code") url.searchParams.set("view", "code");
+    else if (nextView === "infra") url.searchParams.set("view", "infra");
     else url.searchParams.delete("view");
     history.pushState(null, "", url.pathname + url.search + url.hash);
+  };
+  const openConfigFromInfra = (sourceId: string, revisionId: string, path: string) => {
+    if (busy) return;
+    selEpoch.current += 1;
+    setActionError(null);
+    setCode(null);
+    const url = withCodeRef(new URL(location.href), codeRefForFile(sourceId, revisionId, path));
+    url.searchParams.set("view", "code");
+    history.pushState(null, "", url.pathname + url.search + url.hash);
+    setView("code");
+    window.dispatchEvent(new PopStateEvent("popstate"));
   };
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -153,14 +172,26 @@ export function HostedProjects({ client, userId }: Props) {
   useEffect(() => {
     const onPop = () => {
       const v = new URLSearchParams(location.search).get("view");
-      setView(v === "settings" ? "settings" : v === "code" ? "code" : "activity");
+      setView(
+        v === "settings"
+          ? "settings"
+          : v === "code"
+            ? "code"
+            : v === "infra"
+              ? "infra"
+              : "activity",
+      );
+      const nextId = readProjectId(location.search);
+      const projectChanged = nextId !== selectedRef.current;
       selEpoch.current += 1;
-      setSelectedId(readProjectId(location.search));
+      setSelectedId(nextId);
       setCode(null);
-      setStatus(null);
-      setStatusError(null);
       setActionError(null);
       setBusy(null);
+      if (projectChanged) {
+        setStatus(null);
+        setStatusError(null);
+      }
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -477,6 +508,15 @@ export function HostedProjects({ client, userId }: Props) {
           type="button"
           className="btn"
           disabled={!!busy}
+          aria-pressed={view === "infra"}
+          onClick={() => changeView("infra")}
+        >
+          Infrastructure
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={!!busy}
           aria-pressed={view === "settings"}
           onClick={() => changeView("settings")}
         >
@@ -757,6 +797,19 @@ export function HostedProjects({ client, userId }: Props) {
                   sourcesError={statusError}
                   sourcesLoading={!statusError && status?.project_id !== selected.project_id}
                   onRefreshSources={() => void loadStatus(selected.project_id)}
+                />
+              </div>
+              <div hidden={view !== "infra"}>
+                <HostedInfra
+                  key={`${userId}:${selected.project_id}`}
+                  client={client}
+                  projectId={selected.project_id}
+                  userId={userId}
+                  sources={status?.project_id === selected.project_id ? status.sources : null}
+                  sourcesError={statusError}
+                  sourcesLoading={!statusError && status?.project_id !== selected.project_id}
+                  onRefreshSources={() => void loadStatus(selected.project_id)}
+                  onOpenConfig={openConfigFromInfra}
                 />
               </div>
             </>

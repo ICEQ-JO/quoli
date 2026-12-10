@@ -57,6 +57,8 @@ analysis coverage. This is preview acceptance, not production/load/restore proof
 
 `POST /api/project-codegraph` (#211) is a bounded owner-only endpoint that forwards a caller Supabase bearer token to existing manifest/file read RPCs (fixed service URL/key env, no service role) and builds an artifact-backed graph from explicitly selected admitted files. Missing file bodies become coverage gaps; malformed/auth/identity failures fail closed. The endpoint and hosted graph UI have been verified together in an isolated owner preview; the public production deployment and main branch are unchanged.
 
+`POST /api/project-infra` (#217/#218, backend; #219 UI) follows the same bounded owner-scoped artifact pattern: the signed-in owner selects 1–32 published manifest files, the client sends an explicit same-origin POST with the Supabase bearer token, and the endpoint reads only those stored manifest/file artifacts through existing RPCs before building a static infra map. The hosted Infrastructure view (#219) renders services/dependencies and coverage only after client-side identity/path/shape validation; it shows missing stored bodies, config-name files without evidence, and adapter notes as explicit limits. It does not read local config, call providers/Docker/Git, or expose live metrics/URLs/manual ownership. The backend contract was reviewed/managed-accepted separately; this branch adds the UI/docs.
+
 ## Hosted session review workspace (#200)
 
 Selected hosted sessions open Overview with recorded prompts, commands, failures
