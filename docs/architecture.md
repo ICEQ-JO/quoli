@@ -35,7 +35,7 @@ existing Activity/Overview/Changes/review checks. Combined Node24 tests passed
 118/118, typecheck, Biome and release packaging. This provides a bounded source
 reader, not codegraph, Routes/Database, Git or Infrastructure parity.
 
-`POST /api/project-codegraph` (#211) is a bounded owner-only endpoint that forwards a caller Supabase bearer token to existing manifest/file read RPCs (fixed service URL/key env, no service role) and builds an artifact-backed graph from explicitly selected admitted files. Missing file bodies become coverage gaps; malformed/auth/identity failures fail closed. It is not deployed by this branch.
+`POST /api/project-codegraph` (#211) and `POST /api/project-infra` (#217) are bounded owner-only endpoints that forward a caller Supabase bearer token to existing manifest/file read RPCs (fixed service URL/key env, no service role) and derive artifact-backed graph/infra facts from explicitly selected admitted files (1..32 paths, exact project/source/revision binding, 8 MiB admitted input, 2 MiB response, 20 s shared deadline, no-store). Missing file bodies become coverage gaps; malformed/auth/identity/project-mismatch failures fail closed. No source filesystem/Git/Docker fallback or live infra claims. They are not deployed by this branch.
 
 ## Hosted session review workspace (#200)
 

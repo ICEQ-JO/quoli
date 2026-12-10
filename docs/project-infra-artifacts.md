@@ -33,3 +33,11 @@ This is a single small in-memory measurement, not a production/SLO guarantee.
 ## Not included
 
 Capture/upload automation, Supabase migration/RPC/auth, hosted endpoint, UI, saved layouts, live provider or machine-wide Docker capture, Git snapshots, complete #143, managed deployment.
+
+## Hosted endpoint (Phase 2/5, #217)
+
+`POST /api/project-infra` (`api/project-infra.ts`, `server/hosted-project-infra.ts`) reads an exact published source revision via the same owner-authenticated artifact-read boundary as the graph endpoint (`server/hosted-project-artifacts.ts`: same-origin JSON, caller bearer forwarded to fixed-config manifest/file RPCs, exact project/source/revision/path binding, 1..32 selected safe paths, bounded UTF-8 streamed request/RPC bodies, 8 MiB admitted input, 2 MiB response, 20 s shared deadline, caller-cancellation aware, no-store, generic errors).
+
+It passes admitted file envelopes to `buildInfraFromArtifact(...)` and returns the infra map + scoped source/coverage/provenance. Missing stored file bodies after manifest ownership remain explicit partial coverage; auth/identity/malformed/project-not-found/mismatch cases fail closed. No service role, no source upload, no local filesystem/Git/Docker/source fallback, no live deployment/ownership/health/traffic/cost claims.
+
+Validation (synthetic fixtures only): handler tests cover nonempty compose infra/provenance, missing bytes, wrong/foreign/malformed scoped RPCs, anon/auth/origin/method denial, oversized/chunked bodies, UTF-8 acceptance/rejection, caller cancellation and shared deadline. A function-shaped bundle smoke (`scripts/check-hosted-project-infra.mjs`) proves an admitted config yields services and failure responses leak no caller token or config/source text. Existing graph handler tests and infra/artifact suites remain green.
