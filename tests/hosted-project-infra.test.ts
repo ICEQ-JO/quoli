@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import test from "node:test";
+import { readBoundedUtf8 } from "../server/hosted-project-artifacts.ts";
 import { handleProjectInfra } from "../server/hosted-project-infra.ts";
 
 const PID = "11111111-1111-4111-8111-111111111111";
@@ -425,4 +427,37 @@ test("caller cancellation and shared deadline stop promptly and fail generically
   assert.equal(timed.body.error, "Context service unavailable.");
   assert.ok(delayedFileCalls >= 1);
   assert.ok(delayedFileCalls <= 2);
+});
+
+test("readBoundedUtf8 removes abort listener after success and oversize", async () => {
+  const ac = new AbortController();
+  const before = getEventListeners(ac.signal, "abort").length;
+
+  const ok = await readBoundedUtf8(new Response("hello"), 1024, ac.signal);
+  assert.equal(ok, "hello");
+  assert.equal(getEventListeners(ac.signal, "abort").length, before);
+
+  const chunk = new Uint8Array(300 * 1024).fill(97);
+  let cancelled = false;
+  const over = await readBoundedUtf8(
+    new Response(
+      new ReadableStream({
+        pull(c) {
+          c.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+          return new Promise(() => {
+            /* never settles */
+          });
+        },
+      }),
+    ),
+    1024 * 1024,
+    ac.signal,
+  );
+  assert.ok(over instanceof Response);
+  assert.equal(over.status, 413);
+  assert.equal(cancelled, true);
+  assert.equal(getEventListeners(ac.signal, "abort").length, before);
 });

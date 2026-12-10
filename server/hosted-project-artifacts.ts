@@ -77,11 +77,19 @@ export function serviceConfig(env: Env): { url: string; key: string } | null {
   }
 }
 
-function abortPromise(signal: AbortSignal): Promise<never> {
-  if (signal.aborted) return Promise.reject(new Error("aborted"));
-  return new Promise((_, rej) => {
-    signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true });
+function abortPromise(signal: AbortSignal): { promise: Promise<never>; cleanup: () => void } {
+  if (signal.aborted) return { promise: Promise.reject(new Error("aborted")), cleanup: () => {} };
+  let onAbort: (() => void) | null = null;
+  const promise = new Promise<never>((_, rej) => {
+    onAbort = () => rej(new Error("aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
   });
+  return {
+    promise,
+    cleanup: () => {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    },
+  };
 }
 
 export async function readBoundedUtf8(
@@ -119,7 +127,7 @@ export async function readBoundedUtf8(
   try {
     for (;;) {
       if (signal.aborted) throw new Error("aborted");
-      const part = await Promise.race([reader.read(), onAbort]);
+      const part = await Promise.race([reader.read(), onAbort.promise]);
       if (part.done) break;
       total += part.value.byteLength;
       if (total > maxBytes) {
@@ -132,6 +140,7 @@ export async function readBoundedUtf8(
     void reader.cancel().catch(() => {});
     return bad();
   } finally {
+    onAbort.cleanup();
     try {
       reader.releaseLock();
     } catch {}

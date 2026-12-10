@@ -5,6 +5,9 @@
     "api/project-codegraph.ts": {
       "maxDuration": 30,
       "includeFiles": "node_modules/{@vscode/tree-sitter-wasm/wasm/**,web-tree-sitter/web-tree-sitter.wasm}"
+    },
+    "api/project-infra.ts": {
+      "maxDuration": 30
     }
   },
   "installCommand": "pnpm install --frozen-lockfile",
